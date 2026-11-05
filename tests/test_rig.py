@@ -887,7 +887,6 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertFalse(self.state_file.exists())
 
     def test_missing_docker_reports_fix_and_preserves_recovery(self):
-        # Catch launch OSError at the CLI boundary without discarding partial state.
         tree = self.recording_checkout(
             'setup = [ { name = "record", cmd = ["python3", "-c", '
             '"from pathlib import Path; Path(\'{tree}/setup-started\').write_text(\'started\')"] } ]\n'
