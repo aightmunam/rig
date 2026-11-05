@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import ModuleType
@@ -55,6 +56,11 @@ def load_rig() -> ModuleType:
     sys.modules["rig"] = module
     loader.exec_module(module)
     return module
+
+
+def kill_quietly(pid: int) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, 9)
 
 
 class RigTest(unittest.TestCase):
@@ -454,13 +460,68 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("down -v --remove-orphans", self.docker_log.read_text())
 
-    def write_state_file(self, phase: str, pid: int | None) -> None:
+    def write_state_file(self, phase: str, pid: int | None, port: int = 18999) -> None:
         self.state_file.parent.mkdir(parents=True)
         self.state_file.write_text(json.dumps({
             "phase": phase, "repo": "demo", "tree": str(self.tmp / "demo"), "branch": "main", "head": "abc1234",
-            "mode": "default", "pid": pid, "ports": {"app": 18999}, "base": "http://127.0.0.1:18999",
+            "mode": "default", "pid": pid, "ports": {"app": port}, "base": f"http://127.0.0.1:{port}",
             "evidence": str(self.tmp / "cache" / "demo" / "evidence" / "r1"), "started": "2026-11-05T10:00:00",
         }), encoding="utf-8")
+
+    def test_cleanup_recovers_from_bad_state_file(self):
+        tree = self.run_checkout()
+        self.state_file.parent.mkdir(parents=True)
+        self.state_file.write_text("{not json", encoding="utf-8")
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(self.state_file.exists())
+
+    def test_stop_returns_when_app_already_exited(self):
+        rig = load_rig()
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        try:
+            rig.stop(gone.pid)
+        except ProcessLookupError:
+            self.fail(f"stop raised ProcessLookupError for exited pid {gone.pid}")
+
+    def test_up_rejects_run_name_outside_evidence(self):
+        tree = self.run_checkout()
+        for name in ("latest", "latest.tmp", "../x", ".x", "a/b", ""):
+            with self.subTest(name=name):
+                r = run_rig("up", "--dry-run", "--run", name, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("--run", r.stderr)
+
+    def detached_server(self, port: int) -> int:
+        out = subprocess.run(
+            ["sh", "-c", f"python3 -m http.server {port} --bind 127.0.0.1 >/dev/null 2>&1 & echo $!"],
+            cwd=self.tmp, capture_output=True, text=True, check=True,
+        )
+        pid = int(out.stdout)
+        self.addCleanup(kill_quietly, pid)
+        for _ in range(50):
+            with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                return pid
+            time.sleep(0.1)
+        self.fail(f"http.server on {port} did not listen")
+
+    def test_cleanup_kills_app_on_port_from_state(self):
+        tree = self.run_checkout()
+        pid = self.detached_server(18998)
+        self.write_state_file("UP", pid, port=18998)
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_doctor_reads_app_port_from_state(self):
+        tree = self.run_checkout()
+        pid = self.detached_server(18998)
+        self.write_state_file("UP", pid, port=18998)
+        r = run_rig("doctor", "--json", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["port"], 18998)
 
     def test_cleanup_after_partial_up(self):
         tree = self.run_checkout()
@@ -490,6 +551,20 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("port 18999 is in use", r.stderr)
+
+    def test_cleanup_names_port_that_stays_busy(self):
+        tree = self.run_checkout()
+        sock = socket.socket()
+        self.addCleanup(sock.close)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", 18999))
+        sock.listen()
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("port 18999", r.stderr)
+        self.assertIn(str(os.getpid()), r.stderr)
+        self.assertIn("evidence kept at", r.stderr)
+        self.assertIn("fix: ", r.stderr)
 
     def test_cleanup_skips_pid_that_does_not_own_port(self):
         tree = self.run_checkout()

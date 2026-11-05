@@ -597,12 +597,15 @@ KILL_WAIT = 10
 
 
 def stop(pid: int) -> None:
-    os.kill(pid, signal.SIGTERM)
-    deadline = time.monotonic() + KILL_WAIT
-    while alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    if alive(pid):
-        os.kill(pid, signal.SIGKILL)
+    try:
+        os.kill(pid, signal.SIGTERM)
+        deadline = time.monotonic() + KILL_WAIT
+        while alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if alive(pid):
+            os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
 
 
 def tail(path: Path, n: int) -> str:
@@ -612,7 +615,8 @@ def tail(path: Path, n: int) -> str:
 
 def run_ctx(cfg: Config, state: RunState) -> dict[str, str]:
     checkout = Checkout(Path(state.tree), state.repo, state.branch, state.head)
-    return {**placeholders(cfg, checkout), "mode": state.mode, "evidence": state.evidence}
+    ports = {f"port.{k}": str(v) for k, v in state.ports.items()}
+    return {**placeholders(cfg, checkout), **ports, "base": state.base, "mode": state.mode, "evidence": state.evidence}
 
 
 def pick_mode(cfg: Config, name: str | None) -> Mode:
@@ -634,9 +638,15 @@ def spawn(step: Step, argv: list[str], cwd: str, env: dict[str, str], out) -> su
         raise RigError(f"step {step.name} did not start: {e}", f"fix the cmd or cwd of {step.name} in rig.toml") from e
 
 
+def run_name(name: str) -> str:
+    if not name or "/" in name or name.startswith(".") or name in ("latest", "latest.tmp"):
+        raise argparse.ArgumentTypeError(f"{name!r} must be one dir name, not latest, and not start with a dot")
+    return name
+
+
 def up_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--mode", help="the mode from rig.toml (default: default_mode)")
-    parser.add_argument("--run", help="the evidence dir name (default: a timestamp)")
+    parser.add_argument("--run", type=run_name, help="the evidence dir name (default: a timestamp)")
 
 
 def up(ctx: Ctx) -> Result:
@@ -727,7 +737,7 @@ def require_up(repo: str) -> RunState:
 def doctor(ctx: Ctx) -> Result:
     cfg = ctx.config
     state = require_up(cfg.repo)
-    port = cfg.ports["app"]
+    port = state.ports["app"]
     if state.pid is None or not alive(state.pid):
         raise RigError(f"app pid {state.pid} is not running", "read run/app.log, then rig cleanup and rig up")
     if not owns_port(state.pid, port):
@@ -750,13 +760,17 @@ def evidence_kept(repo: str, state: RunState | None) -> Path:
 
 def cleanup(ctx: Ctx) -> Result:
     cfg = ctx.config
-    state = read_state(cfg.repo)
+    try:
+        state = read_state(cfg.repo)
+    except StateError:
+        state = None
     pid = state.pid if state else None
-    kill = pid is not None and alive(pid) and (state.phase is Phase.STARTING or owns_port(pid, cfg.ports["app"]))
+    port = state.ports["app"] if state else cfg.ports["app"]
+    kill = pid is not None and alive(pid) and (state.phase is Phase.STARTING or owns_port(pid, port))
     compose_down = [*compose_argv(cfg, "cleanup"), "down", "-v", "--remove-orphans"] if cfg.compose_project else None
     run_dir = state_dir(cfg.repo) / "run"
     lines = [f"stop pid {pid}" if kill else "no app pid" if pid is None else
-             f"skip pid {pid}: it is not running, or it does not own port {cfg.ports['app']}"]
+             f"skip pid {pid}: it is not running, or it does not own port {port}"]
     lines += [f"compose: {shlex.join(compose_down)}"] if compose_down else []
     lines += [f"remove {run_dir}"]
     if ctx.args.dry_run:
@@ -770,10 +784,12 @@ def cleanup(ctx: Ctx) -> Result:
     if state is not None:
         move(state, None)
     shutil.rmtree(run_dir, ignore_errors=True)
-    busy = [f"port {p} is still in use" for p in cfg.ports.values() if port_owner(p)]
+    busy = [f"port {p} is still in use:\n{owner}" for p in cfg.ports.values() if (owner := port_owner(p))]
     kept = evidence_kept(cfg.repo, state)
-    data = {"steps": lines, "busy": busy, "evidence": str(kept)}
-    return Result(1 if busy else 0, data, "\n".join([*lines, *busy, f"evidence kept at {kept}"]))
+    text = [*lines, *busy, f"evidence kept at {kept}"]
+    if busy:
+        raise RigError("\n".join(text), "stop each process that lsof names above, then rig cleanup")
+    return Result(0, {"steps": lines, "evidence": str(kept)}, "\n".join(text))
 
 
 def info_args(parser: argparse.ArgumentParser) -> None:
