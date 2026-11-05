@@ -1,0 +1,2 @@
+ports = { app = 18999 }
+app = { name = "http", cmd = ["python3", "-m", "http.server", "{port.app}"] }
