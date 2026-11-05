@@ -225,6 +225,24 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout.strip(), "ok demo")
 
+    def test_check_accepts_array_of_ready_probes(self):
+        tree = self.full_checkout(replace={
+            'ready = { name = "health", url = "{base}/ht", contains = "OK", timeout = 5 }':
+            'ready = [\n  { name = "health", url = "{base}/ht", contains = "OK", timeout = 5 },\n'
+            '  { name = "queue", cmd = ["exec", "-T", "db", "true"], contains = "" },\n]',
+        })
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cfg = load_rig().load_config(self.tmp / "verify" / "demo")
+        self.assertEqual([p.name for p in cfg.ready], ["health", "queue"])
+        self.assertEqual(cfg.ready_timeout, 5)
+
+    def test_load_config_reads_one_ready_table_as_tuple_of_one(self):
+        self.full_checkout()
+        cfg = load_rig().load_config(self.tmp / "verify" / "demo")
+        self.assertEqual([p.name for p in cfg.ready], ["health"])
+        self.assertEqual(cfg.ready_timeout, 5)
+
     def test_check_rejects_missing_skill_file(self):
         tree = self.full_checkout(replace={"{skill}/broker.py\", \"publish": "{skill}/nope.py\", \"publish"})
         r = run_rig("check", cwd=tree, env=self.env)
@@ -289,8 +307,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("check", cwd=tree, env={**self.env, "PATH": str(bin_dir)})
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertNotIn("Traceback", r.stderr)
-        self.assertIn("fix:", r.stderr)
-        self.assertIn("poetry", r.stderr)
+        self.assertIn("install poetry", r.stderr)
 
     def test_check_rejects_unknown_top_key(self):
         tree = self.demo_checkout('bogus = "x"\n')

@@ -110,7 +110,7 @@ class Config:
     env: dict[str, str]
     setup: tuple[Step, ...]
     app: Step
-    ready: Probe | None
+    ready: tuple[Probe, ...]
     ready_timeout: int
     doctor: tuple[Probe, ...]
     modes: dict[str, Mode]
@@ -176,6 +176,14 @@ def _probe(value: object, key: str, keys: set[str] = PROBE_KEYS) -> Probe:
     )
 
 
+def _ready(value: object) -> tuple[tuple[Probe, ...], int]:
+    tables = list(enumerate(value)) if isinstance(value, list) else [(None, value)]
+    keyed = [("ready" if i is None else f"ready[{i}]", v) for i, v in tables]
+    probes = tuple(_probe(v, k, PROBE_KEYS | {"timeout"}) for k, v in keyed)
+    timeouts = [_need(v["timeout"], int, f"{k}.timeout", "an integer") for k, v in keyed if "timeout" in v]
+    return probes, max(timeouts, default=60)
+
+
 def _env(value: object, key: str) -> dict[str, str]:
     t = _need(value, dict, key, "a table of NAME = value")
     return {k: _need(v, str, f"{key}.{k}", "a string") for k, v in t.items()}
@@ -220,6 +228,7 @@ def _config(skill_dir: Path, data: dict) -> Config:
     modes = {k: _mode(k, v) for k, v in _need(t.get("modes", {}), dict, "modes", "a table of mode tables").items()}
     call = _table(t.get("call", {}), "call", {"header_cmd"})
     optional_step = {k: _step(t[k], k) if k in t else None for k in ("db", "publish", "queues")}
+    ready, ready_timeout = _ready(t.get("ready", []))
     return Config(
         repo=skill_dir.name,
         skill_dir=skill_dir,
@@ -232,8 +241,8 @@ def _config(skill_dir: Path, data: dict) -> Config:
         env=_env(t.get("env", {}), "env"),
         setup=tuple(_step(v, f"setup[{i}]") for i, v in enumerate(_list(t.get("setup", []), "setup"))),
         app=_step(_get(t, "app", "app"), "app"),
-        ready=_probe(t["ready"], "ready", PROBE_KEYS | {"timeout"}) if "ready" in t else None,
-        ready_timeout=_need(t.get("ready", {}).get("timeout", 60), int, "ready.timeout", "an integer"),
+        ready=ready,
+        ready_timeout=ready_timeout,
         doctor=tuple(_probe(v, f"doctor[{i}]") for i, v in enumerate(_list(t.get("doctor", []), "doctor"))),
         modes=modes or {DEFAULT_MODE: Mode(DEFAULT_MODE, {}, None)},
         default_mode=_need(t.get("default_mode", DEFAULT_MODE), str, "default_mode", "a string"),
@@ -324,7 +333,7 @@ def templates(cfg: Config) -> list[tuple[str, str]]:
         *((f"modes.{m.name}.app", m.app) for m in cfg.modes.values() if m.app),
         *((k, s) for k, s in (("db", cfg.db), ("publish", cfg.publish), ("queues", cfg.queues)) if s),
     ]
-    probes = [*([("ready", cfg.ready)] if cfg.ready else []), *((f"doctor[{i}]", p) for i, p in enumerate(cfg.doctor))]
+    probes = [*((f"ready[{i}]", p) for i, p in enumerate(cfg.ready)), *((f"doctor[{i}]", p) for i, p in enumerate(cfg.doctor))]
     return [
         ("base_url", cfg.base_url),
         ("openapi", cfg.openapi),
