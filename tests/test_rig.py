@@ -1,4 +1,5 @@
 """Tests for ai/bin/rig (stdlib unittest only)."""
+import argparse
 import contextlib
 import importlib.machinery
 import importlib.util
@@ -14,6 +15,7 @@ import time
 import unittest
 from pathlib import Path
 from types import ModuleType
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 AI = HERE.parent
@@ -468,6 +470,15 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             "evidence": str(self.tmp / "cache" / "demo" / "evidence" / "r1"), "started": "2026-11-05T10:00:00",
         }), encoding="utf-8")
 
+    def test_cleanup_recovers_from_state_without_app_port(self):
+        tree = self.run_checkout()
+        self.write_state_file("UP", None)
+        state = json.loads(self.state_file.read_text())
+        self.state_file.write_text(json.dumps({**state, "ports": {}}), encoding="utf-8")
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(self.state_file.exists())
+
     def test_cleanup_recovers_from_bad_state_file(self):
         tree = self.run_checkout()
         self.state_file.parent.mkdir(parents=True)
@@ -523,6 +534,135 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(r.stdout)["port"], 18998)
 
+    def test_info_reports_ports_from_state(self):
+        tree = self.run_checkout()
+        self.write_state_file("UP", None, port=18998)
+        r = run_rig("info", "--json", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["ports"], {"app": 18998})
+
+    def test_cleanup_without_permission_to_stop_pid_still_cleans(self):
+        tree = self.run_checkout()
+        self.write_state_file("STARTING", 99999)
+        rig = load_rig()
+        with mock.patch.dict(os.environ, self.env):
+            ctx = rig.Ctx(rig.Checkout(tree, "demo", "main", "abc1234"),
+                          rig.load_config(self.tmp / "verify" / "demo"),
+                          argparse.Namespace(dry_run=False, json=False))
+            with mock.patch.object(rig.os, "kill", side_effect=PermissionError):
+                raised = None
+                try:
+                    rig.cleanup(ctx)
+                except Exception as e:
+                    raised = e
+        self.assertIsInstance(raised, rig.RigError)
+        self.assertIn("99999", raised.msg)
+        self.assertIn("down -v --remove-orphans", self.docker_log.read_text())
+        self.assertFalse(self.state_file.exists())
+
+    def test_routes_lists_openapi_paths(self):
+        tree = self.demo_checkout()
+        (self.tmp / "openapi.json").write_text(json.dumps(
+            {"openapi": "3.1.0", "paths": {"/x": {"parameters": [], "get": {"responses": {}}}}}), encoding="utf-8")
+        self.detached_server(18999)
+        r = run_rig("routes", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "GET /x\n")
+
+    DB = 'db = { name = "psql", cmd = ["exec", "-T", "db", "psql", "-At", "-c"] }\n'
+
+    def db_checkout(self, compose: bool = True) -> Path:
+        extra = 'compose = { project = "demo-verify", file = "compose.yaml" }\n' if compose else ""
+        tree = self.demo_checkout(extra + self.DB)
+        (self.tmp / "verify" / "demo" / "compose.yaml").write_text("", encoding="utf-8")
+        self.docker_log = self.tmp / "docker.log"
+        self.env["FAKE_DOCKER_LOG"] = str(self.docker_log)
+        return tree
+
+    def test_db_runs_in_compose_service(self):
+        tree = self.db_checkout()
+        r = run_rig("db", "select 1", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = self.docker_log.read_text().splitlines() if self.docker_log.exists() else []
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("compose -p demo-verify -f"), lines[0])
+        self.assertIn("exec -T", lines[0])
+
+    def test_db_without_compose_names_the_key(self):
+        tree = self.db_checkout(compose=False)
+        r = run_rig("db", "select 1", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("fix: add compose to rig.toml", r.stderr)
+        self.assertFalse(self.docker_log.exists())
+
+    def test_db_dry_run_runs_nothing(self):
+        tree = self.db_checkout()
+        r = run_rig("db", "--dry-run", "select 1", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("psql", r.stdout)
+        self.assertEqual(self.docker_log.read_text() if self.docker_log.exists() else "", "")
+
+    def test_db_proof_appends_sql(self):
+        tree = self.db_checkout()
+        self.write_state_file("UP", None)
+        for sql in ("insert into t values (1)", "select count(*) from t"):
+            r = run_rig("db", "--proof", "seed", sql, cwd=tree, env=self.env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        proof = self.tmp / "cache" / "demo" / "evidence" / "r1" / "seed.txt"
+        self.assertEqual([line for line in proof.read_text().splitlines() if line.startswith("--- ")],
+                         ["--- sql: insert into t values (1)", "--- sql: select count(*) from t"])
+
+    def proof(self, name: str) -> str:
+        return (self.tmp / "cache" / "demo" / "evidence" / "r1" / f"{name}.txt").read_text()
+
+    def up_r1(self, tree: Path) -> None:
+        r = run_rig("up", "--run", "r1", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_call_writes_proof_file(self):
+        tree = self.run_checkout()
+        self.up_r1(tree)
+        r = run_rig("call", "list", "GET", "/", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("STATUS: 200", self.proof("list"))
+
+    def test_call_appends_to_existing_proof(self):
+        tree = self.run_checkout()
+        self.up_r1(tree)
+        for _ in range(2):
+            r = run_rig("call", "list", "GET", "/", cwd=tree, env=self.env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len([line for line in self.proof("list").splitlines() if line.startswith("--- GET /")]), 2)
+
+    def test_call_json_parses_body(self):
+        tree = self.run_checkout()
+        self.up_r1(tree)
+        r = run_rig("call", "state", "GET", "/state.json", "--json", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        data = json.loads(r.stdout)
+        self.assertEqual(data["status"], 200)
+        self.assertIsInstance(data["body"], dict)
+        self.assertEqual(data["body"]["phase"], "UP")
+
+    def test_call_adds_header_cmd_lines(self):
+        tree = self.run_checkout("call = { header_cmd = [\"python3\", \"-c\", \"print('X-Test: 1')\"] }\n")
+        self.up_r1(tree)
+        r = run_rig("call", "list", "GET", "/", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("X-Test: 1", self.proof("list"))
+
+    def test_call_needs_up(self):
+        tree = self.run_checkout()
+        r = run_rig("call", "list", "GET", "/", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("fix: rig up", r.stderr)
+
+    def test_call_rejects_path_without_slash(self):
+        tree = self.run_checkout()
+        r = run_rig("call", "list", "GET", "@example.com/x", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("path", r.stderr)
+
     def test_cleanup_after_partial_up(self):
         tree = self.run_checkout()
         self.write_state_file("STARTING", None)
@@ -565,6 +705,21 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn(str(os.getpid()), r.stderr)
         self.assertIn("evidence kept at", r.stderr)
         self.assertIn("fix: ", r.stderr)
+
+    def listen(self, port: int) -> None:
+        sock = socket.socket()
+        self.addCleanup(sock.close)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", port))
+        sock.listen()
+
+    def test_cleanup_names_busy_port_from_state(self):
+        tree = self.run_checkout()
+        self.write_state_file("UP", None, port=18998)
+        self.listen(18998)
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("port 18998", r.stderr)
 
     def test_cleanup_skips_pid_that_does_not_own_port(self):
         tree = self.run_checkout()

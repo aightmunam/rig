@@ -515,7 +515,12 @@ def read_state(repo: str) -> RunState | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return RunState(**{**data, "phase": Phase(data["phase"])})
+        state = RunState(**{**data, "phase": Phase(data["phase"])})
+        if not (state.pid is None or type(state.pid) is int):
+            raise TypeError(f"pid {state.pid!r} is not an integer")
+        if not (isinstance(state.ports, dict) and type(state.ports.get("app")) is int):
+            raise TypeError(f"ports {state.ports!r} has no integer app port")
+        return state
     except (ValueError, TypeError, KeyError) as e:
         raise StateError(f"{path} is not a run state: {e}", "run rig cleanup") from e
 
@@ -540,7 +545,7 @@ def app_env(cfg: Config, mode: Mode, ctx: dict[str, str]) -> dict[str, str]:
 
 def compose_argv(cfg: Config, what: str) -> list[str]:
     if cfg.compose_project is None:
-        raise RigError(f"{what} needs compose, and rig.toml has none", "add compose = { project, file } to rig.toml")
+        raise RigError(f"{what} needs compose, and rig.toml has none", "add compose to rig.toml: compose = { project, file }")
     return [docker_bin(), "compose", "-p", cfg.compose_project, "-f", str(cfg.skill_dir / cfg.compose_file)]
 
 
@@ -551,7 +556,11 @@ def call_headers(cfg: Config, ctx: dict[str, str]) -> dict[str, str]:
     r = subprocess.run(argv, capture_output=True, text=True)
     if r.returncode != 0:
         raise RigError(f"call.header_cmd exited {r.returncode}: {r.stderr.strip()}", f"run {shlex.join(argv)} and fix it")
-    pairs = (line.split(":", 1) for line in r.stdout.splitlines() if ":" in line)
+    return header_lines(r.stdout.splitlines())
+
+
+def header_lines(lines: list[str]) -> dict[str, str]:
+    pairs = (line.split(":", 1) for line in lines if ":" in line)
     return {k.strip(): v.strip() for k, v in pairs}
 
 
@@ -765,7 +774,8 @@ def cleanup(ctx: Ctx) -> Result:
     except StateError:
         state = None
     pid = state.pid if state else None
-    port = state.ports["app"] if state else cfg.ports["app"]
+    ports = state.ports if state else cfg.ports
+    port = ports["app"]
     kill = pid is not None and alive(pid) and (state.phase is Phase.STARTING or owns_port(pid, port))
     compose_down = [*compose_argv(cfg, "cleanup"), "down", "-v", "--remove-orphans"] if cfg.compose_project else None
     run_dir = state_dir(cfg.repo) / "run"
@@ -775,8 +785,12 @@ def cleanup(ctx: Ctx) -> Result:
     lines += [f"remove {run_dir}"]
     if ctx.args.dry_run:
         return Result(0, {"commands": lines}, "\n".join(lines))
+    denied = False
     if kill:
-        stop(pid)
+        try:
+            stop(pid)
+        except PermissionError:
+            denied = True
     if compose_down:
         r = subprocess.run(compose_down, capture_output=True, text=True)
         if r.returncode != 0:
@@ -784,7 +798,10 @@ def cleanup(ctx: Ctx) -> Result:
     if state is not None:
         move(state, None)
     shutil.rmtree(run_dir, ignore_errors=True)
-    busy = [f"port {p} is still in use:\n{owner}" for p in cfg.ports.values() if (owner := port_owner(p))]
+    if denied:
+        raise RigError(f"no permission to stop app pid {pid}; compose is down and {run_dir} is removed",
+                       f"stop pid {pid} as its owner (sudo kill {pid}), then rig cleanup")
+    busy = [f"port {p} is still in use:\n{owner}" for p in ports.values() if (owner := port_owner(p))]
     kept = evidence_kept(cfg.repo, state)
     text = [*lines, *busy, f"evidence kept at {kept}"]
     if busy:
@@ -803,7 +820,8 @@ def info(ctx: Ctx) -> Result:
         "repo": cfg.repo, "tree": str(checkout.tree), "branch": checkout.branch, "head": checkout.head,
         "config": str(cfg.skill_dir / "rig.toml"), "phase": phase_name(state.phase if state else None),
         "run_tree": state.tree if state else None, "pid": state.pid if state else None,
-        "mode": state.mode if state else None, "base": state.base if state else None, "ports": cfg.ports,
+        "mode": state.mode if state else None, "base": state.base if state else None,
+        "ports": state.ports if state else cfg.ports,
         "run": str(state_dir(cfg.repo) / "run"), "evidence": str(evidence_kept(cfg.repo, state)),
     }
     field = ctx.args.field
@@ -812,6 +830,114 @@ def info(ctx: Ctx) -> Result:
     if field not in data:
         raise RigError(f"info has no field {field}", f"use one of: {', '.join(data)}")
     return Result(0, {field: data[field]}, str(data[field]))
+
+
+def routes_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--grep", help="print only routes that contain this text")
+
+
+def db_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("sql", help="the SQL, passed as the last argument of the db step")
+    parser.add_argument("--proof", type=run_name, help="append the SQL and its output to evidence/<run>/<proof>.txt")
+
+
+def url_path(path: str) -> str:
+    if not path.startswith("/"):
+        raise argparse.ArgumentTypeError(f"{path!r} must start with /, it is appended to the base URL")
+    return path
+
+
+def call_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("proof", type=run_name, help="append the exchange to evidence/<run>/<proof>.txt")
+    parser.add_argument("method", help="the HTTP method, for example GET")
+    parser.add_argument("path", type=url_path, help="the path after the base URL, for example /items")
+    parser.add_argument("body", nargs="?", help="the request body, sent as application/json")
+    parser.add_argument("-H", "--header", action="append", default=[], help="an extra 'Name: value' header")
+
+
+def append_proof(state: RunState, name: str, text: str) -> None:
+    path = Path(state.evidence) / f"{name}.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(text if text.endswith("\n") else text + "\n")
+
+
+def db(ctx: Ctx) -> Result:
+    cfg, sql, proof = ctx.config, ctx.args.sql, ctx.args.proof
+    if cfg.db is None:
+        raise RigError("rig.toml has no db step", "add db = { name, cmd } to rig.toml; cmd is the args after compose")
+    tctx = placeholders(cfg, ctx.checkout)
+    argv = [*compose_argv(cfg, "db"), *(expand(t, tctx) for t in cfg.db.cmd), sql]
+    if ctx.args.dry_run:
+        return Result(0, {"commands": [shlex.join(argv)]}, shlex.join(argv))
+    state = require_up(cfg.repo) if proof else None
+    r = subprocess.run(argv, capture_output=True, text=True)
+    if state is not None:
+        append_proof(state, proof, f"--- sql: {sql}\n{r.stdout}{r.stderr}")
+    if r.returncode != 0:
+        raise RigError(f"db step {cfg.db.name} exited {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}",
+                       "fix the SQL, or start the scratch services with rig up")
+    return Result(0, {"output": r.stdout}, r.stdout.rstrip("\n"))
+
+
+HTTP_TIMEOUT = 30
+
+
+def send(request: urllib.request.Request) -> tuple[int, dict[str, str], bytes]:
+    try:
+        response = urllib.request.urlopen(request, timeout=HTTP_TIMEOUT)
+    except urllib.error.HTTPError as e:
+        response = e
+    except (urllib.error.URLError, OSError) as e:
+        raise RigError(f"{request.method} {request.full_url} failed: {e}", "check the app with rig doctor") from e
+    with response:
+        return response.status, dict(response.headers.items()), response.read()
+
+
+def parsed(body: str) -> object:
+    try:
+        return json.loads(body)
+    except ValueError:
+        return body
+
+
+def header_block(headers: dict[str, str]) -> str:
+    return "".join(f"{k}: {v}\n" for k, v in headers.items())
+
+
+def call(ctx: Ctx) -> Result:
+    cfg, args = ctx.config, ctx.args
+    state = require_up(cfg.repo)
+    json_type = {"Content-Type": "application/json"} if args.body is not None else {}
+    headers = {**json_type, **call_headers(cfg, run_ctx(cfg, state)), **header_lines(args.header)}
+    data = args.body.encode() if args.body is not None else None
+    request = urllib.request.Request(state.base + args.path, data=data, headers=headers, method=args.method.upper())
+    status, response_headers, raw = send(request)
+    body = raw.decode("utf-8", "replace")
+    append_proof(state, args.proof, f"--- {request.method} {args.path}\nREQUEST HEADERS:\n{header_block(headers)}"
+                 f"REQUEST BODY:\n{args.body or ''}\nSTATUS: {status}\n"
+                 f"RESPONSE HEADERS:\n{header_block(response_headers)}RESPONSE BODY:\n{body}")
+    return Result(0, {"status": status, "headers": response_headers, "body": parsed(body)}, body)
+
+
+OPENAPI_METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
+
+
+def routes(ctx: Ctx) -> Result:
+    cfg = ctx.config
+    tctx = placeholders(cfg, ctx.checkout)
+    url = tctx["base"] + expand(cfg.openapi, tctx)
+    status, _, body = send(urllib.request.Request(url, headers=call_headers(cfg, tctx)))
+    try:
+        paths = json.loads(body)["paths"] if status == 200 else None
+    except (ValueError, KeyError, TypeError):
+        paths = None
+    if not isinstance(paths, dict):
+        raise RigError(f"{url} answered {status} with no OpenAPI paths", "check openapi in rig.toml, and that the app is up")
+    lines = [f"{m.upper()} {path}" for path, item in paths.items() for m in item if m in OPENAPI_METHODS]
+    if ctx.args.grep:
+        lines = [line for line in lines if ctx.args.grep in line]
+    return Result(0, {"routes": lines}, "\n".join(lines))
 
 
 def later(phase: str) -> Callable[[Ctx], Result]:
@@ -835,11 +961,11 @@ COMMANDS: dict[str, Command] = {
         Command("info", Group.INSPECT, "Show the checkout, the run state, the ports and the evidence dir.",
                 "rig info evidence", False, info, info_args),
         Command("routes", Group.INSPECT, "List the HTTP routes from the OpenAPI document.",
-                "rig routes", False, later("P4")),
+                "rig routes --grep items", False, routes, routes_args),
         Command("db", Group.INSPECT, "Run SQL in the scratch database service. Reads and writes.",
-                "rig db 'select 1' --proof seed", True, later("P4")),
+                "rig db 'select 1' --proof seed", True, db, db_args),
         Command("call", Group.INTERACT, "Send an HTTP request to the running app and record it as proof.",
-                "rig call GET /openapi.json --proof routes", False, later("P4")),
+                "rig call items POST /items '{\"name\": \"a\"}' -H 'X-Trace: 1'", False, call, call_args),
         Command("publish", Group.INTERACT, "Publish one message to the scratch broker.",
                 "rig publish orders.created payload.json", True, later("P5")),
         Command("wait-settle", Group.INTERACT, "Wait until the watched queues are empty.",
