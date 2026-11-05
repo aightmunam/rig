@@ -10,11 +10,18 @@ import argparse
 import json
 import os
 import re
+import shlex
+import shutil
+import signal
 import subprocess
 import sys
+import time
 import tomllib
+import urllib.error
 import urllib.parse
-from dataclasses import dataclass
+import urllib.request
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Callable
@@ -176,11 +183,14 @@ def _probe(value: object, key: str, keys: set[str] = PROBE_KEYS) -> Probe:
     )
 
 
+READY_TIMEOUT = 60
+
+
 def _ready(value: object) -> tuple[tuple[Probe, ...], int]:
     if isinstance(_need(value, (dict, list), "ready", "a table or an array of tables"), list):
-        return tuple(_probe(v, f"ready[{i}]") for i, v in enumerate(value)), 60
+        return tuple(_probe(v, f"ready[{i}]") for i, v in enumerate(value)), READY_TIMEOUT
     probe = _probe(value, "ready", PROBE_KEYS | {"timeout"})
-    return (probe,), _need(value.get("timeout", 60), int, "ready.timeout", "an integer")
+    return (probe,), _need(value.get("timeout", READY_TIMEOUT), int, "ready.timeout", "an integer")
 
 
 def _env(value: object, key: str) -> dict[str, str]:
@@ -446,8 +456,346 @@ def check(ctx: Ctx) -> Result:
     problems = check_config(ctx.config, ctx.checkout)
     if problems and not ctx.args.json:
         raise invalid(ctx.config, problems)
-    return Result(1 if problems else 0, {"repo": ctx.config.repo, "ok": not problems, "problems": problems},
-                  f"ok {ctx.config.repo}")
+    data = {"repo": ctx.config.repo, "ok": not problems, "problems": problems}
+    return Result(1, data, "\n".join(problems)) if problems else Result(0, data, f"ok {ctx.config.repo}")
+
+
+class StateError(RigError):
+    pass
+
+
+class Phase(Enum):
+    STARTING = "STARTING"
+    UP = "UP"
+
+
+MOVES: dict[Phase | None, set[Phase | None]] = {
+    None: {Phase.STARTING},
+    Phase.STARTING: {Phase.UP, None},
+    Phase.UP: {None},
+}
+
+
+@dataclass(frozen=True)
+class RunState:
+    phase: Phase
+    repo: str
+    tree: str
+    branch: str
+    head: str
+    mode: str
+    pid: int | None
+    ports: dict[str, int]
+    base: str
+    evidence: str
+    started: str
+
+
+def phase_name(phase: Phase | None) -> str:
+    return phase.value if phase else "DOWN"
+
+
+def move(state: RunState | None, to: Phase | None) -> None:
+    start = state.phase if state else None
+    if to not in MOVES[start]:
+        raise StateError(f"the run cannot move from {phase_name(start)} to {phase_name(to)}", "run rig cleanup")
+
+
+def state_dir(repo: str) -> Path:
+    return cache_root() / repo
+
+
+def state_path(repo: str) -> Path:
+    return state_dir(repo) / "run" / "state.json"
+
+
+def read_state(repo: str) -> RunState | None:
+    path = state_path(repo)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return RunState(**{**data, "phase": Phase(data["phase"])})
+    except (ValueError, TypeError, KeyError) as e:
+        raise StateError(f"{path} is not a run state: {e}", "run rig cleanup") from e
+
+
+def write_state(state: RunState) -> None:
+    path = state_path(state.repo)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name("state.json.tmp")
+    tmp.write_text(json.dumps({**asdict(state), "phase": state.phase.value}), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def app_env(cfg: Config, mode: Mode, ctx: dict[str, str]) -> dict[str, str]:
+    env = {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"], **{k: expand(v, ctx) for k, v in cfg.env.items()}}
+    for k, v in mode.env.items():
+        if v is None:
+            env.pop(k, None)
+        else:
+            env[k] = expand(v, ctx)
+    return env
+
+
+def compose_argv(cfg: Config, what: str) -> list[str]:
+    if cfg.compose_project is None:
+        raise RigError(f"{what} needs compose, and rig.toml has none", "add compose = { project, file } to rig.toml")
+    return [docker_bin(), "compose", "-p", cfg.compose_project, "-f", str(cfg.skill_dir / cfg.compose_file)]
+
+
+def call_headers(cfg: Config, ctx: dict[str, str]) -> dict[str, str]:
+    if cfg.call_header_cmd is None:
+        return {}
+    argv = [expand(t, ctx) for t in cfg.call_header_cmd]
+    r = subprocess.run(argv, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RigError(f"call.header_cmd exited {r.returncode}: {r.stderr.strip()}", f"run {shlex.join(argv)} and fix it")
+    pairs = (line.split(":", 1) for line in r.stdout.splitlines() if ":" in line)
+    return {k.strip(): v.strip() for k, v in pairs}
+
+
+def probe_body(cfg: Config, probe: Probe, ctx: dict[str, str], headers: dict[str, str]) -> str:
+    if probe.url is not None:
+        request = urllib.request.Request(expand(probe.url, ctx), headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return response.read().decode("utf-8", "replace")
+        except (urllib.error.URLError, OSError) as e:
+            return f"<{e}>"
+    argv = [*compose_argv(cfg, f"probe {probe.name}"), *(expand(t, ctx) for t in probe.cmd)]
+    return subprocess.run(argv, capture_output=True, text=True).stdout
+
+
+def failing_probes(cfg: Config, probes: tuple[Probe, ...], ctx: dict[str, str]) -> dict[str, str]:
+    headers = call_headers(cfg, ctx)
+    bodies = {p.name: probe_body(cfg, p, ctx, headers) for p in probes}
+    return {p.name: bodies[p.name][:200] for p in probes if p.contains not in bodies[p.name]}
+
+
+def port_owner(port: int) -> str | None:
+    r = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True)
+    return r.stdout.strip() or None
+
+
+def owns_port(pid: int, port: int) -> bool:
+    r = subprocess.run(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True)
+    return str(pid) in r.stdout.split()
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+KILL_WAIT = 10
+
+
+def stop(pid: int) -> None:
+    os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + KILL_WAIT
+    while alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if alive(pid):
+        os.kill(pid, signal.SIGKILL)
+
+
+def tail(path: Path, n: int) -> str:
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else []
+    return "\n".join(lines[-n:])
+
+
+def run_ctx(cfg: Config, state: RunState) -> dict[str, str]:
+    checkout = Checkout(Path(state.tree), state.repo, state.branch, state.head)
+    return {**placeholders(cfg, checkout), "mode": state.mode, "evidence": state.evidence}
+
+
+def pick_mode(cfg: Config, name: str | None) -> Mode:
+    name = name or cfg.default_mode
+    if name not in cfg.modes:
+        raise RigError(f"mode {name} is not in rig.toml", f"use one of: {', '.join(cfg.modes)}")
+    return cfg.modes[name]
+
+
+def already_up(state: RunState) -> RigError:
+    return RigError(f"already up in {state.tree} (pid {state.pid}, mode {state.mode})", "rig cleanup")
+
+
+def spawn(step: Step, argv: list[str], cwd: str, env: dict[str, str], out) -> subprocess.Popen:
+    try:
+        return subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as e:
+        raise RigError(f"step {step.name} did not start: {e}", f"fix the cmd or cwd of {step.name} in rig.toml") from e
+
+
+def up_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--mode", help="the mode from rig.toml (default: default_mode)")
+    parser.add_argument("--run", help="the evidence dir name (default: a timestamp)")
+
+
+def up(ctx: Ctx) -> Result:
+    require_valid(ctx)
+    cfg, checkout = ctx.config, ctx.checkout
+    mode = pick_mode(cfg, ctx.args.mode)
+    run = ctx.args.run or datetime.now().strftime("%Y%m%dT%H%M%S")
+    root = state_dir(cfg.repo)
+    evidence = root / "evidence" / run
+    tctx = {**placeholders(cfg, checkout), "mode": mode.name, "evidence": str(evidence)}
+    env = app_env(cfg, mode, tctx)
+    compose_up = [*compose_argv(cfg, "up"), "up", "-d", "--wait", *cfg.compose_services] if cfg.compose_project else None
+    steps = [(s, [expand(t, tctx) for t in s.cmd], expand(s.cwd, tctx)) for s in (*cfg.setup, mode.app or cfg.app)]
+    if ctx.args.dry_run:
+        lines = ([f"compose: {shlex.join(compose_up)}"] if compose_up else []) + [
+            f"{s.name}: cd {shlex.quote(cwd)} && {shlex.join(argv)}" for s, argv, cwd in steps
+        ]
+        return Result(0, {"commands": lines}, "\n".join(lines))
+
+    state = read_state(cfg.repo)
+    if state is not None:
+        raise already_up(state)
+    for name, port in cfg.ports.items():
+        owner = port_owner(port)
+        if owner:
+            raise RigError(
+                f"port {port} is in use:\n{owner}",
+                f"stop that process or change ports.{name} in rig.toml (a leftover rig run: rig cleanup)",
+            )
+    move(None, Phase.STARTING)
+    state = RunState(
+        phase=Phase.STARTING, repo=cfg.repo, tree=str(checkout.tree), branch=checkout.branch, head=checkout.head,
+        mode=mode.name, pid=None, ports=cfg.ports, base=tctx["base"], evidence=str(evidence),
+        started=datetime.now().isoformat(timespec="seconds"),
+    )
+    write_state(state)
+    if compose_up:
+        r = subprocess.run(compose_up, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RigError(f"compose up exited {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}", "fix it, then rig cleanup")
+    run_dir = Path(tctx["run"])
+    run_dir.mkdir(parents=True, exist_ok=True)
+    evidence.mkdir(parents=True, exist_ok=True)
+    latest = evidence.parent / "latest"
+    latest_tmp = evidence.parent / "latest.tmp"
+    latest_tmp.unlink(missing_ok=True)
+    latest_tmp.symlink_to(run)
+    os.replace(latest_tmp, latest)
+    *setup, (app, app_argv, app_cwd) = steps
+    for step, argv, cwd in setup:
+        log = run_dir / f"{step.name}.log"
+        with log.open("w") as out:
+            code = spawn(step, argv, cwd, env, out).wait()
+        if code != 0:
+            raise RigError(f"setup step {step.name} exited {code}, last lines of {log}:\n{tail(log, 20)}",
+                           "fix the step, then rig cleanup and rig up")
+    app_log = run_dir / "app.log"
+    with app_log.open("w") as out:
+        proc = spawn(app, app_argv, app_cwd, env, out)
+    state = replace(state, pid=proc.pid)
+    write_state(state)
+    deadline = time.monotonic() + cfg.ready_timeout
+    while failing := failing_probes(cfg, cfg.ready, tctx):
+        if proc.poll() is not None:
+            raise RigError(f"app exited {proc.returncode} during startup, failing: {failing}\n"
+                           f"last lines of {app_log}:\n{tail(app_log, 30)}",
+                           "fix the app start, then rig cleanup and rig up")
+        if time.monotonic() >= deadline:
+            raise RigError(f"app not ready after {cfg.ready_timeout}s, failing: {failing}\n{tail(app_log, 30)}",
+                           "read the app log, then rig cleanup")
+        time.sleep(1)
+    move(state, Phase.UP)
+    state = replace(state, phase=Phase.UP)
+    write_state(state)
+    data = {"pid": proc.pid, "base": state.base, "mode": mode.name, "evidence": str(evidence)}
+    return Result(0, data, "ready " + " ".join(f"{k}={v}" for k, v in data.items()))
+
+
+def require_up(repo: str) -> RunState:
+    state = read_state(repo)
+    if state is None:
+        raise RigError(f"no run of {repo} is up", "rig up")
+    if state.phase is not Phase.UP:
+        raise RigError(f"the run of {repo} is {state.phase.value}, not UP", "rig cleanup, then rig up")
+    return state
+
+
+def doctor(ctx: Ctx) -> Result:
+    cfg = ctx.config
+    state = require_up(cfg.repo)
+    port = cfg.ports["app"]
+    if state.pid is None or not alive(state.pid):
+        raise RigError(f"app pid {state.pid} is not running", "read run/app.log, then rig cleanup and rig up")
+    if not owns_port(state.pid, port):
+        raise RigError(f"port {port} is not owned by app pid {state.pid}:\n{port_owner(port)}", "rig cleanup, then rig up")
+    failing = failing_probes(cfg, cfg.doctor, run_ctx(cfg, state))
+    if failing:
+        raise RigError(f"doctor probes failed: {failing}", "read run/app.log")
+    data = {"pid": state.pid, "port": port, "tree": state.tree, "branch": state.branch, "head": state.head,
+            "mode": state.mode, "probes": {p.name: "ok" for p in cfg.doctor}}
+    fields = " ".join(f"{k}={data[k]}" for k in ("pid", "port", "tree", "branch", "head", "mode"))
+    return Result(0, data, f"doctor ok {fields}" + "".join(f" {p.name}=ok" for p in cfg.doctor))
+
+
+def evidence_kept(repo: str, state: RunState | None) -> Path:
+    if state is not None:
+        return Path(state.evidence)
+    latest = state_dir(repo) / "evidence" / "latest"
+    return latest.resolve() if latest.exists() else latest.parent
+
+
+def cleanup(ctx: Ctx) -> Result:
+    cfg = ctx.config
+    state = read_state(cfg.repo)
+    pid = state.pid if state else None
+    kill = pid is not None and alive(pid) and (state.phase is Phase.STARTING or owns_port(pid, cfg.ports["app"]))
+    compose_down = [*compose_argv(cfg, "cleanup"), "down", "-v", "--remove-orphans"] if cfg.compose_project else None
+    run_dir = state_dir(cfg.repo) / "run"
+    lines = [f"stop pid {pid}" if kill else "no app pid" if pid is None else
+             f"skip pid {pid}: it is not running, or it does not own port {cfg.ports['app']}"]
+    lines += [f"compose: {shlex.join(compose_down)}"] if compose_down else []
+    lines += [f"remove {run_dir}"]
+    if ctx.args.dry_run:
+        return Result(0, {"commands": lines}, "\n".join(lines))
+    if kill:
+        stop(pid)
+    if compose_down:
+        r = subprocess.run(compose_down, capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RigError(f"compose down exited {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}", "fix it, then rig cleanup")
+    if state is not None:
+        move(state, None)
+    shutil.rmtree(run_dir, ignore_errors=True)
+    busy = [f"port {p} is still in use" for p in cfg.ports.values() if port_owner(p)]
+    kept = evidence_kept(cfg.repo, state)
+    data = {"steps": lines, "busy": busy, "evidence": str(kept)}
+    return Result(1 if busy else 0, data, "\n".join([*lines, *busy, f"evidence kept at {kept}"]))
+
+
+def info_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("field", nargs="?", help="print only this field, for example evidence")
+
+
+def info(ctx: Ctx) -> Result:
+    cfg, checkout = ctx.config, ctx.checkout
+    state = read_state(cfg.repo)
+    data = {
+        "repo": cfg.repo, "tree": str(checkout.tree), "branch": checkout.branch, "head": checkout.head,
+        "config": str(cfg.skill_dir / "rig.toml"), "phase": phase_name(state.phase if state else None),
+        "run_tree": state.tree if state else None, "pid": state.pid if state else None,
+        "mode": state.mode if state else None, "base": state.base if state else None, "ports": cfg.ports,
+        "run": str(state_dir(cfg.repo) / "run"), "evidence": str(evidence_kept(cfg.repo, state)),
+    }
+    field = ctx.args.field
+    if field is None:
+        return Result(0, data, "\n".join(f"{k}={v}" for k, v in data.items()))
+    if field not in data:
+        raise RigError(f"info has no field {field}", f"use one of: {', '.join(data)}")
+    return Result(0, {field: data[field]}, str(data[field]))
 
 
 def later(phase: str) -> Callable[[Ctx], Result]:
@@ -457,24 +805,19 @@ def later(phase: str) -> Callable[[Ctx], Result]:
     return run
 
 
-def up(ctx: Ctx) -> Result:
-    require_valid(ctx)
-    return later("P3")(ctx)
-
-
 COMMANDS: dict[str, Command] = {
     c.name: c
     for c in (
         Command("up", Group.HEALTH, "Start the scratch services and the app, then wait until it is ready.",
-                "rig up", True, up),
+                "rig up --mode real --run login", True, up, up_args),
         Command("doctor", Group.HEALTH, "Check that the running app answers its doctor probes.",
-                "rig doctor", False, later("P3")),
+                "rig doctor", False, doctor),
         Command("cleanup", Group.HEALTH, "Stop the app and the scratch services. Keep the evidence.",
-                "rig cleanup", True, later("P3")),
+                "rig cleanup", True, cleanup),
         Command("check", Group.HEALTH, "Validate rig.toml: keys, placeholders and local hosts only.",
                 "rig check", False, check),
         Command("info", Group.INSPECT, "Show the checkout, the run state, the ports and the evidence dir.",
-                "rig info --json", False, later("P3")),
+                "rig info evidence", False, info, info_args),
         Command("routes", Group.INSPECT, "List the HTTP routes from the OpenAPI document.",
                 "rig routes", False, later("P4")),
         Command("db", Group.INSPECT, "Run SQL in the scratch database service. Reads and writes.",

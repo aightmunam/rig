@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -382,6 +383,233 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             code = rig.emit(rig.Result(code=0, data={"a": 1}, text="a is 1"), True)
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out.getvalue()), {"a": 1})
+
+    RUN = (
+        'compose = { project = "verify-demo", file = "compose.yaml" }\n'
+        'ready = { name = "listing", url = "{base}/", contains = "Directory listing", timeout = 10 }\n'
+        'doctor = [ { name = "listing", url = "{base}/", contains = "Directory listing" } ]\n'
+    )
+
+    def run_checkout(self, extra: str = "", replace: dict[str, str] | None = None) -> Path:
+        text = self.RUN + extra
+        for old, new in (replace or {}).items():
+            text = text.replace(old, new)
+        tree = self.demo_checkout(text)
+        (self.tmp / "verify" / "demo" / "compose.yaml").write_text("", encoding="utf-8")
+        self.docker_log = self.tmp / "docker.log"
+        self.env["FAKE_DOCKER_LOG"] = str(self.docker_log)
+        self.addCleanup(run_rig, "cleanup", cwd=tree, env=self.env)
+        return tree
+
+    @property
+    def state_file(self) -> Path:
+        return self.tmp / "cache" / "demo" / "run" / "state.json"
+
+    def test_up_doctor_cleanup_round_trip(self):
+        tree = self.run_checkout()
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("ready pid="), r.stdout)
+        pid = int(r.stdout.split()[1].removeprefix("pid="))
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("doctor ok pid="), r.stdout)
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(self.state_file.exists())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_doctor_json_has_baseline_fields(self):
+        tree = self.run_checkout()
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = run_rig("doctor", "--json", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        data = json.loads(r.stdout)
+        self.assertLessEqual({"pid", "port", "tree", "branch", "head", "mode", "probes"}, set(data))
+        self.assertEqual(data["port"], 18999)
+
+    def test_info_field_prints_one_value(self):
+        tree = self.run_checkout()
+        r = run_rig("up", "--run", "r1", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = run_rig("info", "evidence", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(r.stdout.splitlines()), 1, r.stdout)
+        self.assertTrue(r.stdout.rstrip("\n").endswith("/evidence/r1"), r.stdout)
+
+    def test_second_up_refuses_and_names_tree(self):
+        tree = self.run_checkout()
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("already up in", r.stderr)
+        self.assertIn("fix: rig cleanup", r.stderr)
+
+    def test_cleanup_without_state_exits_0(self):
+        tree = self.run_checkout()
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("down -v --remove-orphans", self.docker_log.read_text())
+
+    def write_state_file(self, phase: str, pid: int | None) -> None:
+        self.state_file.parent.mkdir(parents=True)
+        self.state_file.write_text(json.dumps({
+            "phase": phase, "repo": "demo", "tree": str(self.tmp / "demo"), "branch": "main", "head": "abc1234",
+            "mode": "default", "pid": pid, "ports": {"app": 18999}, "base": "http://127.0.0.1:18999",
+            "evidence": str(self.tmp / "cache" / "demo" / "evidence" / "r1"), "started": "2026-11-05T10:00:00",
+        }), encoding="utf-8")
+
+    def test_cleanup_after_partial_up(self):
+        tree = self.run_checkout()
+        self.write_state_file("STARTING", None)
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(self.state_file.exists())
+
+    def test_cleanup_after_failed_setup_runs_compose_down(self):
+        tree = self.run_checkout('setup = [ { name = "fails", cmd = ["false"] } ]\n')
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertTrue(self.state_file.exists())
+        self.assertEqual(json.loads(self.state_file.read_text())["phase"], "STARTING")
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("down -v --remove-orphans", self.docker_log.read_text())
+        self.assertFalse(self.state_file.exists())
+
+    def test_up_refuses_busy_port(self):
+        tree = self.run_checkout()
+        sock = socket.socket()
+        self.addCleanup(sock.close)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", 18999))
+        sock.listen()
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("port 18999 is in use", r.stderr)
+
+    def test_cleanup_skips_pid_that_does_not_own_port(self):
+        tree = self.run_checkout()
+        sleep = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(sleep.wait)
+        self.addCleanup(sleep.kill)
+        self.write_state_file("UP", sleep.pid)
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIsNone(sleep.poll())
+
+    APP_PY = """import http.server, json, os, sys
+port, out = int(sys.argv[1]), sys.argv[2]
+with open(os.path.join(out, "env.json"), "w") as f:
+    json.dump(sorted(os.environ), f)
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self):
+        with open(os.path.join(out, "headers.txt"), "a") as f:
+            f.write(str(self.headers))
+        super().do_GET()
+
+
+http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+"""
+    RECORDING_APP = {
+        '["python3", "-m", "http.server", "{port.app}"]': '["python3", "{skill}/app.py", "{port.app}", "{evidence}"]',
+    }
+
+    def recording_checkout(self, extra: str) -> Path:
+        tree = self.run_checkout(extra)
+        skill = self.tmp / "verify" / "demo"
+        rig_toml = skill / "rig.toml"
+        text = rig_toml.read_text(encoding="utf-8")
+        for old, new in self.RECORDING_APP.items():
+            text = text.replace(old, new)
+        rig_toml.write_text(text, encoding="utf-8")
+        (skill / "app.py").write_text(self.APP_PY, encoding="utf-8")
+        return tree
+
+    MACOS_ENV = {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
+
+    def test_app_env_is_clean(self):
+        tree = self.recording_checkout('env = { PORT = "{port.app}", DEMO_FLAG = "1" }\n')
+        r = run_rig("up", "--run", "r1", cwd=tree, env={**self.env, "SECRET_TOKEN": "x"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        names = json.loads((self.tmp / "cache" / "demo" / "evidence" / "r1" / "env.json").read_text())
+        self.assertEqual([n for n in names if n not in self.MACOS_ENV], ["DEMO_FLAG", "HOME", "PATH", "PORT"])
+
+    def test_probes_send_call_headers(self):
+        tree = self.recording_checkout("call = { header_cmd = [\"python3\", \"-c\", \"print('X-Test: 1')\"] }\n")
+        r = run_rig("up", "--run", "r1", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        headers = self.tmp / "cache" / "demo" / "evidence" / "r1" / "headers.txt"
+        self.assertIn("X-Test: 1", headers.read_text())
+        headers.write_text("")
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("X-Test: 1", headers.read_text())
+
+    def test_up_needs_every_ready_probe(self):
+        tree = self.run_checkout(replace={
+            'ready = { name = "listing", url = "{base}/", contains = "Directory listing", timeout = 10 }':
+            'ready = [\n  { name = "passes", cmd = ["ps"], contains = "" },\n'
+            '  { name = "never", cmd = ["ps"], contains = "never" },\n]',
+        })
+        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
+        rig_toml.write_text(rig_toml.read_text().replace(
+            '["python3", "-m", "http.server", "{port.app}"]', '["python3", "-c", "import time; time.sleep(2)"]'))
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("never", r.stderr)
+
+    def test_cleanup_keeps_evidence(self):
+        tree = self.run_checkout()
+        r = run_rig("up", "--run", "r1", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        proof = self.tmp / "cache" / "demo" / "evidence" / "r1" / "proof.txt"
+        proof.write_text("kept")
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(proof.is_file())
+        self.assertEqual(proof.read_text(), "kept")
+
+    def test_dry_run_prints_commands_and_runs_none(self):
+        tree = self.run_checkout()
+        r = run_rig("up", "--dry-run", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("compose", r.stdout)
+        self.assertIn("http.server", r.stdout)
+        self.assertFalse(self.state_file.exists())
+        self.assertEqual(self.docker_log.read_text() if self.docker_log.exists() else "", "")
+
+    def test_up_names_step_that_does_not_start(self):
+        tree = self.run_checkout('setup = [ { name = "gone", cmd = ["/nonexistent/bin/tool"] } ]\n')
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("gone", r.stderr)
+
+    def test_app_env_mode_false_removes_key(self):
+        self.full_checkout()
+        rig = load_rig()
+        cfg = rig.load_config(self.tmp / "verify" / "demo")
+        env = rig.app_env(cfg, cfg.modes["closed"], {"tree": "/t", "port.app": "18999", "port.db": "18998"})
+        self.assertNotIn("AUDIENCES", env)
+        self.assertEqual(env["PYTHONPATH"], "/t")
+
+    def run_state(self, rig: ModuleType, phase, pid: int | None = None):
+        return rig.RunState(
+            phase=phase, repo="demo", tree=str(self.tmp / "demo"), branch="main", head="abc1234",
+            mode="default", pid=pid, ports={"app": 18999}, base="http://127.0.0.1:18999",
+            evidence=str(self.tmp / "cache" / "demo" / "evidence" / "r1"), started="2026-11-05T10:00:00",
+        )
+
+    def test_move_rejects_up_to_starting(self):
+        rig = load_rig()
+        with self.assertRaises(rig.StateError):
+            rig.move(self.run_state(rig, rig.Phase.UP), rig.Phase.STARTING)
 
     def test_rig_has_no_repo_names(self):
         verify = Path.home() / ".agents" / "verify"
