@@ -917,6 +917,9 @@ def header_block(headers: dict[str, str]) -> str:
 def call(ctx: Ctx) -> Result:
     cfg, args = ctx.config, ctx.args
     state = require_up(cfg.repo)
+    if args.dry_run:
+        command = f"{args.method.upper()} {state.base}{args.path}"
+        return Result(0, {"commands": [command]}, command)
     json_type = {"Content-Type": "application/json"} if args.body is not None else {}
     headers = {**json_type, **call_headers(cfg, run_ctx(cfg, state)), **dict(args.header)}
     data = args.body.encode() if args.body is not None else None
@@ -978,7 +981,7 @@ COMMANDS: dict[str, Command] = {
         Command("db", Group.INSPECT, "Run SQL in the scratch database service. Reads and writes.",
                 "rig db 'select 1' --proof seed", True, db, db_args),
         Command("call", Group.INTERACT, "Send an HTTP request to the running app and record it as proof.",
-                "rig call items POST /items '{\"name\": \"a\"}' -H 'X-Trace: 1'", False, call, call_args),
+                "rig call items POST /items '{\"name\": \"a\"}' -H 'X-Trace: 1'", True, call, call_args),
         Command("publish", Group.INTERACT, "Publish one message to the scratch broker.",
                 "rig publish orders.created payload.json", True, later("P5")),
         Command("wait-settle", Group.INTERACT, "Wait until the watched queues are empty.",

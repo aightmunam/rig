@@ -104,7 +104,7 @@ class RigTest(unittest.TestCase):
     def test_destructive_commands_have_dry_run(self):
         commands = load_rig().COMMANDS
         destructive = {name for name, c in commands.items() if c.destructive}
-        self.assertEqual(destructive, {"up", "cleanup", "db", "publish"})
+        self.assertEqual(destructive, {"up", "cleanup", "db", "call", "publish"})
         for name in destructive:
             with self.subTest(name=name):
                 r = run_rig(name, "--help", cwd=self.outside, env=self.env)
@@ -628,6 +628,54 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("STATUS: 200", self.proof("list"))
 
+    def test_call_dry_run_runs_nothing(self):
+        tree = self.demo_checkout('call = { header_cmd = ["python3", "{skill}/headers.py"] }\n')
+        marker = self.tmp / "header-ran"
+        (self.tmp / "verify" / "demo" / "headers.py").write_text(
+            f"from pathlib import Path\nPath({str(marker)!r}).touch()\nprint('X-Test: 1')\n")
+        received = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode()
+                received.append((self.command, self.path, body))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            do_DELETE = do_POST
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.write_state_file("UP", None, port=server.server_port)
+        evidence = self.tmp / "cache" / "demo" / "evidence" / "r1"
+        evidence.mkdir(parents=True)
+        (evidence / "dry-post.txt").write_text("existing proof\n")
+        for method in ("POST", "DELETE"):
+            with self.subTest(method=method):
+                received.clear()
+                marker.unlink(missing_ok=True)
+                before = {p.name: p.read_bytes() for p in evidence.iterdir()}
+                args = ("call", f"dry-{method.lower()}", method, "/items", '{"name":"a"}')
+                r = run_rig(*args, "--dry-run", cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(received, [])
+                self.assertFalse(marker.exists())
+                self.assertEqual({p.name: p.read_bytes() for p in evidence.iterdir()}, before)
+                self.assertIn(f"{method} http://127.0.0.1:{server.server_port}/items", r.stdout)
+                r = run_rig(*args, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(received, [(method, "/items", '{"name":"a"}')])
+                self.assertTrue(marker.exists())
+                self.assertIn("STATUS: 200", self.proof(f"dry-{method.lower()}"))
+
     def test_call_incomplete_response_names_fix(self):
         tree = self.demo_checkout()
 
@@ -679,6 +727,25 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("call", "list", "GET", "/", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("X-Test: 1", self.proof("list"))
+
+    def test_call_explicit_headers_override_defaults(self):
+        tree = self.recording_checkout('call = { header_cmd = ["python3", "-c", "print(\'X-Test: helper\')"] }\n')
+        self.up_r1(tree)
+        received = self.tmp / "cache" / "demo" / "evidence" / "r1" / "headers.txt"
+        cases = (
+            ((), "application/json", "helper"),
+            (("-H", "Content-Type: text/plain", "-H", "X-Test: explicit"), "text/plain", "explicit"),
+        )
+        for extra, content_type, caller in cases:
+            with self.subTest(content_type=content_type):
+                received.write_text("")
+                r = run_rig("call", "header-precedence", "GET", "/", '{"name":"a"}', *extra, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                headers = received.read_text()
+                self.assertIn(f"Content-Type: {content_type}\n", headers)
+                self.assertIn(f"X-Test: {caller}\n", headers)
+                self.assertEqual(headers.lower().count("content-type:"), 1)
+                self.assertEqual(headers.lower().count("x-test:"), 1)
 
     def test_call_masks_secret_headers_in_proof(self):
         tree = self.recording_checkout(
