@@ -886,6 +886,65 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertFalse(self.state_file.exists())
 
+    def test_missing_docker_reports_fix_and_preserves_recovery(self):
+        # Catch launch OSError at the CLI boundary without discarding partial state.
+        tree = self.recording_checkout(
+            'setup = [ { name = "record", cmd = ["python3", "-c", '
+            '"from pathlib import Path; Path(\'{tree}/setup-started\').write_text(\'started\')"] } ]\n'
+        )
+        missing = str(self.tmp / "missing-docker")
+        broken_env = {**self.env, "RIG_DOCKER": missing}
+        setup_marker = tree / "setup-started"
+        for flags in ((), ("--json",)):
+            evidence = self.tmp / "cache" / "demo" / "evidence" / "r1"
+            evidence.mkdir(parents=True, exist_ok=True)
+            proof = evidence / "proof.txt"
+            proof.write_text("keep this evidence", encoding="utf-8")
+            for command in ("up", "cleanup"):
+                args = ("--run", "r1") if command == "up" else ()
+                r = run_rig(command, *args, *flags, cwd=tree, env=broken_env)
+                with self.subTest(command=command, flags=flags):
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertEqual(r.stdout, "")
+                    self.assertNotIn("Traceback", r.stderr)
+                    if flags:
+                        error = json.loads(r.stderr)
+                        self.assertEqual(set(error), {"error", "fix"})
+                    else:
+                        self.assertTrue(r.stderr.startswith("error:"), r.stderr)
+                        error_text, fix = r.stderr.split("\nfix: ", 1)
+                        error = {"error": error_text, "fix": fix}
+                    self.assertIn(command, error["error"])
+                    self.assertIn(missing, error["error"])
+                    self.assertIn("RIG_DOCKER", error["fix"])
+                    self.assertIn("rig cleanup", error["fix"])
+                state = json.loads(self.state_file.read_text())
+                self.assertEqual(state["phase"], "STARTING")
+                self.assertIsNone(state["pid"])
+                self.assertEqual(state["evidence"], str(evidence))
+                self.assertFalse(setup_marker.exists())
+                self.assertFalse((evidence / "env.json").exists())
+                self.assertFalse((self.state_file.parent / "app.log").exists())
+                self.assertFalse(self.docker_log.exists())
+                self.assertEqual(proof.read_text(), "keep this evidence")
+
+            r = run_rig("cleanup", "--json", cwd=tree, env=self.env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(json.loads(r.stdout)["evidence"], str(evidence))
+            self.assertFalse(self.state_file.parent.exists())
+            self.assertEqual(proof.read_text(), "keep this evidence")
+            self.assertIn("down -v --remove-orphans", self.docker_log.read_text())
+
+            r = run_rig("up", "--run", "recovered", "--json", cwd=tree, env=self.env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(setup_marker.read_text(), "started")
+            self.assertTrue((evidence.parent / "recovered" / "env.json").is_file())
+            r = run_rig("cleanup", cwd=tree, env=self.env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(proof.read_text(), "keep this evidence")
+            setup_marker.unlink()
+            self.docker_log.unlink()
+
     def test_cleanup_after_failed_setup_runs_compose_down(self):
         tree = self.run_checkout('setup = [ { name = "fails", cmd = ["false"] } ]\n')
         r = run_rig("up", cwd=tree, env=self.env)

@@ -1161,7 +1161,13 @@ def main(argv: list[str]) -> int:
         checkout = resolve_checkout(Path.cwd(), os.environ.get("RIG_REPO"))
         config = load_config(verify_root() / checkout.repo)
         return emit(args.command.run(Ctx(checkout, config, args)), args.json)
-    except RigError as e:
+    except (RigError, OSError) as e:
+        if isinstance(e, OSError):
+            e = RigError(
+                f"{args.command.name} failed: {e}",
+                "check the path and permissions in the error (for Docker, install it or fix RIG_DOCKER); "
+                "then rig cleanup and retry",
+            )
         text = json.dumps({"error": e.msg, "fix": e.fix}) if args.json else f"error: {e.msg}\nfix: {e.fix}"
         print(text, file=sys.stderr)
         return 1
