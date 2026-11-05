@@ -7,6 +7,7 @@ Add --json to any command for machine-readable output.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -847,12 +848,19 @@ def url_path(path: str) -> str:
     return path
 
 
+def header_arg(value: str) -> tuple[str, str]:
+    name, colon, content = value.partition(":")
+    if not colon or not name.strip():
+        raise argparse.ArgumentTypeError("a header must have the shape 'Name: value'")
+    return name.strip(), content.strip()
+
+
 def call_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("proof", type=run_name, help="append the exchange to evidence/<run>/<proof>.txt")
     parser.add_argument("method", help="the HTTP method, for example GET")
     parser.add_argument("path", type=url_path, help="the path after the base URL, for example /items")
     parser.add_argument("body", nargs="?", help="the request body, sent as application/json")
-    parser.add_argument("-H", "--header", action="append", default=[], help="an extra 'Name: value' header")
+    parser.add_argument("-H", "--header", type=header_arg, action="append", default=[], help="an extra 'Name: value' header")
 
 
 def append_proof(state: RunState, name: str, text: str) -> None:
@@ -885,13 +893,14 @@ HTTP_TIMEOUT = 30
 
 def send(request: urllib.request.Request) -> tuple[int, dict[str, str], bytes]:
     try:
-        response = urllib.request.urlopen(request, timeout=HTTP_TIMEOUT)
-    except urllib.error.HTTPError as e:
-        response = e
-    except (urllib.error.URLError, OSError) as e:
+        try:
+            response = urllib.request.urlopen(request, timeout=HTTP_TIMEOUT)
+        except urllib.error.HTTPError as e:
+            response = e
+        with response:
+            return response.status, dict(response.headers.items()), response.read()
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
         raise RigError(f"{request.method} {request.full_url} failed: {e}", "check the app with rig doctor") from e
-    with response:
-        return response.status, dict(response.headers.items()), response.read()
 
 
 def parsed(body: str) -> object:
@@ -909,12 +918,16 @@ def call(ctx: Ctx) -> Result:
     cfg, args = ctx.config, ctx.args
     state = require_up(cfg.repo)
     json_type = {"Content-Type": "application/json"} if args.body is not None else {}
-    headers = {**json_type, **call_headers(cfg, run_ctx(cfg, state)), **header_lines(args.header)}
+    headers = {**json_type, **call_headers(cfg, run_ctx(cfg, state)), **dict(args.header)}
     data = args.body.encode() if args.body is not None else None
     request = urllib.request.Request(state.base + args.path, data=data, headers=headers, method=args.method.upper())
     status, response_headers, raw = send(request)
     body = raw.decode("utf-8", "replace")
-    append_proof(state, args.proof, f"--- {request.method} {args.path}\nREQUEST HEADERS:\n{header_block(headers)}"
+    proof_headers = {
+        k: "<masked>" if k.lower() in {"authorization", "proxy-authorization", "cookie"} else v
+        for k, v in headers.items()
+    }
+    append_proof(state, args.proof, f"--- {request.method} {args.path}\nREQUEST HEADERS:\n{header_block(proof_headers)}"
                  f"REQUEST BODY:\n{args.body or ''}\nSTATUS: {status}\n"
                  f"RESPONSE HEADERS:\n{header_block(response_headers)}RESPONSE BODY:\n{body}")
     return Result(0, {"status": status, "headers": response_headers, "body": parsed(body)}, body)

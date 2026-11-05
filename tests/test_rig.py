@@ -1,6 +1,7 @@
 """Tests for ai/bin/rig (stdlib unittest only)."""
 import argparse
 import contextlib
+import http.server
 import importlib.machinery
 import importlib.util
 import io
@@ -11,6 +12,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -626,6 +628,33 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("STATUS: 200", self.proof("list"))
 
+    def test_call_incomplete_response_names_fix(self):
+        tree = self.demo_checkout()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(int(self.path[1:]))
+                self.send_header("Content-Length", "10")
+                self.end_headers()
+                self.wfile.write(b"short")
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.write_state_file("UP", None, port=server.server_port)
+        for status in (200, 401):
+            with self.subTest(status=status):
+                r = run_rig("call", "broken", "GET", f"/{status}", cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("fix: check the app with rig doctor", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+
     def test_call_appends_to_existing_proof(self):
         tree = self.run_checkout()
         self.up_r1(tree)
@@ -651,6 +680,33 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("X-Test: 1", self.proof("list"))
 
+    def test_call_masks_secret_headers_in_proof(self):
+        tree = self.recording_checkout(
+            'call = { header_cmd = ["python3", "-c", '
+            '"print(\'Authorization: Bearer cmd-secret\'); print(\'Proxy-Authorization: cmd-proxy-secret\'); '
+            'print(\'Cookie: cmd-cookie-secret\'); print(\'X-Apigateway-Api-Userinfo: caller:demo\')"] }\n')
+        self.up_r1(tree)
+        received = self.tmp / "cache" / "demo" / "evidence" / "r1" / "headers.txt"
+        canonical = ("Authorization", "Proxy-Authorization", "Cookie")
+        for index, names in enumerate((canonical, ("aUtHoRiZaTiOn", "pRoXy-AuThOrIzAtIoN", "cOoKiE"), ())):
+            with self.subTest(names=names):
+                received.write_text("")
+                values = ("Bearer s3cret", "proxy-secret", "cookie-secret") if names else (
+                    "Bearer cmd-secret", "cmd-proxy-secret", "cmd-cookie-secret")
+                extra = [arg for pair in zip(names, values) for arg in ("-H", f"{pair[0]}: {pair[1]}")]
+                name = f"secret-{index}"
+                r = run_rig("call", name, "GET", "/", *extra, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                proof = self.proof(name)
+                for header in names or canonical:
+                    self.assertIn(f"{header}: <masked>", proof)
+                for secret in ("s3cret", "proxy-secret", "cookie-secret", "cmd-secret"):
+                    self.assertNotIn(secret, proof)
+                self.assertIn("X-Apigateway-Api-Userinfo: caller:demo", proof)
+                for value in values:
+                    self.assertIn(value, received.read_text())
+                self.assertNotIn("<masked>", received.read_text())
+
     def test_call_needs_up(self):
         tree = self.run_checkout()
         r = run_rig("call", "list", "GET", "/", cwd=tree, env=self.env)
@@ -662,6 +718,15 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("call", "list", "GET", "@example.com/x", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("path", r.stderr)
+
+    def test_call_rejects_malformed_header(self):
+        tree = self.demo_checkout()
+        for header in ("Authorization Bearer s3cret", ": value", "   : value"):
+            with self.subTest(header=header):
+                r = run_rig("call", "list", "GET", "/", "-H", header, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("-H", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
 
     def test_cleanup_after_partial_up(self):
         tree = self.run_checkout()
