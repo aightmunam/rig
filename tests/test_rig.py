@@ -1057,6 +1057,287 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         with self.assertRaises(rig.StateError):
             rig.move(self.run_state(rig, rig.Phase.UP), rig.Phase.STARTING)
 
+    def test_db_start_failure_has_fix_in_text_and_json(self):
+        tree = self.db_checkout()
+        self.env['RIG_DOCKER'] = str(self.tmp / 'missing-docker')
+        for flags in ((), ('--json',)):
+            with self.subTest(flags=flags):
+                r = run_rig('db', 'select 1', *flags, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 1)
+                self.assertNotIn('Traceback', r.stderr)
+                if flags:
+                    error = json.loads(r.stderr)
+                    self.assertEqual(set(error), {'error', 'fix'})
+                    self.assertIn('db', error['error'])
+                    self.assertTrue(error['fix'])
+                else:
+                    self.assertIn('error: db', r.stderr)
+                    self.assertIn('fix:', r.stderr)
+
+    def test_call_preserves_repeated_response_headers_in_proof(self):
+        tree = self.demo_checkout()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(int(self.path[1:]))
+                self.send_header('Set-Cookie', 'first=1')
+                self.send_header('Set-Cookie', 'second=2')
+                self.end_headers()
+                self.wfile.write(b'{}')
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.write_state_file('UP', None, port=server.server_port)
+        for status in (200, 401):
+            with self.subTest(status=status):
+                name = f'cookies-{status}'
+                r = run_rig('call', name, 'GET', f'/{status}', '--json', cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                cookies = [line for line in self.proof(name).splitlines() if line.startswith('Set-Cookie:')]
+                self.assertEqual(cookies, ['Set-Cookie: first=1', 'Set-Cookie: second=2'])
+                self.assertEqual(json.loads(r.stdout)['headers']['Set-Cookie'], 'second=2')
+
+    def test_parse_queues_reads_rows(self):
+        rig = load_rig()
+        self.assertEqual(rig.parse_queues('a\t0\t1\t1\n'),
+                         [{'name': 'a', 'ready': 0, 'unacked': 1, 'consumers': 1}])
+        self.assertEqual(rig.parse_queues('name\tmessages_ready\tmessages_unacknowledged\tconsumers\n'
+                                         'a\t0\t1\t1\n\nb\t3\t0\t2\n'),
+                         [{'name': 'a', 'ready': 0, 'unacked': 1, 'consumers': 1},
+                          {'name': 'b', 'ready': 3, 'unacked': 0, 'consumers': 2}])
+
+    def test_publish_dry_run_runs_nothing(self):
+        tree = self.demo_checkout('publish = { name = "marker", cmd = ["touch", "{tree}/published"] }\n')
+        self.write_state_file('UP', None)
+        payload = tree / 'payload.json'
+        payload.write_text('{"a": 1}')
+        for flags in ((), ('--json',)):
+            with self.subTest(flags=flags):
+                r = run_rig('publish', str(payload), '--proof', 'ev', '--dry-run', *flags, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn('touch', r.stdout)
+                self.assertIn(str(payload), r.stdout)
+                if flags:
+                    self.assertEqual(len(json.loads(r.stdout)['commands']), 1)
+                self.assertFalse((tree / 'published').exists())
+                self.assertFalse((self.tmp / 'cache/demo/evidence/r1/ev.txt').exists())
+
+    def test_publish_uses_active_run_and_appends_payload(self):
+        tree = self.demo_checkout('''publish = { name = "broker", cmd = ["python3", "{skill}/publish.py", "{tree}", "{mode}", "{base}", "{port.app}"], cwd = "{tree}" }
+env = { REMOVED = "base" }
+[modes.selected]
+env = { ACTIVE_MODE = "{mode}", REMOVED = false }
+''')
+        helper = self.tmp / 'verify/demo/publish.py'
+        helper.write_text('import json, os, sys\nfrom pathlib import Path\n'
+                          'Path("published.json").write_text(json.dumps(dict(argv=sys.argv[1:], '
+                          'cwd=os.getcwd(), mode=os.environ.get("ACTIVE_MODE"), '
+                          'removed=os.environ.get("REMOVED"), secret=os.environ.get("PARENT_SECRET"))))\n'
+                          'print("published")\n')
+        active = (self.tmp / 'active').resolve()
+        active.mkdir()
+        self.write_state_file('UP', None, port=18998)
+        state = json.loads(self.state_file.read_text())
+        state.update(tree=str(active), mode='selected')
+        self.state_file.write_text(json.dumps(state))
+        payload = (tree / 'payload with spaces.json').resolve()
+        payload.write_text('{"message": "hello"}')
+        for _ in range(2):
+            r = run_rig('publish', payload.name, '--proof', 'ev', '--json', cwd=tree,
+                        env={**self.env, 'PARENT_SECRET': 'not-for-child'})
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(json.loads(r.stdout)['output'], 'published\n')
+        sent = json.loads((active / 'published.json').read_text())
+        self.assertEqual(sent, {'argv': [str(active), 'selected', 'http://127.0.0.1:18998', '18998', str(payload)],
+                                'cwd': str(active), 'mode': 'selected', 'removed': None, 'secret': None})
+        self.assertEqual(self.proof('ev').count('{"message": "hello"}'), 2)
+
+    def test_publish_failures_have_fix_in_text_and_json(self):
+        tree = self.demo_checkout()
+        self.write_state_file('UP', None)
+        config = self.tmp / 'verify/demo/rig.toml'
+        original = config.read_text()
+        payload = tree / 'event.json'
+        payload.write_text('{}')
+        cases = (
+            ('file', ['python3', '-c', 'print(1)'], tree / 'missing.json'),
+            ('executable', [str(self.tmp / 'missing-helper')], payload),
+            ('exit', ['python3', '-c', 'import sys; sys.exit(3)'], payload),
+            ('config', None, payload),
+        )
+        for name, cmd, file in cases:
+            step = 'publish = { name = "broker", cmd = ' + json.dumps(cmd) + ' }\n' if cmd else ''
+            config.write_text(original + step)
+            for flags in ((), ('--json',)):
+                with self.subTest(case=name, flags=flags):
+                    r = run_rig('publish', str(file), *flags, cwd=tree, env=self.env)
+                    self.assertEqual(r.returncode, 1)
+                    self.assertNotIn('Traceback', r.stderr)
+                    if flags:
+                        error = json.loads(r.stderr)
+                        self.assertIn('publish', error['error'])
+                        self.assertTrue(error['fix'])
+                    else:
+                        self.assertIn('error: publish', r.stderr)
+                        self.assertIn('fix:', r.stderr)
+
+    def test_queues_without_config_names_the_key(self):
+        tree = self.demo_checkout()
+        for flags in ((), ('--json',)):
+            with self.subTest(flags=flags):
+                r = run_rig('queues', *flags, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn('queues', r.stderr)
+                if flags:
+                    self.assertEqual(set(json.loads(r.stderr)), {'error', 'fix'})
+                else:
+                    self.assertIn('fix:', r.stderr)
+
+    def queue_checkout(self, rows: str = 'q\t0\t0\t1\n') -> Path:
+        tree = self.demo_checkout('''compose = { project = "demo-verify", file = "compose.yaml" }
+queues = { name = "list", cmd = ["exec", "-T", "broker", "queues", "{tree}", "{mode}", "{base}", "{port.app}"] }
+settle_queues = ["q"]
+settle_timeout = 1
+''')
+        (self.tmp / 'verify/demo/compose.yaml').write_text('')
+        self.queue_docker = self.tmp / 'queue-docker'
+        self.env['RIG_DOCKER'] = str(self.queue_docker)
+        self.write_queue_output(rows)
+        self.write_state_file('UP', None)
+        return tree
+
+    def write_queue_output(self, rows: str, code: int = 0) -> None:
+        self.queue_docker.write_text('#!/usr/bin/env python3\nimport json, sys\nfrom pathlib import Path\n'
+                                     f'Path({str(self.tmp / "queue-argv.json")!r}).write_text(json.dumps(sys.argv[1:]))\n'
+                                     f'sys.stdout.write({rows!r})\nsys.exit({code})\n')
+        self.queue_docker.chmod(0o755)
+
+    def test_queues_compose_rows_json_and_errors(self):
+        tree = self.queue_checkout('name\tmessages_ready\tmessages_unacknowledged\tconsumers\n'
+                                   'q\t0\t1\t2\nother\t3\t0\t0\n')
+        state = json.loads(self.state_file.read_text())
+        state.update(tree=str(self.tmp / 'active'), ports={'app': 18998}, base='http://127.0.0.1:18998')
+        (self.tmp / 'active').mkdir()
+        self.state_file.write_text(json.dumps(state))
+        for flags in ((), ('--json',)):
+            r = run_rig('queues', *flags, cwd=tree, env=self.env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            if flags:
+                self.assertEqual(json.loads(r.stdout), [
+                    {'name': 'q', 'ready': 0, 'unacked': 1, 'consumers': 2},
+                    {'name': 'other', 'ready': 3, 'unacked': 0, 'consumers': 0}])
+            else:
+                self.assertEqual(r.stdout, 'q\t0\t1\t2\nother\t3\t0\t0\n')
+        self.assertEqual(json.loads((self.tmp / 'queue-argv.json').read_text()),
+                         ['compose', '-p', 'demo-verify', '-f', str(self.tmp / 'verify/demo/compose.yaml'),
+                          'exec', '-T', 'broker', 'queues', str(self.tmp / 'active'), 'default',
+                          'http://127.0.0.1:18998', '18998'])
+        for rows, code in (('bad row\n', 0), ('q\tno\t0\t1\n', 0), ('broker down\n', 3), ('', 0)):
+            self.write_queue_output(rows, code)
+            if not rows:
+                self.env['RIG_DOCKER'] = str(self.tmp / 'missing-docker')
+            for flags in ((), ('--json',)):
+                with self.subTest(rows=rows, flags=flags):
+                    r = run_rig('queues', *flags, cwd=tree, env=self.env)
+                    self.assertEqual(r.returncode, 1)
+                    self.assertNotIn('Traceback', r.stderr)
+                    self.assertIn('queues', r.stderr)
+                    if flags:
+                        self.assertEqual(set(json.loads(r.stderr)), {'error', 'fix'})
+                    else:
+                        self.assertIn('fix:', r.stderr)
+
+    def test_wait_settle_returns_when_empty(self):
+        tree = self.queue_checkout('q\t0\t0\t1\nother\t3\t0\t1\n')
+        start = time.monotonic()
+        r = run_rig('wait-settle', '--json', cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertTrue(json.loads(r.stdout)['settled'])
+        counter = self.tmp / 'polls.txt'
+        self.queue_docker.write_text('#!/usr/bin/env python3\nfrom pathlib import Path\n'
+                                     f'counter = Path({str(counter)!r})\n'
+                                     'n = int(counter.read_text()) if counter.exists() else 0\n'
+                                     'counter.write_text(str(n + 1))\n'
+                                     'print("q\\t1\\t0\\t1" if n == 0 else "q\\t0\\t0\\t1")\n')
+        start = time.monotonic()
+        r = run_rig('wait-settle', cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertGreaterEqual(time.monotonic() - start, 0.5)
+        self.assertEqual(counter.read_text(), '2')
+
+    def test_wait_settle_times_out_and_names_queue(self):
+        tree = self.queue_checkout()
+        for rows in ('q\t3\t0\t1\n', 'q\t0\t2\t1\n', 'other\t0\t0\t1\n'):
+            self.write_queue_output(rows)
+            for flags in ((), ('--json',)):
+                with self.subTest(rows=rows, flags=flags):
+                    start = time.monotonic()
+                    r = run_rig('wait-settle', '--timeout', '1', *flags, cwd=tree, env=self.env)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertRegex(r.stderr, r'\bq\b')
+                    self.assertGreaterEqual(time.monotonic() - start, 1)
+                    if flags:
+                        error = json.loads(r.stderr)
+                        self.assertEqual(error['fix'], 'rig logs --grep error')
+                        if rows.startswith('other'):
+                            self.assertIn('missing', error['error'])
+                    else:
+                        self.assertIn('fix: rig logs --grep error', r.stderr)
+        self.write_queue_output('')
+        r = run_rig('wait-settle', cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1)
+        self.assertRegex(r.stderr, r'\bq\b')
+        self.assertIn('missing', r.stderr)
+
+    def test_logs_tails_app_log(self):
+        tree = self.demo_checkout()
+        self.write_state_file('UP', None)
+        lines = [f'line{i}' for i in range(60)]
+        lines[1] = 'error line1'
+        lines[58] = 'error line58'
+        (self.state_file.parent / 'app.log').write_text('\n'.join(lines) + '\n')
+        r = run_rig('logs', '--lines', '5', cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, 'line55\nline56\nline57\nerror line58\nline59\n')
+        r = run_rig('logs', cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(len(r.stdout.splitlines()), 50)
+        self.assertEqual(r.stdout.splitlines()[0], 'line10')
+        r = run_rig('logs', '--lines', '5', '--grep', 'error', '--json', cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout), {'output': 'error line58'})
+        r = run_rig('logs', '--grep', 'not-present', cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, '\n')
+
+    def test_stream_limits_handle_boundary_values(self):
+        tree = self.queue_checkout()
+        (self.state_file.parent / 'app.log').write_text('one\ntwo\n')
+        for command, option, value in (('wait-settle', '--timeout', '-1'),
+                                        ('wait-settle', '--timeout', 'nan'),
+                                        ('wait-settle', '--timeout', 'inf'),
+                                        ('logs', '--lines', '-1')):
+            for flags in ((), ('--json',)):
+                with self.subTest(command=command, value=value, flags=flags):
+                    r = run_rig(command, option, value, *flags, cwd=tree, env=self.env)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertNotIn('Traceback', r.stderr)
+                    if flags:
+                        self.assertEqual(set(json.loads(r.stderr)), {'error', 'fix'})
+                    else:
+                        self.assertIn('fix:', r.stderr)
+        r = run_rig('logs', '--lines', '0', cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, '\n')
+
     def test_rig_has_no_repo_names(self):
         verify = Path.home() / ".agents" / "verify"
         if not verify.is_dir():

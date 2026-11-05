@@ -884,7 +884,11 @@ def db(ctx: Ctx) -> Result:
     if ctx.args.dry_run:
         return Result(0, {"commands": [shlex.join(argv)]}, shlex.join(argv))
     state = require_up(cfg.repo) if proof else None
-    r = subprocess.run(argv, capture_output=True, text=True)
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True)
+    except OSError as e:
+        raise RigError(f"db step {cfg.db.name} could not start: {e}",
+                       f"check the executable {argv[0]} and start the scratch services with rig up") from e
     if state is not None:
         append_proof(state, proof, f"--- sql: {sql}\n{r.stdout}{r.stderr}")
     if r.returncode != 0:
@@ -896,14 +900,14 @@ def db(ctx: Ctx) -> Result:
 HTTP_TIMEOUT = 30
 
 
-def send(request: urllib.request.Request) -> tuple[int, dict[str, str], bytes]:
+def send(request: urllib.request.Request) -> tuple[int, list[tuple[str, str]], bytes]:
     try:
         try:
             response = urllib.request.urlopen(request, timeout=HTTP_TIMEOUT)
         except urllib.error.HTTPError as e:
             response = e
         with response:
-            return response.status, dict(response.headers.items()), response.read()
+            return response.status, list(response.headers.items()), response.read()
     except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
         raise RigError(f"{request.get_method()} {request.full_url} failed: {e}", "check the app with rig doctor") from e
 
@@ -915,8 +919,8 @@ def parsed(body: str) -> object:
         return body
 
 
-def header_block(headers: dict[str, str]) -> str:
-    return "".join(f"{k}: {v}\n" for k, v in headers.items())
+def header_block(headers: list[tuple[str, str]]) -> str:
+    return "".join(f"{k}: {v}\n" for k, v in headers)
 
 
 def call(ctx: Ctx) -> Result:
@@ -935,10 +939,10 @@ def call(ctx: Ctx) -> Result:
         k: "<masked>" if k.lower() in {"authorization", "proxy-authorization", "cookie"} else v
         for k, v in headers.items()
     }
-    append_proof(state, args.proof, f"--- {request.method} {args.path}\nREQUEST HEADERS:\n{header_block(proof_headers)}"
+    append_proof(state, args.proof, f"--- {request.method} {args.path}\nREQUEST HEADERS:\n{header_block(list(proof_headers.items()))}"
                  f"REQUEST BODY:\n{args.body or ''}\nSTATUS: {status}\n"
                  f"RESPONSE HEADERS:\n{header_block(response_headers)}RESPONSE BODY:\n{body}")
-    return Result(0, {"status": status, "headers": response_headers, "body": parsed(body)}, body)
+    return Result(0, {"status": status, "headers": dict(response_headers), "body": parsed(body)}, body)
 
 
 OPENAPI_METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
@@ -961,11 +965,118 @@ def routes(ctx: Ctx) -> Result:
     return Result(0, lines, "\n".join(lines))
 
 
-def later(phase: str) -> Callable[[Ctx], Result]:
-    def run(ctx: Ctx) -> Result:
-        raise RigError("not built yet", f"wait for phase {phase}")
+def logs_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--lines", type=int, default=50, help="number of tail lines (default: 50)")
+    parser.add_argument("--grep", help="print only tail lines that contain this text")
 
-    return run
+
+def wait_settle_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--timeout", type=float, help="seconds to wait (default: settle_timeout in rig.toml)")
+
+
+def publish_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("file", help="the message payload file")
+    parser.add_argument("--proof", type=run_name, help="append the payload to the proof file")
+
+
+def publish(ctx: Ctx) -> Result:
+    cfg, args = ctx.config, ctx.args
+    if cfg.publish is None:
+        raise RigError("publish: rig.toml has no publish step", "add publish = { name, cmd } to rig.toml")
+    state = require_up(cfg.repo)
+    tctx = run_ctx(cfg, state)
+    payload = Path(args.file).expanduser().resolve()
+    argv = [*(expand(t, tctx) for t in cfg.publish.cmd), str(payload)]
+    command = f"cd {shlex.quote(expand(cfg.publish.cwd, tctx))} && {shlex.join(argv)}"
+    if args.dry_run:
+        return Result(0, {"commands": [command]}, command)
+    try:
+        body = payload.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as e:
+        raise RigError(f"publish cannot read {payload}: {e}", "use a readable UTF-8 payload file") from e
+    try:
+        r = subprocess.run(argv, cwd=expand(cfg.publish.cwd, tctx),
+                           env=app_env(cfg, pick_mode(cfg, state.mode), tctx), capture_output=True, text=True)
+    except OSError as e:
+        raise RigError(f"publish step {cfg.publish.name} could not start: {e}",
+                       "fix publish.cmd or publish.cwd in rig.toml") from e
+    if args.proof:
+        append_proof(state, args.proof, f"--- publish: {payload}\n{body}\n{r.stdout}{r.stderr}")
+    if r.returncode != 0:
+        raise RigError(f"publish step {cfg.publish.name} exited {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}",
+                       "check publish in rig.toml and the scratch broker with rig doctor")
+    return Result(0, {"output": r.stdout}, r.stdout.rstrip("\n"))
+
+
+def parse_queues(out: str) -> list[dict]:
+    rows = []
+    for line in out.splitlines():
+        if not line.strip() or line == "name\tmessages_ready\tmessages_unacknowledged\tconsumers":
+            continue
+        try:
+            name, ready, unacked, consumers = line.split("\t")
+            rows.append({"name": name, "ready": int(ready), "unacked": int(unacked), "consumers": int(consumers)})
+        except ValueError as e:
+            raise RigError(f"queues output has an invalid row: {line!r}",
+                           "check queues.cmd returns name, messages_ready, messages_unacknowledged, consumers as tab-separated fields") from e
+    return rows
+
+
+def read_queues(cfg: Config) -> list[dict]:
+    if cfg.queues is None:
+        raise RigError("rig.toml has no queues step", "add queues = { name, cmd } to rig.toml; cmd is the args after compose")
+    state = require_up(cfg.repo)
+    tctx = run_ctx(cfg, state)
+    argv = [*compose_argv(cfg, "queues"), *(expand(t, tctx) for t in cfg.queues.cmd)]
+    try:
+        r = subprocess.run(argv, cwd=expand(cfg.queues.cwd, tctx),
+                           env=app_env(cfg, pick_mode(cfg, state.mode), tctx), capture_output=True, text=True)
+    except OSError as e:
+        raise RigError(f"queues step {cfg.queues.name} could not start: {e}",
+                       "fix queues.cmd or queues.cwd in rig.toml and check docker is installed") from e
+    if r.returncode != 0:
+        raise RigError(f"queues step {cfg.queues.name} exited {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}",
+                       "check queues in rig.toml and start the scratch services with rig up")
+    return parse_queues(r.stdout)
+
+
+def queues(ctx: Ctx) -> Result:
+    rows = read_queues(ctx.config)
+    text = "\n".join(f"{q['name']}\t{q['ready']}\t{q['unacked']}\t{q['consumers']}" for q in rows)
+    return Result(0, rows, text)
+
+
+def wait_settle(ctx: Ctx) -> Result:
+    cfg = ctx.config
+    timeout = cfg.settle_timeout if ctx.args.timeout is None else ctx.args.timeout
+    if not 0 <= timeout < float("inf"):
+        raise RigError("wait-settle timeout must be finite and nonnegative", "use rig wait-settle --timeout 10")
+    deadline = time.monotonic() + timeout
+    while True:
+        rows = read_queues(cfg)
+        by_name = {q["name"]: q for q in rows}
+        unsettled = [name for name in cfg.settle_queues
+                     if name not in by_name or by_name[name]["ready"] != 0 or by_name[name]["unacked"] != 0]
+        if not unsettled:
+            return Result(0, {"settled": True, "queues": rows}, "settled " + ", ".join(cfg.settle_queues))
+        if time.monotonic() >= deadline:
+            details = ", ".join(
+                f"{name} (ready={by_name[name]['ready']}, unacked={by_name[name]['unacked']})"
+                if name in by_name else f"{name} (missing)" for name in unsettled
+            )
+            raise RigError(f"queues did not settle after {timeout}s: {details}", "rig logs --grep error")
+        time.sleep(0.5)
+
+
+def logs(ctx: Ctx) -> Result:
+    if ctx.args.lines < 0:
+        raise RigError("logs --lines must be nonnegative", "use rig logs --lines 50")
+    require_up(ctx.config.repo)
+    lines = tail(state_dir(ctx.config.repo) / "run" / "app.log", ctx.args.lines).splitlines() if ctx.args.lines else []
+    if ctx.args.grep:
+        lines = [line for line in lines if ctx.args.grep in line]
+    text = "\n".join(lines)
+    return Result(0, {"output": text}, text)
 
 
 COMMANDS: dict[str, Command] = {
@@ -988,13 +1099,13 @@ COMMANDS: dict[str, Command] = {
         Command("call", Group.INTERACT, "Send an HTTP request to the running app and record it as proof.",
                 "rig call items POST /items '{\"name\": \"a\"}' -H 'X-Trace: 1'", True, call, call_args),
         Command("publish", Group.INTERACT, "Publish one message to the scratch broker.",
-                "rig publish orders.created payload.json", True, later("P5")),
+                "rig publish payload.json --proof ev", True, publish, publish_args),
         Command("wait-settle", Group.INTERACT, "Wait until the watched queues are empty.",
-                "rig wait-settle", False, later("P5")),
+                "rig wait-settle", False, wait_settle, wait_settle_args),
         Command("logs", Group.STREAM, "Print the app log of the current run.",
-                "rig logs --grep error", False, later("P5")),
+                "rig logs --grep error", False, logs, logs_args),
         Command("queues", Group.STREAM, "List the broker queues and their message counts.",
-                "rig queues", False, later("P5")),
+                "rig queues", False, queues),
     )
 }
 
