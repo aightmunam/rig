@@ -571,6 +571,24 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout, "GET /x\n")
 
+    def test_routes_refused_connection_names_fix(self):
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        tree = self.demo_checkout(replace={"18999": str(port)})
+        for extra in ((), ("--json",)):
+            with self.subTest(extra=extra):
+                r = run_rig("routes", *extra, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                if extra:
+                    error = json.loads(r.stderr)
+                    self.assertIn(f"GET http://127.0.0.1:{port}/openapi.json", error["error"])
+                    self.assertEqual(error["fix"], "check the app with rig doctor")
+                else:
+                    self.assertIn(f"error: GET http://127.0.0.1:{port}/openapi.json", r.stderr)
+                    self.assertIn("fix: check the app with rig doctor", r.stderr)
+
     DB = 'db = { name = "psql", cmd = ["exec", "-T", "db", "psql", "-At", "-c"] }\n'
 
     def db_checkout(self, compose: bool = True) -> Path:

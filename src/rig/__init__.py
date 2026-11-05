@@ -900,7 +900,7 @@ def send(request: urllib.request.Request) -> tuple[int, dict[str, str], bytes]:
         with response:
             return response.status, dict(response.headers.items()), response.read()
     except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
-        raise RigError(f"{request.method} {request.full_url} failed: {e}", "check the app with rig doctor") from e
+        raise RigError(f"{request.get_method()} {request.full_url} failed: {e}", "check the app with rig doctor") from e
 
 
 def parsed(body: str) -> object:
