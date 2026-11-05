@@ -1273,6 +1273,64 @@ settle_timeout = 1
         self.assertGreaterEqual(time.monotonic() - start, 0.5)
         self.assertEqual(counter.read_text(), '2')
 
+    def test_wait_settle_bounds_blocked_queue_polls(self):
+        # Bound each queue subprocess by the remaining wait-settle deadline.
+        tree = self.queue_checkout()
+        for first_busy in (False, True):
+            for flags in ((), ('--json',)):
+                with self.subTest(first_busy=first_busy, flags=flags):
+                    counter = self.tmp / 'blocked-polls.txt'
+                    counter.unlink(missing_ok=True)
+                    self.queue_docker.write_text(
+                        '#!/usr/bin/env python3\nimport time\nfrom pathlib import Path\n'
+                        f'counter = Path({str(counter)!r})\n'
+                        'n = int(counter.read_text()) if counter.exists() else 0\n'
+                        'counter.write_text(str(n + 1))\n'
+                        f'if not ({first_busy!r} and n == 0):\n    time.sleep(2)\n'
+                        'print("q\\t1\\t0\\t1")\n')
+                    start = time.monotonic()
+                    r = run_rig('wait-settle', '--timeout', '0.75', *flags, cwd=tree, env=self.env)
+                    elapsed = time.monotonic() - start
+                    self.assertLess(elapsed, 1.5, r.stdout + r.stderr)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertEqual(r.stdout, '')
+                    self.assertNotIn('Traceback', r.stderr)
+                    self.assertRegex(r.stderr, r'\bq\b')
+                    if flags:
+                        error = json.loads(r.stderr)
+                        self.assertIn('did not settle', error['error'])
+                        self.assertEqual(error['fix'], 'rig logs --grep error')
+                    else:
+                        self.assertIn('did not settle', r.stderr)
+                        self.assertIn('fix: rig logs --grep error', r.stderr)
+
+    def test_wait_settle_rejects_empty_result_at_or_after_deadline(self):
+        # Check the deadline before accepting an empty queue result.
+        tree = self.queue_checkout()
+        for observed_at in (100.75, 101):
+            for flags in ((), ('--json',)):
+                with self.subTest(observed_at=observed_at, flags=flags):
+                    # Load subprocess before replacing the CLI clock, so its timeout clock stays real.
+                    launcher = (
+                        'import runpy, subprocess, sys\nfrom unittest import mock\n'
+                        'script = sys.argv.pop(1)\n'
+                        f'with mock.patch("time.monotonic", side_effect=[100, 100, {observed_at!r}]):\n'
+                        '    runpy.run_path(script, run_name="__main__")\n')
+                    r = subprocess.run(
+                        [sys.executable, '-c', launcher, str(SCRIPT), 'wait-settle', '--timeout', '0.75', *flags],
+                        cwd=tree, env=self.env, capture_output=True, text=True)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertEqual(r.stdout, '')
+                    self.assertNotIn('Traceback', r.stderr)
+                    self.assertRegex(r.stderr, r'\bq\b')
+                    if flags:
+                        error = json.loads(r.stderr)
+                        self.assertIn('did not settle', error['error'])
+                        self.assertEqual(error['fix'], 'rig logs --grep error')
+                    else:
+                        self.assertIn('did not settle', r.stderr)
+                        self.assertIn('fix: rig logs --grep error', r.stderr)
+
     def test_wait_settle_times_out_and_names_queue(self):
         tree = self.queue_checkout()
         for rows in ('q\t3\t0\t1\n', 'q\t0\t2\t1\n', 'other\t0\t0\t1\n'):

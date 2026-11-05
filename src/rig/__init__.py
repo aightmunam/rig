@@ -1022,7 +1022,7 @@ def parse_queues(out: str) -> list[dict]:
     return rows
 
 
-def read_queues(cfg: Config) -> list[dict]:
+def read_queues(cfg: Config, timeout: float | None = None) -> list[dict]:
     if cfg.queues is None:
         raise RigError("rig.toml has no queues step", "add queues = { name, cmd } to rig.toml; cmd is the args after compose")
     state = require_up(cfg.repo)
@@ -1030,7 +1030,8 @@ def read_queues(cfg: Config) -> list[dict]:
     argv = [*compose_argv(cfg, "queues"), *(expand(t, tctx) for t in cfg.queues.cmd)]
     try:
         r = subprocess.run(argv, cwd=expand(cfg.queues.cwd, tctx),
-                           env=app_env(cfg, pick_mode(cfg, state.mode), tctx), capture_output=True, text=True)
+                           env=app_env(cfg, pick_mode(cfg, state.mode), tctx), capture_output=True, text=True,
+                           timeout=timeout)
     except OSError as e:
         raise RigError(f"queues step {cfg.queues.name} could not start: {e}",
                        "fix queues.cmd or queues.cwd in rig.toml and check docker is installed") from e
@@ -1052,20 +1053,30 @@ def wait_settle(ctx: Ctx) -> Result:
     if not 0 <= timeout < float("inf"):
         raise RigError("wait-settle timeout must be finite and nonnegative", "use rig wait-settle --timeout 10")
     deadline = time.monotonic() + timeout
+    by_name = {}
+    unsettled = list(cfg.settle_queues)
     while True:
-        rows = read_queues(cfg)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            rows = read_queues(cfg, timeout=remaining)
+        except subprocess.TimeoutExpired as e:
+            raise RigError(f"queues did not settle after {timeout}s: {', '.join(cfg.settle_queues)} (queue poll timed out)",
+                           "rig logs --grep error") from e
         by_name = {q["name"]: q for q in rows}
         unsettled = [name for name in cfg.settle_queues
                      if name not in by_name or by_name[name]["ready"] != 0 or by_name[name]["unacked"] != 0]
+        if time.monotonic() >= deadline:
+            break
         if not unsettled:
             return Result(0, {"settled": True, "queues": rows}, "settled " + ", ".join(cfg.settle_queues))
-        if time.monotonic() >= deadline:
-            details = ", ".join(
-                f"{name} (ready={by_name[name]['ready']}, unacked={by_name[name]['unacked']})"
-                if name in by_name else f"{name} (missing)" for name in unsettled
-            )
-            raise RigError(f"queues did not settle after {timeout}s: {details}", "rig logs --grep error")
-        time.sleep(0.5)
+        time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+    details = ", ".join(
+        f"{name} (ready={by_name[name]['ready']}, unacked={by_name[name]['unacked']})"
+        if name in by_name else f"{name} (missing)" for name in (unsettled or cfg.settle_queues)
+    )
+    raise RigError(f"queues did not settle after {timeout}s: {details}", "rig logs --grep error")
 
 
 def logs(ctx: Ctx) -> Result:
