@@ -1273,8 +1273,87 @@ settle_timeout = 1
         self.assertGreaterEqual(time.monotonic() - start, 0.5)
         self.assertEqual(counter.read_text(), '2')
 
+    def test_wait_settle_bounds_slow_poetry(self):
+        tree = self.queue_checkout()
+        config = self.tmp / 'verify/demo/rig.toml'
+        config.write_text('venv = "poetry"\n' + config.read_text())
+        venv = self.tmp / 'poetry-venv'
+        venv.mkdir()
+        bin_dir = self.tmp / 'poetry-bin'
+        bin_dir.mkdir()
+        poetry = bin_dir / 'poetry'
+        poetry.write_text('#!/usr/bin/env python3\nimport time\n'
+                          'time.sleep(2)\n'
+                          f'print({str(venv)!r})\n')
+        poetry.chmod(0o755)
+        env = {**self.env, 'PATH': str(bin_dir) + os.pathsep + self.env['PATH']}
+        for flags in ((), ('--json',)):
+            with self.subTest(flags=flags):
+                start = time.monotonic()
+                r = run_rig('wait-settle', '--timeout', '0.75', *flags, cwd=tree, env=env)
+                elapsed = time.monotonic() - start
+                self.assertLess(elapsed, 1.5, r.stdout + r.stderr)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertEqual(r.stdout, '')
+                self.assertNotIn('Traceback', r.stderr)
+                self.assertRegex(r.stderr, r'\bq\b')
+                if flags:
+                    error = json.loads(r.stderr)
+                    self.assertIn('did not settle', error['error'])
+                    self.assertEqual(error['fix'], 'rig logs --grep error')
+                else:
+                    self.assertIn('did not settle', r.stderr)
+                    self.assertIn('fix: rig logs --grep error', r.stderr)
+
+    def test_wait_settle_recalculates_budget_after_poetry(self):
+        tree = self.queue_checkout()
+        config = self.tmp / 'verify/demo/rig.toml'
+        config.write_text('venv = "poetry"\n' + config.read_text())
+        venv = self.tmp / 'poetry-venv'
+        venv.mkdir()
+        completed = self.tmp / 'poetry-completed'
+        env = self.fake_poetry(f'touch {completed}\necho {venv}')
+        for observed_at, blocked in ((101.5, False), (101.5, True), (102, True), (102.5, True)):
+            for flags in ((), ('--json',)):
+                with self.subTest(observed_at=observed_at, blocked=blocked, flags=flags):
+                    completed.unlink(missing_ok=True)
+                    self.queue_docker.write_text(
+                        '#!/usr/bin/env python3\nimport time\n'
+                        f'time.sleep({4 if blocked else 0})\n'
+                        'print("q\\t0\\t0\\t1")\n')
+                    launcher = (
+                        'import runpy, subprocess, sys\nfrom pathlib import Path\nfrom unittest import mock\n'
+                        'script = sys.argv.pop(1)\n'
+                        f'completed = Path({str(completed)!r})\n'
+                        f'clock = lambda: {observed_at!r} if completed.exists() else 100\n'
+                        'with mock.patch("time.monotonic", side_effect=clock):\n'
+                        '    runpy.run_path(script, run_name="__main__")\n')
+                    start = time.monotonic()
+                    r = subprocess.run(
+                        [sys.executable, '-c', launcher, str(SCRIPT), 'wait-settle', '--timeout', '2', *flags],
+                        cwd=tree, env=env, capture_output=True, text=True)
+                    self.assertLess(time.monotonic() - start, 1.5, r.stdout + r.stderr)
+                    if not blocked:
+                        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                        self.assertEqual(r.stderr, '')
+                        if flags:
+                            self.assertTrue(json.loads(r.stdout)['settled'])
+                        else:
+                            self.assertEqual(r.stdout, 'settled q\n')
+                        continue
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertEqual(r.stdout, '')
+                    self.assertNotIn('Traceback', r.stderr)
+                    self.assertRegex(r.stderr, r'\bq\b')
+                    if flags:
+                        error = json.loads(r.stderr)
+                        self.assertIn('did not settle', error['error'])
+                        self.assertEqual(error['fix'], 'rig logs --grep error')
+                    else:
+                        self.assertIn('did not settle', r.stderr)
+                        self.assertIn('fix: rig logs --grep error', r.stderr)
+
     def test_wait_settle_bounds_blocked_queue_polls(self):
-        # Bound each queue subprocess by the remaining wait-settle deadline.
         tree = self.queue_checkout()
         for first_busy in (False, True):
             for flags in ((), ('--json',)):
@@ -1305,16 +1384,23 @@ settle_timeout = 1
                         self.assertIn('fix: rig logs --grep error', r.stderr)
 
     def test_wait_settle_rejects_empty_result_at_or_after_deadline(self):
-        # Check the deadline before accepting an empty queue result.
         tree = self.queue_checkout()
+        completed = self.tmp / 'queue-completed'
+        self.queue_docker.write_text(
+            '#!/usr/bin/env python3\nfrom pathlib import Path\n'
+            'print("q\\t0\\t0\\t1")\n'
+            f'Path({str(completed)!r}).touch()\n')
         for observed_at in (100.75, 101):
             for flags in ((), ('--json',)):
                 with self.subTest(observed_at=observed_at, flags=flags):
+                    completed.unlink(missing_ok=True)
                     # Load subprocess before replacing the CLI clock, so its timeout clock stays real.
                     launcher = (
-                        'import runpy, subprocess, sys\nfrom unittest import mock\n'
+                        'import runpy, subprocess, sys\nfrom pathlib import Path\nfrom unittest import mock\n'
                         'script = sys.argv.pop(1)\n'
-                        f'with mock.patch("time.monotonic", side_effect=[100, 100, {observed_at!r}]):\n'
+                        f'completed = Path({str(completed)!r})\n'
+                        f'clock = lambda: {observed_at!r} if completed.exists() else 100\n'
+                        'with mock.patch("time.monotonic", side_effect=clock):\n'
                         '    runpy.run_path(script, run_name="__main__")\n')
                     r = subprocess.run(
                         [sys.executable, '-c', launcher, str(SCRIPT), 'wait-settle', '--timeout', '0.75', *flags],

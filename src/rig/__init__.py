@@ -293,11 +293,12 @@ def expand(template: str, ctx: dict[str, str]) -> str:
 POETRY = "poetry"
 
 
-def venv_path(venv: str, tree: Path) -> Path:
+def venv_path(venv: str, tree: Path, deadline: float | None = None) -> Path:
     if venv != POETRY:
         return tree / venv
     try:
-        r = subprocess.run([POETRY, "env", "info", "-p"], cwd=tree, capture_output=True, text=True)
+        r = subprocess.run([POETRY, "env", "info", "-p"], cwd=tree, capture_output=True, text=True,
+                           timeout=None if deadline is None else deadline - time.monotonic())
     except FileNotFoundError as e:
         raise ConfigError("venv: poetry is not on PATH", "install poetry, or set venv to a path") from e
     if r.returncode != 0 or not r.stdout.strip():
@@ -308,7 +309,7 @@ def venv_path(venv: str, tree: Path) -> Path:
     return Path(r.stdout.strip())
 
 
-def placeholders(cfg: Config, checkout: Checkout) -> dict[str, str]:
+def placeholders(cfg: Config, checkout: Checkout, deadline: float | None = None) -> dict[str, str]:
     state = cache_root() / cfg.repo
     ctx = {
         "tree": str(checkout.tree),
@@ -319,7 +320,7 @@ def placeholders(cfg: Config, checkout: Checkout) -> dict[str, str]:
         **{f"port.{k}": str(v) for k, v in cfg.ports.items()},
     }
     if cfg.venv is not None:
-        venv = venv_path(cfg.venv, checkout.tree)
+        venv = venv_path(cfg.venv, checkout.tree, deadline=deadline)
         if not venv.is_dir():
             raise ConfigError(f"venv: {venv} is not a directory", f"create the venv of {checkout.tree} first")
         ctx["venv"] = str(venv)
@@ -628,10 +629,11 @@ def tail(path: Path, n: int) -> str:
     return "\n".join(lines[-n:])
 
 
-def run_ctx(cfg: Config, state: RunState) -> dict[str, str]:
+def run_ctx(cfg: Config, state: RunState, deadline: float | None = None) -> dict[str, str]:
     checkout = Checkout(Path(state.tree), state.repo, state.branch, state.head)
     ports = {f"port.{k}": str(v) for k, v in state.ports.items()}
-    return {**placeholders(cfg, checkout), **ports, "base": state.base, "mode": state.mode, "evidence": state.evidence}
+    return {**placeholders(cfg, checkout, deadline=deadline), **ports,
+            "base": state.base, "mode": state.mode, "evidence": state.evidence}
 
 
 def pick_mode(cfg: Config, name: str | None) -> Mode:
@@ -1022,12 +1024,15 @@ def parse_queues(out: str) -> list[dict]:
     return rows
 
 
-def read_queues(cfg: Config, timeout: float | None = None) -> list[dict]:
+def read_queues(cfg: Config, deadline: float | None = None) -> list[dict]:
     if cfg.queues is None:
         raise RigError("rig.toml has no queues step", "add queues = { name, cmd } to rig.toml; cmd is the args after compose")
     state = require_up(cfg.repo)
-    tctx = run_ctx(cfg, state)
+    tctx = run_ctx(cfg, state, deadline=deadline)
     argv = [*compose_argv(cfg, "queues"), *(expand(t, tctx) for t in cfg.queues.cmd)]
+    timeout = None if deadline is None else deadline - time.monotonic()
+    if timeout is not None and timeout <= 0:
+        raise subprocess.TimeoutExpired(argv, timeout)
     try:
         r = subprocess.run(argv, cwd=expand(cfg.queues.cwd, tctx),
                            env=app_env(cfg, pick_mode(cfg, state.mode), tctx), capture_output=True, text=True,
@@ -1060,7 +1065,7 @@ def wait_settle(ctx: Ctx) -> Result:
         if remaining <= 0:
             break
         try:
-            rows = read_queues(cfg, timeout=remaining)
+            rows = read_queues(cfg, deadline=deadline)
         except subprocess.TimeoutExpired as e:
             raise RigError(f"queues did not settle after {timeout}s: {', '.join(cfg.settle_queues)} (queue poll timed out)",
                            "rig logs --grep error") from e
