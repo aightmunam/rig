@@ -61,7 +61,7 @@ class RigTest(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
         (self.tmp / "verify").mkdir()
-        self.env = {k: v for k, v in os.environ.items() if k != "RIG_REPO"}
+        self.env = {k: v for k, v in os.environ.items() if k != "RIG_REPO" and not k.startswith("GIT_")}
         self.env.update(
             RIG_VERIFY_DIR=str(self.tmp / "verify"),
             RIG_CACHE_DIR=str(self.tmp / "cache"),
@@ -113,6 +113,184 @@ class RigTest(unittest.TestCase):
         r = run_rig("info", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("run the verifier skill", r.stderr)
+
+    def demo_checkout(self, extra: str = "", replace: dict[str, str] | None = None) -> Path:
+        text = (DEMO / "rig.toml").read_text(encoding="utf-8")
+        for old, new in (replace or {}).items():
+            text = text.replace(old, new)
+        skill = self.tmp / "verify" / "demo"
+        skill.mkdir()
+        (skill / "rig.toml").write_text(text + extra, encoding="utf-8")
+        return make_checkout(self.tmp, "demo")
+
+    def test_check_names_bad_ports_type(self):
+        tree = self.demo_checkout(replace={"ports = { app = 18999 }": "ports = 5"})
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("error:", r.stderr)
+        self.assertIn("ports", r.stderr)
+
+    def test_check_rejects_unknown_placeholder(self):
+        tree = self.demo_checkout(replace={"{port.app}": "{port.nope}"})
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("port.nope", r.stderr)
+
+    def test_check_rejects_probe_with_url_and_cmd(self):
+        tree = self.demo_checkout(
+            'ready = { name = "up", url = "http://127.0.0.1:{port.app}/", cmd = ["true"], contains = "x" }\n'
+        )
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("ready", r.stderr)
+
+    REMOTE_DB = 'env = { DATABASE_URL = "postgresql://u:p@db.example.com:5432/x" }\n'
+
+    def test_check_rejects_remote_host(self):
+        tree = self.demo_checkout(self.REMOTE_DB)
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("DATABASE_URL", r.stderr)
+        self.assertIn("db.example.com", r.stderr)
+
+    def test_up_runs_check_first(self):
+        tree = self.demo_checkout(self.REMOTE_DB)
+        log = self.tmp / "docker.log"
+        r = run_rig("up", cwd=tree, env={**self.env, "FAKE_DOCKER_LOG": str(log)})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("DATABASE_URL", r.stderr)
+        self.assertIn("db.example.com", r.stderr)
+        self.assertEqual(log.read_text() if log.exists() else "", "")
+        self.assertFalse((self.tmp / "cache" / "demo" / "run" / "state.json").exists())
+
+    def test_check_passes_demo(self):
+        tree = self.demo_checkout()
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "ok demo")
+        r = run_rig("check", "--json", cwd=tree, env=self.env)
+        self.assertEqual(json.loads(r.stdout), {"repo": "demo", "ok": True, "problems": []})
+
+    def test_check_rejects_unknown_key(self):
+        tree = self.demo_checkout(replace={'name = "http"': 'name = "http", cwdd = "{tree}"'})
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("cwdd", r.stderr)
+
+    FULL = """venv = "venv"
+base_url = "http://127.0.0.1:{port.app}"
+openapi = "/openapi.json"
+compose = { project = "verify-demo", file = "compose.yaml", services = ["db"] }
+env = { PYTHONPATH = "{tree}", DATABASE_URL = "postgresql://u:p@localhost:{port.db}/x" }
+setup = [ { name = "migrate", cmd = ["{venv}/bin/python", "-c", "pass"], cwd = "{tree}" } ]
+ready = { name = "health", url = "{base}/ht", contains = "OK", timeout = 5 }
+doctor = [
+  { name = "routes", url = "{base}/openapi.json", contains = "\\"/items/{item_id}\\"" },
+  { name = "queue", cmd = ["exec", "-T", "db", "true"], contains = "" },
+]
+default_mode = "real"
+db = { name = "psql", cmd = ["exec", "-T", "db", "psql", "-c"] }
+publish = { name = "broker", cmd = ["{venv}/bin/python", "{skill}/broker.py", "publish"] }
+queues = { name = "list", cmd = ["exec", "-T", "db", "true"] }
+settle_queues = ["demo.created"]
+settle_timeout = 5
+call = { header_cmd = ["{skill}/broker.py", "{mode}"] }
+
+[modes.real]
+env = { AUDIENCES = '["http://127.0.0.1:{port.app}"]' }
+
+[modes.closed]
+env = { AUDIENCES = false }
+
+[modes.fake]
+app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
+"""
+
+    def full_checkout(self, extra: str = "", replace: dict[str, str] | None = None) -> Path:
+        text = self.FULL
+        for old, new in (replace or {}).items():
+            text = text.replace(old, new)
+        tree = self.demo_checkout(text + extra, replace={"{ app = 18999 }": "{ app = 18999, db = 18998 }"})
+        (tree / "venv").mkdir()
+        (self.tmp / "verify" / "demo" / "broker.py").write_text("", encoding="utf-8")
+        (self.tmp / "verify" / "demo" / "compose.yaml").write_text("", encoding="utf-8")
+        return tree
+
+    def test_check_passes_every_key(self):
+        tree = self.full_checkout()
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "ok demo")
+
+    def test_check_rejects_missing_skill_file(self):
+        tree = self.full_checkout(replace={"{skill}/broker.py\", \"publish": "{skill}/nope.py\", \"publish"})
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("publish.cmd[1]", r.stderr)
+        self.assertIn("nope.py", r.stderr)
+
+    def test_check_rejects_missing_compose_file(self):
+        tree = self.full_checkout(replace={'file = "compose.yaml"': 'file = "gone.yaml"'})
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("compose.file", r.stderr)
+        self.assertIn("gone.yaml", r.stderr)
+
+    def test_check_rejects_unknown_default_mode(self):
+        tree = self.full_checkout(replace={'default_mode = "real"': 'default_mode = "nope"'})
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("default_mode", r.stderr)
+
+    def test_check_rejects_duplicate_port(self):
+        tree = self.demo_checkout(replace={"{ app = 18999 }": "{ app = 18999, db = 18999 }"})
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("18999", r.stderr)
+
+    def test_check_rejects_settle_queues_without_queues(self):
+        tree = self.demo_checkout('settle_queues = ["demo.created"]\n')
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("settle_queues", r.stderr)
+
+    def fake_poetry(self, body: str) -> dict[str, str]:
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        poetry = bin_dir / "poetry"
+        poetry.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+        poetry.chmod(0o755)
+        return {**self.env, "PATH": f"{bin_dir}{os.pathsep}{self.env['PATH']}"}
+
+    def test_check_names_venv_when_poetry_has_none(self):
+        tree = self.full_checkout(replace={'venv = "venv"': 'venv = "poetry"'})
+        env = self.fake_poetry("echo 'no env' >&2; exit 1")
+        r = run_rig("check", cwd=tree, env=env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("venv", r.stderr)
+        self.assertIn("poetry", r.stderr)
+
+    def test_check_names_missing_poetry_venv_dir(self):
+        tree = self.full_checkout(replace={'venv = "venv"': 'venv = "poetry"'})
+        env = self.fake_poetry(f"echo {self.tmp}/pvenv-gone")
+        r = run_rig("check", cwd=tree, env=env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("pvenv-gone", r.stderr)
+
+    def test_check_rejects_unknown_top_key(self):
+        tree = self.demo_checkout('bogus = "x"\n')
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("bogus", r.stderr)
+
+    def test_rig_repo_expands_home(self):
+        self.demo_checkout()
+        env = {**self.env, "HOME": str(self.tmp), "RIG_REPO": "~/demo"}
+        r = run_rig("check", cwd=self.outside, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "ok demo")
 
     def test_load_config_reads_demo(self):
         self.assertEqual(load_rig().load_config(DEMO).ports, {"app": 18999})

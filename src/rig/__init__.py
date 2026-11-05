@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tomllib
+import urllib.parse
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -56,7 +57,7 @@ def _git(cwd: Path, *args: str) -> str | None:
 
 
 def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
-    start = Path(override) if override else cwd
+    start = Path(override).expanduser() if override else cwd
     tree = _git(start, "rev-parse", "--show-toplevel")
     if tree is None:
         raise RigError(
@@ -64,6 +65,8 @@ def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
             "cd into a checkout of the repo (main or a worktree), or set RIG_REPO to its path",
         )
     common = _git(start, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common is None:
+        raise RigError(f"git found no common dir for {tree}", "run 'git rev-parse --git-common-dir' there and fix the checkout")
     return Checkout(
         tree=Path(tree),
         repo=Path(common).parent.name,
@@ -80,11 +83,159 @@ class Step:
 
 
 @dataclass(frozen=True)
+class Probe:
+    name: str
+    url: str | None
+    cmd: tuple[str, ...] | None
+    contains: str
+
+
+@dataclass(frozen=True)
+class Mode:
+    name: str
+    env: dict[str, str | None]
+    app: Step | None
+
+
+@dataclass(frozen=True)
 class Config:
     repo: str
     skill_dir: Path
+    venv: str | None
     ports: dict[str, int]
+    base_url: str
+    compose_project: str | None
+    compose_file: str | None
+    compose_services: tuple[str, ...]
+    env: dict[str, str]
+    setup: tuple[Step, ...]
     app: Step
+    ready: Probe | None
+    ready_timeout: int
+    doctor: tuple[Probe, ...]
+    modes: dict[str, Mode]
+    default_mode: str
+    openapi: str
+    db: Step | None
+    publish: Step | None
+    queues: Step | None
+    settle_queues: tuple[str, ...]
+    settle_timeout: int
+    call_header_cmd: tuple[str, ...] | None
+
+
+def _need(value: object, kind: type | tuple[type, ...], key: str, what: str) -> object:
+    if not isinstance(value, kind) or isinstance(value, bool) and kind is int:
+        raise ConfigError(f"rig.toml: {key} must be {what}, got {value!r}", f"write {key} as {what}")
+    return value
+
+
+def _table(value: object, key: str, keys: set[str]) -> dict:
+    t = _need(value, dict, key, "a table")
+    unknown = sorted(set(t) - keys)
+    if unknown:
+        raise ConfigError(
+            f"rig.toml: unknown key {', '.join(f'{key}.{k}' for k in unknown)}",
+            f"use only these keys in {key}: {', '.join(sorted(keys))}",
+        )
+    return t
+
+
+def _str_list(value: object, key: str) -> tuple[str, ...]:
+    items = _need(value, list, key, "a list of strings")
+    return tuple(_need(v, str, key, "a list of strings") for v in items)
+
+
+def _step(value: object, key: str) -> Step:
+    t = _table(value, key, {"name", "cmd", "cwd"})
+    return Step(
+        name=_need(t["name"], str, f"{key}.name", "a string"),
+        cmd=_str_list(t["cmd"], f"{key}.cmd"),
+        cwd=_need(t.get("cwd", "{run}"), str, f"{key}.cwd", "a string"),
+    )
+
+
+def _probe(value: object, key: str) -> Probe:
+    t = _table(value, key, {"name", "url", "cmd", "contains", "timeout"})
+    if ("url" in t) == ("cmd" in t):
+        raise ConfigError(f"rig.toml: {key} needs exactly one of url and cmd", f"keep url or cmd in {key}, not both")
+    return Probe(
+        name=_need(t["name"], str, f"{key}.name", "a string"),
+        url=_need(t["url"], str, f"{key}.url", "a string") if "url" in t else None,
+        cmd=_str_list(t["cmd"], f"{key}.cmd") if "cmd" in t else None,
+        contains=_need(t["contains"], str, f"{key}.contains", "a string"),
+    )
+
+
+def _env(value: object, key: str) -> dict[str, str]:
+    t = _need(value, dict, key, "a table of NAME = value")
+    return {k: _need(v, str, f"{key}.{k}", "a string") for k, v in t.items()}
+
+
+def _mode_env(value: object, key: str) -> dict[str, str | None]:
+    t = _need(value, dict, key, "a table of NAME = value, or NAME = false to remove NAME")
+    return {k: None if v is False else _need(v, str, f"{key}.{k}", "a string or false") for k, v in t.items()}
+
+
+def _mode(name: str, value: object) -> Mode:
+    key = f"modes.{name}"
+    t = _table(value, key, {"env", "app"})
+    return Mode(
+        name=name,
+        env=_mode_env(t.get("env", {}), f"{key}.env"),
+        app=_step(t["app"], f"{key}.app") if "app" in t else None,
+    )
+
+
+def _ports(value: object) -> dict[str, int]:
+    t = _need(value, dict, "ports", "a table of name = port")
+    return {k: _need(v, int, f"ports.{k}", "an integer") for k, v in t.items()}
+
+
+def _list(value: object, key: str) -> list:
+    return _need(value, list, key, "a list of tables")
+
+
+TOP_KEYS = {
+    "venv", "ports", "base_url", "compose", "env", "setup", "app", "ready", "doctor", "modes",
+    "default_mode", "openapi", "db", "publish", "queues", "settle_queues", "settle_timeout", "call",
+}
+DEFAULT_MODE = "default"
+
+
+def _config(skill_dir: Path, data: dict) -> Config:
+    t = _table(data, "rig.toml", TOP_KEYS)
+    compose = _table(t.get("compose", {}), "compose", {"project", "file", "services"})
+    if compose and not {"project", "file"} <= set(compose):
+        raise ConfigError("rig.toml: compose needs project and file", "add compose.project and compose.file")
+    modes = {k: _mode(k, v) for k, v in _need(t.get("modes", {}), dict, "modes", "a table of mode tables").items()}
+    call = _table(t.get("call", {}), "call", {"header_cmd"})
+    optional_step = {k: _step(t[k], k) if k in t else None for k in ("db", "publish", "queues")}
+    return Config(
+        repo=skill_dir.name,
+        skill_dir=skill_dir,
+        venv=_need(t["venv"], str, "venv", "a string") if "venv" in t else None,
+        ports=_ports(t["ports"]),
+        base_url=_need(t.get("base_url", "http://127.0.0.1:{port.app}"), str, "base_url", "a string"),
+        compose_project=_need(compose["project"], str, "compose.project", "a string") if compose else None,
+        compose_file=_need(compose["file"], str, "compose.file", "a string") if compose else None,
+        compose_services=_str_list(compose.get("services", []), "compose.services"),
+        env=_env(t.get("env", {}), "env"),
+        setup=tuple(_step(v, f"setup[{i}]") for i, v in enumerate(_list(t.get("setup", []), "setup"))),
+        app=_step(t["app"], "app"),
+        ready=_probe(t["ready"], "ready") if "ready" in t else None,
+        ready_timeout=_need(t.get("ready", {}).get("timeout", 60), int, "ready.timeout", "an integer"),
+        doctor=tuple(_probe(v, f"doctor[{i}]") for i, v in enumerate(_list(t.get("doctor", []), "doctor"))),
+        modes=modes or {DEFAULT_MODE: Mode(DEFAULT_MODE, {}, None)},
+        default_mode=_need(t.get("default_mode", DEFAULT_MODE), str, "default_mode", "a string"),
+        openapi=_need(t.get("openapi", "/openapi.json"), str, "openapi", "a string"),
+        db=optional_step["db"],
+        publish=optional_step["publish"],
+        queues=optional_step["queues"],
+        settle_queues=_str_list(t.get("settle_queues", []), "settle_queues"),
+        settle_timeout=_need(t.get("settle_timeout", 10), int, "settle_timeout", "an integer"),
+        call_header_cmd=_str_list(call["header_cmd"], "call.header_cmd") if "header_cmd" in call else None,
+    )
 
 
 def load_config(skill_dir: Path) -> Config:
@@ -92,13 +243,7 @@ def load_config(skill_dir: Path) -> Config:
     if not path.is_file():
         raise ConfigError(f"no rig.toml in {skill_dir}", "run the verifier skill to write it")
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
-        return Config(
-            repo=skill_dir.name,
-            skill_dir=skill_dir,
-            ports=dict(data["ports"]),
-            app=Step(name=data["app"]["name"], cmd=tuple(data["app"]["cmd"])),
-        )
+        return _config(skill_dir, tomllib.loads(path.read_text(encoding="utf-8")))
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}: {e}", "fix the TOML syntax") from e
     except KeyError as e:
@@ -117,6 +262,104 @@ def expand(template: str, ctx: dict[str, str]) -> str:
         return ctx[name]
 
     return PLACEHOLDER.sub(value, template)
+
+
+POETRY = "poetry"
+
+
+def venv_path(venv: str, tree: Path) -> Path:
+    if venv != POETRY:
+        return tree / venv
+    r = subprocess.run([POETRY, "env", "info", "-p"], cwd=tree, capture_output=True, text=True)
+    if r.returncode != 0 or not r.stdout.strip():
+        raise ConfigError(
+            f"venv: 'poetry env info -p' in {tree} found no venv: {r.stderr.strip()}",
+            f"run 'poetry sync' in {tree}",
+        )
+    return Path(r.stdout.strip())
+
+
+def placeholders(cfg: Config, checkout: Checkout) -> dict[str, str]:
+    state = cache_root() / cfg.repo
+    ctx = {
+        "tree": str(checkout.tree),
+        "skill": str(cfg.skill_dir),
+        "run": str(state / "run"),
+        "evidence": str(state / "evidence" / "check"),
+        "mode": cfg.default_mode,
+        **{f"port.{k}": str(v) for k, v in cfg.ports.items()},
+    }
+    if cfg.venv is not None:
+        venv = venv_path(cfg.venv, checkout.tree)
+        if not venv.is_dir():
+            raise ConfigError(f"venv: {venv} is not a directory", f"create the venv of {checkout.tree} first")
+        ctx["venv"] = str(venv)
+    ctx["base"] = expand(cfg.base_url, ctx)
+    return ctx
+
+
+def _step_templates(step: Step, key: str) -> list[tuple[str, str]]:
+    return [(f"{key}.cwd", step.cwd), *((f"{key}.cmd[{i}]", t) for i, t in enumerate(step.cmd))]
+
+
+def _probe_templates(probe: Probe, key: str) -> list[tuple[str, str]]:
+    url = [(f"{key}.url", probe.url)] if probe.url is not None else []
+    return url + [(f"{key}.cmd[{i}]", t) for i, t in enumerate(probe.cmd or ())]
+
+
+def templates(cfg: Config) -> list[tuple[str, str]]:
+    steps = [
+        *((f"setup[{i}]", s) for i, s in enumerate(cfg.setup)),
+        ("app", cfg.app),
+        *((f"modes.{m.name}.app", m.app) for m in cfg.modes.values() if m.app),
+        *((k, s) for k, s in (("db", cfg.db), ("publish", cfg.publish), ("queues", cfg.queues)) if s),
+    ]
+    probes = [*([("ready", cfg.ready)] if cfg.ready else []), *((f"doctor[{i}]", p) for i, p in enumerate(cfg.doctor))]
+    return [
+        ("base_url", cfg.base_url),
+        ("openapi", cfg.openapi),
+        *([("compose.file", "{skill}/" + cfg.compose_file)] if cfg.compose_file else []),
+        *((f"env.{k}", v) for k, v in cfg.env.items()),
+        *((f"modes.{m.name}.env.{k}", v) for m in cfg.modes.values() for k, v in m.env.items() if v is not None),
+        *(t for k, s in steps for t in _step_templates(s, k)),
+        *(t for k, p in probes for t in _probe_templates(p, k)),
+        *((f"call.header_cmd[{i}]", t) for i, t in enumerate(cfg.call_header_cmd or ())),
+    ]
+
+
+LOCAL_HOSTS = {"127.0.0.1", "localhost"}
+URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"',\]]+")
+
+
+def remote_hosts(text: str) -> list[str]:
+    hosts = (urllib.parse.urlsplit(u).hostname for u in URL.findall(text))
+    return [h or "(none)" for h in hosts if h not in LOCAL_HOSTS]
+
+
+def check_config(cfg: Config, checkout: Checkout) -> list[str]:
+    try:
+        ctx = placeholders(cfg, checkout)
+    except ConfigError as e:
+        return [e.msg]
+    problems = []
+    problems += [
+        f"ports: {port} is used by {', '.join(k for k, v in cfg.ports.items() if v == port)}"
+        for port in sorted({v for v in cfg.ports.values() if list(cfg.ports.values()).count(v) > 1})
+    ]
+    if cfg.settle_queues and cfg.queues is None:
+        problems.append(f"settle_queues: {', '.join(cfg.settle_queues)} needs a queues step to read them")
+    if cfg.default_mode not in cfg.modes:
+        problems.append(f"default_mode: {cfg.default_mode} is not in modes ({', '.join(cfg.modes)})")
+    for key, template in templates(cfg):
+        try:
+            text = expand(template, ctx)
+        except ConfigError as e:
+            problems.append(f"{key}: {e.msg}")
+            continue
+        problems += [f"{key}: host {h} is not local, use 127.0.0.1 or localhost" for h in remote_hosts(text)]
+        if "{skill}" in template and not Path(text).exists():
+            problems.append(f"{key}: {text} does not exist in the skill dir")
+    return problems
 
 
 @dataclass
@@ -160,6 +403,20 @@ class Command:
     add_args: Callable[[argparse.ArgumentParser], None] = no_args
 
 
+def require_valid(ctx: Ctx) -> None:
+    problems = check_config(ctx.config, ctx.checkout)
+    if problems:
+        raise RigError(
+            f"rig.toml for {ctx.config.repo} has {len(problems)} problem(s):\n  " + "\n  ".join(problems),
+            f"edit {ctx.config.skill_dir / 'rig.toml'}, then run rig check again",
+        )
+
+
+def check(ctx: Ctx) -> Result:
+    require_valid(ctx)
+    return Result(0, {"repo": ctx.config.repo, "ok": True, "problems": []}, f"ok {ctx.config.repo}")
+
+
 def later(phase: str) -> Callable[[Ctx], Result]:
     def run(ctx: Ctx) -> Result:
         raise RigError("not built yet", f"wait for phase {phase}")
@@ -167,17 +424,22 @@ def later(phase: str) -> Callable[[Ctx], Result]:
     return run
 
 
+def up(ctx: Ctx) -> Result:
+    require_valid(ctx)
+    return later("P3")(ctx)
+
+
 COMMANDS: dict[str, Command] = {
     c.name: c
     for c in (
         Command("up", Group.HEALTH, "Start the scratch services and the app, then wait until it is ready.",
-                "rig up", True, later("P3")),
+                "rig up", True, up),
         Command("doctor", Group.HEALTH, "Check that the running app answers its doctor probes.",
                 "rig doctor", False, later("P3")),
         Command("cleanup", Group.HEALTH, "Stop the app and the scratch services. Keep the evidence.",
                 "rig cleanup", True, later("P3")),
         Command("check", Group.HEALTH, "Validate rig.toml: keys, placeholders and local hosts only.",
-                "rig check", False, later("P2")),
+                "rig check", False, check),
         Command("info", Group.INSPECT, "Show the checkout, the run state, the ports and the evidence dir.",
                 "rig info --json", False, later("P3")),
         Command("routes", Group.INSPECT, "List the HTTP routes from the OpenAPI document.",
