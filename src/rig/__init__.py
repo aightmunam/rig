@@ -177,11 +177,10 @@ def _probe(value: object, key: str, keys: set[str] = PROBE_KEYS) -> Probe:
 
 
 def _ready(value: object) -> tuple[tuple[Probe, ...], int]:
-    tables = list(enumerate(value)) if isinstance(value, list) else [(None, value)]
-    keyed = [("ready" if i is None else f"ready[{i}]", v) for i, v in tables]
-    probes = tuple(_probe(v, k, PROBE_KEYS | {"timeout"}) for k, v in keyed)
-    timeouts = [_need(v["timeout"], int, f"{k}.timeout", "an integer") for k, v in keyed if "timeout" in v]
-    return probes, max(timeouts, default=60)
+    if isinstance(_need(value, (dict, list), "ready", "a table or an array of tables"), list):
+        return tuple(_probe(v, f"ready[{i}]") for i, v in enumerate(value)), 60
+    probe = _probe(value, "ready", PROBE_KEYS | {"timeout"})
+    return (probe,), _need(value.get("timeout", 60), int, "ready.timeout", "an integer")
 
 
 def _env(value: object, key: str) -> dict[str, str]:
@@ -430,18 +429,25 @@ class Command:
     add_args: Callable[[argparse.ArgumentParser], None] = no_args
 
 
+def invalid(config: Config, problems: list[str]) -> RigError:
+    return RigError(
+        f"rig.toml for {config.repo} has {len(problems)} problem(s):\n  " + "\n  ".join(problems),
+        f"edit {config.skill_dir / 'rig.toml'}, then run rig check again",
+    )
+
+
 def require_valid(ctx: Ctx) -> None:
     problems = check_config(ctx.config, ctx.checkout)
     if problems:
-        raise RigError(
-            f"rig.toml for {ctx.config.repo} has {len(problems)} problem(s):\n  " + "\n  ".join(problems),
-            f"edit {ctx.config.skill_dir / 'rig.toml'}, then run rig check again",
-        )
+        raise invalid(ctx.config, problems)
 
 
 def check(ctx: Ctx) -> Result:
-    require_valid(ctx)
-    return Result(0, {"repo": ctx.config.repo, "ok": True, "problems": []}, f"ok {ctx.config.repo}")
+    problems = check_config(ctx.config, ctx.checkout)
+    if problems and not ctx.args.json:
+        raise invalid(ctx.config, problems)
+    return Result(1 if problems else 0, {"repo": ctx.config.repo, "ok": not problems, "problems": problems},
+                  f"ok {ctx.config.repo}")
 
 
 def later(phase: str) -> Callable[[Ctx], Result]:

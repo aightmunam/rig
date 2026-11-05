@@ -155,6 +155,16 @@ class RigTest(unittest.TestCase):
         self.assertIn("DATABASE_URL", r.stderr)
         self.assertIn("db.example.com", r.stderr)
 
+    def test_check_json_lists_problems(self):
+        tree = self.demo_checkout(self.REMOTE_DB)
+        r = run_rig("check", "--json", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('"problems"', r.stdout)
+        data = json.loads(r.stdout)
+        self.assertEqual((data["repo"], data["ok"], len(data["problems"])), ("demo", False, 1))
+        self.assertIn("DATABASE_URL", data["problems"][0])
+        self.assertIn("db.example.com", data["problems"][0])
+
     def test_up_runs_check_first(self):
         tree = self.demo_checkout(self.REMOTE_DB)
         log = self.tmp / "docker.log"
@@ -228,14 +238,29 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     def test_check_accepts_array_of_ready_probes(self):
         tree = self.full_checkout(replace={
             'ready = { name = "health", url = "{base}/ht", contains = "OK", timeout = 5 }':
-            'ready = [\n  { name = "health", url = "{base}/ht", contains = "OK", timeout = 5 },\n'
+            'ready = [\n  { name = "health", url = "{base}/ht", contains = "OK" },\n'
             '  { name = "queue", cmd = ["exec", "-T", "db", "true"], contains = "" },\n]',
         })
         r = run_rig("check", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         cfg = load_rig().load_config(self.tmp / "verify" / "demo")
         self.assertEqual([p.name for p in cfg.ready], ["health", "queue"])
-        self.assertEqual(cfg.ready_timeout, 5)
+        self.assertEqual(cfg.ready_timeout, 60)
+
+    def test_check_rejects_timeout_in_ready_array(self):
+        tree = self.full_checkout(replace={
+            'ready = { name = "health", url = "{base}/ht", contains = "OK", timeout = 5 }':
+            'ready = [ { name = "health", url = "{base}/ht", contains = "OK", timeout = 5 } ]',
+        })
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("ready[0].timeout", r.stderr)
+
+    def test_check_names_both_ready_shapes(self):
+        tree = self.demo_checkout("ready = 5\n")
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("a table or an array of tables", r.stderr)
 
     def test_load_config_reads_one_ready_table_as_tuple_of_one(self):
         self.full_checkout()
