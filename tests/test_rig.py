@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -279,11 +280,42 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("pvenv-gone", r.stderr)
 
+    def test_check_names_fix_when_poetry_is_missing(self):
+        tree = self.full_checkout(replace={'venv = "venv"': 'venv = "poetry"'})
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "python3").symlink_to(sys.executable)
+        (bin_dir / "git").symlink_to(shutil.which("git"))
+        r = run_rig("check", cwd=tree, env={**self.env, "PATH": str(bin_dir)})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("fix:", r.stderr)
+        self.assertIn("poetry", r.stderr)
+
     def test_check_rejects_unknown_top_key(self):
         tree = self.demo_checkout('bogus = "x"\n')
         r = run_rig("check", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("bogus", r.stderr)
+
+    def test_check_names_table_of_missing_key(self):
+        tree = self.demo_checkout('setup = [ { cmd = ["true"] } ]\n')
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("setup[0].name", r.stderr)
+
+    def test_check_rejects_timeout_in_doctor(self):
+        tree = self.full_checkout(replace={'contains = "\\"/items/{item_id}\\""': 'contains = "x", timeout = 5'})
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("doctor[0].timeout", r.stderr)
+
+    def test_check_names_key_of_unparsable_url(self):
+        tree = self.demo_checkout('env = { X = "http://[::1]:8000" }\n')
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("env.X", r.stderr)
 
     def test_rig_repo_expands_home(self):
         self.demo_checkout()

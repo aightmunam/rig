@@ -130,6 +130,12 @@ def _need(value: object, kind: type | tuple[type, ...], key: str, what: str) -> 
     return value
 
 
+def _get(t: dict, k: str, key: str) -> object:
+    if k not in t:
+        raise ConfigError(f"rig.toml: {key} is missing", f"add {key} to rig.toml")
+    return t[k]
+
+
 def _table(value: object, key: str, keys: set[str]) -> dict:
     t = _need(value, dict, key, "a table")
     unknown = sorted(set(t) - keys)
@@ -149,21 +155,24 @@ def _str_list(value: object, key: str) -> tuple[str, ...]:
 def _step(value: object, key: str) -> Step:
     t = _table(value, key, {"name", "cmd", "cwd"})
     return Step(
-        name=_need(t["name"], str, f"{key}.name", "a string"),
-        cmd=_str_list(t["cmd"], f"{key}.cmd"),
+        name=_need(_get(t, "name", f"{key}.name"), str, f"{key}.name", "a string"),
+        cmd=_str_list(_get(t, "cmd", f"{key}.cmd"), f"{key}.cmd"),
         cwd=_need(t.get("cwd", "{run}"), str, f"{key}.cwd", "a string"),
     )
 
 
-def _probe(value: object, key: str) -> Probe:
-    t = _table(value, key, {"name", "url", "cmd", "contains", "timeout"})
+PROBE_KEYS = {"name", "url", "cmd", "contains"}
+
+
+def _probe(value: object, key: str, keys: set[str] = PROBE_KEYS) -> Probe:
+    t = _table(value, key, keys)
     if ("url" in t) == ("cmd" in t):
         raise ConfigError(f"rig.toml: {key} needs exactly one of url and cmd", f"keep url or cmd in {key}, not both")
     return Probe(
-        name=_need(t["name"], str, f"{key}.name", "a string"),
+        name=_need(_get(t, "name", f"{key}.name"), str, f"{key}.name", "a string"),
         url=_need(t["url"], str, f"{key}.url", "a string") if "url" in t else None,
         cmd=_str_list(t["cmd"], f"{key}.cmd") if "cmd" in t else None,
-        contains=_need(t["contains"], str, f"{key}.contains", "a string"),
+        contains=_need(_get(t, "contains", f"{key}.contains"), str, f"{key}.contains", "a string"),
     )
 
 
@@ -215,15 +224,15 @@ def _config(skill_dir: Path, data: dict) -> Config:
         repo=skill_dir.name,
         skill_dir=skill_dir,
         venv=_need(t["venv"], str, "venv", "a string") if "venv" in t else None,
-        ports=_ports(t["ports"]),
+        ports=_ports(_get(t, "ports", "ports")),
         base_url=_need(t.get("base_url", "http://127.0.0.1:{port.app}"), str, "base_url", "a string"),
         compose_project=_need(compose["project"], str, "compose.project", "a string") if compose else None,
         compose_file=_need(compose["file"], str, "compose.file", "a string") if compose else None,
         compose_services=_str_list(compose.get("services", []), "compose.services"),
         env=_env(t.get("env", {}), "env"),
         setup=tuple(_step(v, f"setup[{i}]") for i, v in enumerate(_list(t.get("setup", []), "setup"))),
-        app=_step(t["app"], "app"),
-        ready=_probe(t["ready"], "ready") if "ready" in t else None,
+        app=_step(_get(t, "app", "app"), "app"),
+        ready=_probe(t["ready"], "ready", PROBE_KEYS | {"timeout"}) if "ready" in t else None,
         ready_timeout=_need(t.get("ready", {}).get("timeout", 60), int, "ready.timeout", "an integer"),
         doctor=tuple(_probe(v, f"doctor[{i}]") for i, v in enumerate(_list(t.get("doctor", []), "doctor"))),
         modes=modes or {DEFAULT_MODE: Mode(DEFAULT_MODE, {}, None)},
@@ -246,8 +255,6 @@ def load_config(skill_dir: Path) -> Config:
         return _config(skill_dir, tomllib.loads(path.read_text(encoding="utf-8")))
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}: {e}", "fix the TOML syntax") from e
-    except KeyError as e:
-        raise ConfigError(f"{path}: missing key {e}", f"add {e} to rig.toml") from e
 
 
 PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
@@ -270,7 +277,10 @@ POETRY = "poetry"
 def venv_path(venv: str, tree: Path) -> Path:
     if venv != POETRY:
         return tree / venv
-    r = subprocess.run([POETRY, "env", "info", "-p"], cwd=tree, capture_output=True, text=True)
+    try:
+        r = subprocess.run([POETRY, "env", "info", "-p"], cwd=tree, capture_output=True, text=True)
+    except FileNotFoundError as e:
+        raise ConfigError("venv: poetry is not on PATH", "install poetry, or set venv to a path") from e
     if r.returncode != 0 or not r.stdout.strip():
         raise ConfigError(
             f"venv: 'poetry env info -p' in {tree} found no venv: {r.stderr.strip()}",
@@ -331,16 +341,24 @@ LOCAL_HOSTS = {"127.0.0.1", "localhost"}
 URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"',\]]+")
 
 
-def remote_hosts(text: str) -> list[str]:
-    hosts = (urllib.parse.urlsplit(u).hostname for u in URL.findall(text))
-    return [h or "(none)" for h in hosts if h not in LOCAL_HOSTS]
+def url_problems(text: str) -> list[str]:
+    problems = []
+    for url in URL.findall(text):
+        try:
+            host = urllib.parse.urlsplit(url).hostname
+        except ValueError as e:
+            problems.append(f"URL {url} does not parse ({e}), use 127.0.0.1 or localhost")
+            continue
+        if host not in LOCAL_HOSTS:
+            problems.append(f"host {host or '(none)'} is not local, use 127.0.0.1 or localhost")
+    return problems
 
 
 def check_config(cfg: Config, checkout: Checkout) -> list[str]:
     try:
         ctx = placeholders(cfg, checkout)
     except ConfigError as e:
-        return [e.msg]
+        return [f"{e.msg} ({e.fix})"]
     problems = []
     problems += [
         f"ports: {port} is used by {', '.join(k for k, v in cfg.ports.items() if v == port)}"
@@ -356,7 +374,7 @@ def check_config(cfg: Config, checkout: Checkout) -> list[str]:
         except ConfigError as e:
             problems.append(f"{key}: {e.msg}")
             continue
-        problems += [f"{key}: host {h} is not local, use 127.0.0.1 or localhost" for h in remote_hosts(text)]
+        problems += [f"{key}: {p}" for p in url_problems(text)]
         if "{skill}" in template and not Path(text).exists():
             problems.append(f"{key}: {text} does not exist in the skill dir")
     return problems
