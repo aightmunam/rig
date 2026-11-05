@@ -571,6 +571,44 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout, "GET /x\n")
 
+    def test_routes_json_is_route_list(self):
+        tree = self.demo_checkout()
+        (self.tmp / "openapi.json").write_text(json.dumps(
+            {"openapi": "3.1.0", "paths": {"/x": {"parameters": [], "get": {}, "post": {}},
+                                              "/other": {"delete": {}}}}), encoding="utf-8")
+        self.detached_server(18999)
+        cases = (
+            ((), ["GET /x", "POST /x", "DELETE /other"]),
+            (("--grep", "/x"), ["GET /x", "POST /x"]),
+            (("--grep", "missing"), []),
+        )
+        for extra, expected in cases:
+            with self.subTest(extra=extra):
+                r = run_rig("routes", "--json", *extra, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(json.loads(r.stdout), expected)
+
+    def test_routes_rejects_malformed_path_items(self):
+        tree = self.demo_checkout()
+        self.detached_server(18999)
+        for item in (None, [], "get", 42):
+            (self.tmp / "openapi.json").write_text(json.dumps(
+                {"openapi": "3.1.0", "paths": {"/x": item}}), encoding="utf-8")
+            for extra in ((), ("--json",)):
+                with self.subTest(item=item, extra=extra):
+                    r = run_rig("routes", *extra, cwd=tree, env=self.env)
+                    self.assertNotIn("Traceback", r.stderr)
+                    self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                    self.assertEqual(r.stdout, "")
+                    if extra:
+                        error = json.loads(r.stderr)
+                        self.assertEqual(set(error), {"error", "fix"})
+                        self.assertTrue(error["error"])
+                        self.assertTrue(error["fix"])
+                    else:
+                        self.assertIn("error:", r.stderr)
+                        self.assertIn("fix:", r.stderr)
+
     def test_routes_refused_connection_names_fix(self):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -764,6 +802,34 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                 self.assertIn(f"X-Test: {caller}\n", headers)
                 self.assertEqual(headers.lower().count("content-type:"), 1)
                 self.assertEqual(headers.lower().count("x-test:"), 1)
+
+    def test_call_header_precedence_ignores_case(self):
+        tree = self.recording_checkout(
+            'call = { header_cmd = ["python3", "-c", '
+            '"print(\'content-type: helper/first\'); print(\'CONTENT-TYPE: helper/middle\'); '
+            'print(\'content-type: helper/final\'); print(\'x-test: helper\')"] }\n')
+        self.up_r1(tree)
+        received = self.tmp / "cache" / "demo" / "evidence" / "r1" / "headers.txt"
+        cases = (
+            (("-H", "Content-Type: text/plain", "-H", "X-Test: explicit"),
+             "text/plain", "explicit", ["Content-Type: text/plain", "X-Test: explicit"]),
+            ((), "helper/final", "helper", ["content-type: helper/final", "x-test: helper"]),
+            (("-H", "Content-Type: text/first", "-H", "content-type: text/middle",
+              "-H", "Content-Type: text/final", "-H", "x-TEST: explicit"),
+             "text/final", "explicit", ["Content-Type: text/final", "x-TEST: explicit"]),
+        )
+        for index, (extra, content_type, caller, proof_headers) in enumerate(cases):
+            with self.subTest(index=index):
+                received.write_text("")
+                name = f"header-case-{index}"
+                r = run_rig("call", name, "GET", "/", '{"name":"a"}', *extra, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                headers = received.read_text().splitlines()
+                self.assertEqual([h.split(": ", 1)[1] for h in headers if h.lower().startswith("content-type:")],
+                                 [content_type])
+                self.assertEqual([h.split(": ", 1)[1] for h in headers if h.lower().startswith("x-test:")], [caller])
+                request_headers = self.proof(name).split("REQUEST HEADERS:\n", 1)[1].split("REQUEST BODY:\n", 1)[0]
+                self.assertCountEqual(request_headers.splitlines(), proof_headers)
 
     def test_call_masks_secret_headers_in_proof(self):
         tree = self.recording_checkout(

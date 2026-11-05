@@ -402,7 +402,7 @@ def check_config(cfg: Config, checkout: Checkout) -> list[str]:
 @dataclass
 class Result:
     code: int
-    data: dict
+    data: dict | list
     text: str
 
 
@@ -560,9 +560,14 @@ def call_headers(cfg: Config, ctx: dict[str, str]) -> dict[str, str]:
     return header_lines(r.stdout.splitlines())
 
 
+def header_dict(pairs: list[tuple[str, str]]) -> dict[str, str]:
+    latest = {name.lower(): (name, value) for name, value in pairs}
+    return dict(latest.values())
+
+
 def header_lines(lines: list[str]) -> dict[str, str]:
     pairs = (line.split(":", 1) for line in lines if ":" in line)
-    return {k.strip(): v.strip() for k, v in pairs}
+    return header_dict([(k.strip(), v.strip()) for k, v in pairs])
 
 
 def probe_body(cfg: Config, probe: Probe, ctx: dict[str, str], headers: dict[str, str]) -> str:
@@ -921,7 +926,7 @@ def call(ctx: Ctx) -> Result:
         command = f"{args.method.upper()} {state.base}{args.path}"
         return Result(0, {"commands": [command]}, command)
     json_type = {"Content-Type": "application/json"} if args.body is not None else {}
-    headers = {**json_type, **call_headers(cfg, run_ctx(cfg, state)), **dict(args.header)}
+    headers = header_dict([*json_type.items(), *call_headers(cfg, run_ctx(cfg, state)).items(), *args.header])
     data = args.body.encode() if args.body is not None else None
     request = urllib.request.Request(state.base + args.path, data=data, headers=headers, method=args.method.upper())
     status, response_headers, raw = send(request)
@@ -948,12 +953,12 @@ def routes(ctx: Ctx) -> Result:
         paths = json.loads(body)["paths"] if status == 200 else None
     except (ValueError, KeyError, TypeError):
         paths = None
-    if not isinstance(paths, dict):
-        raise RigError(f"{url} answered {status} with no OpenAPI paths", "check openapi in rig.toml, and that the app is up")
+    if not isinstance(paths, dict) or any(not isinstance(item, dict) for item in paths.values()):
+        raise RigError(f"{url} answered {status} with invalid OpenAPI paths", "check openapi in rig.toml, and that the app is up")
     lines = [f"{m.upper()} {path}" for path, item in paths.items() for m in item if m in OPENAPI_METHODS]
     if ctx.args.grep:
         lines = [line for line in lines if ctx.args.grep in line]
-    return Result(0, {"routes": lines}, "\n".join(lines))
+    return Result(0, lines, "\n".join(lines))
 
 
 def later(phase: str) -> Callable[[Ctx], Result]:
