@@ -490,7 +490,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         fakebin = self.tmp / "slow-lsof"
         fakebin.mkdir()
         lsof = fakebin / "lsof"
-        lsof.write_text("#!/bin/sh\nsleep 0.5\nexit 0\n", encoding="utf-8")
+        lsof.write_text(f"#!/bin/sh\nsleep 0.5\nexec {shutil.which('lsof')} \"$@\"\n", encoding="utf-8")
         lsof.chmod(0o755)
         env = {**self.env, "PATH": f"{fakebin}{os.pathsep}{self.env['PATH']}"}
         procs = [subprocess.Popen([str(SCRIPT), "up", "--json", "--run", f"r{i}"], cwd=tree, env=env,
@@ -522,6 +522,18 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("app not ready after 1", r.stderr)
         self.assertLess(elapsed, 5, r.stderr)
         self.assertEqual(json.loads(self.state_file.read_text())["phase"], "STARTING")
+
+    def test_up_refuses_ready_when_app_pid_does_not_own_the_port(self):
+        # "; true" keeps sh from exec-ing the server, so a child of the app pid owns the port.
+        tree = self.run_checkout()
+        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
+        rig_toml.write_text(rig_toml.read_text().replace(
+            '["python3", "-m", "http.server", "{port.app}"]', '["sh", "-c", "python3 -m http.server {port.app}; true"]'))
+        r = run_rig("up", cwd=tree, env=self.env)
+        state = json.loads(self.state_file.read_text())
+        self.addCleanup(lambda: subprocess.run(["kill", "--", f"-{state['pid']}"], capture_output=True))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(state["phase"], "STARTING")
 
     def test_not_ready_error_shows_the_last_probe_body(self):
         tree = self.run_checkout(replace={'contains = "Directory listing", timeout = 10':

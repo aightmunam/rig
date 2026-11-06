@@ -772,6 +772,11 @@ def up(ctx: Ctx) -> Result:
             raise RigError(f"app not ready after {cfg.ready_timeout}s, failing: {failing}\n{tail(app_log, 30)}",
                            "read the app log, then rig cleanup")
         time.sleep(1)
+    port = cfg.ports["app"]
+    if not owns_port(proc.pid, port):
+        raise RigError(f"port {port} is ready, but app pid {proc.pid} does not own it:\n{port_owner(port)}",
+                       f"make the app cmd of {app.name} run the server itself (no wrapper, or exec), "
+                       "then stop the process above and rig cleanup")
     move(state, Phase.UP)
     state = replace(state, phase=Phase.UP)
     write_state(state)
