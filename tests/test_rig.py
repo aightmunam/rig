@@ -20,8 +20,9 @@ from types import ModuleType
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
-AI = HERE.parent
-SCRIPT = AI / "bin" / "rig"
+ROOT = HERE.parent
+SRC = ROOT / "src" / "rig" / "__init__.py"
+SCRIPT = SRC
 FIXTURES = HERE / "fixtures" / "rig"
 DEMO = FIXTURES / "demo"
 FAKE_DOCKER = FIXTURES / "fake-docker"
@@ -1639,10 +1640,8 @@ settle_timeout = 1
             self.skipTest("no ~/.agents/verify")
         names = [p.name for p in verify.iterdir() if p.is_dir() and not p.name.startswith(".")]
         paths = [
-            AI / "bin" / "rig",
-            AI / "bin" / "rewrite-refs",
+            SRC,
             HERE / "test_rig.py",
-            HERE / "test_rewrite_refs.py",
             *(p for p in FIXTURES.rglob("*") if p.is_file()),
         ]
         for path in paths:
