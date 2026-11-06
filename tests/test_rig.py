@@ -534,7 +534,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("app not ready after 1", r.stderr)
         self.assertLess(elapsed, 5, r.stderr)
-        self.assertEqual(json.loads(self.state_file.read_text())["phase"], "STARTING")
+        self.assertEqual(json.loads(self.state_file.read_text())["phase"], "FAILED")
 
     def test_up_refuses_ready_when_app_pid_does_not_own_the_port(self):
         # "; true" keeps sh from exec-ing the server, so a child of the app pid owns the port.
@@ -546,7 +546,18 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         state = json.loads(self.state_file.read_text())
         self.addCleanup(lambda: subprocess.run(["kill", "--", f"-{state['pid']}"], capture_output=True))
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertEqual(state["phase"], "STARTING")
+        self.assertEqual(state["phase"], "FAILED")
+
+    def test_failed_setup_records_failed_with_step_exit_code_and_log(self):
+        tree = self.run_checkout('setup = [ { name = "deps", cmd = ["sh", "-c", "echo boom; exit 3"] } ]\n')
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        state = json.loads(self.state_file.read_text())
+        self.assertEqual(state["phase"], "FAILED")
+        self.assertEqual(state["failure"]["step"], "deps")
+        self.assertEqual(state["failure"]["exit_code"], 3)
+        self.assertIn("boom", state["failure"]["error"])
+        self.assertIn("boom", Path(state["failure"]["log"]).read_text())
 
     def test_up_without_ready_waits_for_the_app_port(self):
         tree = self.run_checkout(replace={
@@ -1027,7 +1038,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                     self.assertIn("RIG_DOCKER", error["fix"])
                     self.assertIn("rig cleanup", error["fix"])
                 state = json.loads(self.state_file.read_text())
-                self.assertEqual(state["phase"], "STARTING")
+                self.assertEqual(state["phase"], "FAILED")
                 self.assertIsNone(state["pid"])
                 self.assertEqual(state["evidence"], str(evidence))
                 self.assertFalse(setup_marker.exists())
@@ -1058,7 +1069,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertTrue(self.state_file.exists())
-        self.assertEqual(json.loads(self.state_file.read_text())["phase"], "STARTING")
+        self.assertEqual(json.loads(self.state_file.read_text())["phase"], "FAILED")
         r = run_rig("cleanup", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("down -v --remove-orphans", self.docker_log.read_text())

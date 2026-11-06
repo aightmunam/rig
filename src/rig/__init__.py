@@ -40,6 +40,14 @@ class ConfigError(RigError):
     pass
 
 
+class StartFailed(RigError):
+    def __init__(self, msg: str, fix: str, step: str, exit_code: int | None = None, log: Path | None = None):
+        super().__init__(msg, fix)
+        self.step = step
+        self.exit_code = exit_code
+        self.log = log
+
+
 def verify_root() -> Path:
     return Path(os.environ.get("RIG_VERIFY_DIR", "~/.agents/verify")).expanduser()
 
@@ -495,11 +503,13 @@ class StateError(RigError):
 class Phase(Enum):
     STARTING = "STARTING"
     UP = "UP"
+    FAILED = "FAILED"
 
 
 MOVES: dict[Phase | None, set[Phase | None]] = {
     None: {Phase.STARTING},
-    Phase.STARTING: {Phase.UP, None},
+    Phase.STARTING: {Phase.UP, Phase.FAILED, None},
+    Phase.FAILED: {None},
     Phase.UP: {None},
 }
 
@@ -517,6 +527,7 @@ class RunState:
     base: str
     evidence: str
     started: str
+    failure: dict | None = None
 
 
 def phase_name(phase: Phase | None) -> str:
@@ -745,10 +756,31 @@ def up(ctx: Ctx) -> Result:
             started=datetime.now().isoformat(timespec="seconds"),
         )
         write_state(state)
+    try:
+        return start(cfg, state, tctx, env, compose_up, steps, evidence, run)
+    except (RigError, OSError) as e:
+        record_failure(cfg.repo, e)
+        raise
+
+
+def record_failure(repo: str, e: RigError | OSError) -> None:
+    state = read_state(repo)
+    if state is None or state.phase is not Phase.STARTING:
+        return
+    step, code, log = (e.step, e.exit_code, e.log) if isinstance(e, StartFailed) else (None, None, None)
+    failure = {"step": step, "exit_code": code, "error": e.msg if isinstance(e, RigError) else str(e),
+               "log": str(log) if log else None}
+    move(state, Phase.FAILED)
+    write_state(replace(state, phase=Phase.FAILED, failure=failure))
+
+
+def start(cfg: Config, state: RunState, tctx: dict[str, str], env: dict[str, str], compose_up: list[str] | None,
+          steps: list, evidence: Path, run: str) -> Result:
     if compose_up:
         r = subprocess.run(compose_up, capture_output=True, text=True)
         if r.returncode != 0:
-            raise RigError(f"compose up exited {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}", "fix it, then rig cleanup")
+            raise StartFailed(f"compose up exited {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}", "fix it, then rig up",
+                              "compose", r.returncode)
     run_dir = Path(tctx["run"])
     run_dir.mkdir(parents=True, exist_ok=True)
     evidence.mkdir(parents=True, exist_ok=True)
@@ -763,8 +795,8 @@ def up(ctx: Ctx) -> Result:
         with log.open("w") as out:
             code = spawn(step, argv, cwd, env, out).wait()
         if code != 0:
-            raise RigError(f"setup step {step.name} exited {code}, last lines of {log}:\n{tail(log, 20)}",
-                           "fix the step, then rig cleanup and rig up")
+            raise StartFailed(f"setup step {step.name} exited {code}, last lines of {log}:\n{tail(log, 20)}",
+                              "fix the step, then rig up", step.name, code, log)
     app_log = run_dir / "app.log"
     with app_log.open("w") as out:
         proc = spawn(app, app_argv, app_cwd, env, out)
@@ -773,22 +805,22 @@ def up(ctx: Ctx) -> Result:
     deadline = time.monotonic() + cfg.ready_timeout
     while failing := not_ready(cfg, tctx, deadline):
         if proc.poll() is not None:
-            raise RigError(f"app exited {proc.returncode} during startup, failing: {failing}\n"
-                           f"last lines of {app_log}:\n{tail(app_log, 30)}",
-                           "fix the app start, then rig cleanup and rig up")
+            raise StartFailed(f"app exited {proc.returncode} during startup, failing: {failing}\n"
+                              f"last lines of {app_log}:\n{tail(app_log, 30)}",
+                              "fix the app start, then rig up", app.name, proc.returncode, app_log)
         if time.monotonic() >= deadline:
-            raise RigError(f"app not ready after {cfg.ready_timeout}s, failing: {failing}\n{tail(app_log, 30)}",
-                           "read the app log, then rig cleanup")
+            raise StartFailed(f"app not ready after {cfg.ready_timeout}s, failing: {failing}\n{tail(app_log, 30)}",
+                              "read the app log, then rig up", app.name, None, app_log)
         time.sleep(1)
     port = cfg.ports["app"]
     if not owns_port(proc.pid, port):
-        raise RigError(f"port {port} is ready, but app pid {proc.pid} does not own it:\n{port_owner(port)}",
-                       f"make the app cmd of {app.name} run the server itself (no wrapper, or exec), "
-                       "then stop the process above and rig cleanup")
+        raise StartFailed(f"port {port} is ready, but app pid {proc.pid} does not own it:\n{port_owner(port)}",
+                          f"make the app cmd of {app.name} run the server itself (no wrapper, or exec), "
+                          "then stop the process above and rig cleanup", app.name, None, app_log)
     move(state, Phase.UP)
     state = replace(state, phase=Phase.UP)
     write_state(state)
-    data = {"pid": proc.pid, "base": state.base, "mode": mode.name, "evidence": str(evidence)}
+    data = {"pid": proc.pid, "base": state.base, "mode": state.mode, "evidence": str(evidence)}
     return Result(0, data, "ready " + " ".join(f"{k}={v}" for k, v in data.items()))
 
 
@@ -834,7 +866,7 @@ def cleanup(ctx: Ctx) -> Result:
     pid = state.pid if state else None
     ports = state.ports if state else cfg.ports
     port = ports["app"]
-    kill = pid is not None and alive(pid) and (state.phase is Phase.STARTING or owns_port(pid, port))
+    kill = pid is not None and alive(pid) and (state.phase is not Phase.UP or owns_port(pid, port))
     compose_down = [*compose_argv(cfg, "cleanup"), "down", "-v", "--remove-orphans"] if cfg.compose_project else None
     run_dir = state_dir(cfg.repo) / "run"
     lines = [f"stop pid {pid}" if kill else "no app pid" if pid is None else
