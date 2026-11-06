@@ -559,6 +559,28 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("boom", state["failure"]["error"])
         self.assertIn("boom", Path(state["failure"]["log"]).read_text())
 
+    def test_doctor_after_failed_setup_shows_cause_then_log(self):
+        tree = self.run_checkout('setup = [ { name = "deps", cmd = ["sh", "-c", "echo boom; exit 3"] } ]\n')
+        run_rig("up", cwd=tree, env=self.env)
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        log = str(self.state_file.parent / "deps.log")
+        self.assertIn("deps", r.stderr)
+        self.assertIn("boom", r.stderr)
+        self.assertIn(log, r.stderr)
+        self.assertLess(r.stderr.index("boom"), r.stderr.rindex(log))
+        self.assertNotIn("not UP", r.stderr)
+
+    def test_doctor_names_an_interrupted_start(self):
+        tree = self.run_checkout()
+        self.write_state_file("STARTING", None)
+        state = json.loads(self.state_file.read_text())
+        self.state_file.write_text(json.dumps({**state, "rig_pid": 99999}))
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("interrupted", r.stderr)
+        self.assertIn("99999", r.stderr)
+
     def test_up_without_ready_waits_for_the_app_port(self):
         tree = self.run_checkout(replace={
             'ready = { name = "listing", url = "{base}/", contains = "Directory listing", timeout = 10 }\n': ""})

@@ -528,6 +528,7 @@ class RunState:
     evidence: str
     started: str
     failure: dict | None = None
+    rig_pid: int | None = None
 
 
 def phase_name(phase: Phase | None) -> str:
@@ -753,7 +754,7 @@ def up(ctx: Ctx) -> Result:
         state = RunState(
             phase=Phase.STARTING, repo=cfg.repo, tree=str(checkout.tree), branch=checkout.branch, head=checkout.head,
             mode=mode.name, pid=None, ports=cfg.ports, base=tctx["base"], evidence=str(evidence),
-            started=datetime.now().isoformat(timespec="seconds"),
+            started=datetime.now().isoformat(timespec="seconds"), rig_pid=os.getpid(),
         )
         write_state(state)
     try:
@@ -833,8 +834,26 @@ def require_up(repo: str) -> RunState:
     return state
 
 
+def failed_start(state: RunState) -> RigError:
+    f = state.failure or {}
+    where = f"step {f['step']}" if f.get("step") else "startup"
+    code = f" (exit {f['exit_code']})" if f.get("exit_code") is not None else ""
+    log = f"\nlog: {f['log']}" if f.get("log") else ""
+    return RigError(f"the run of {state.repo} FAILED at {where}{code}:\n{f.get('error', 'no cause recorded')}{log}",
+                    "fix the cause, then rig cleanup and rig up")
+
+
 def doctor(ctx: Ctx) -> Result:
     cfg = ctx.config
+    current = read_state(cfg.repo)
+    if current is not None and current.phase is Phase.FAILED:
+        raise failed_start(current)
+    if current is not None and current.phase is Phase.STARTING and current.rig_pid is not None:
+        if not alive(current.rig_pid):
+            raise RigError(f"the start of {current.repo} was interrupted: rig up pid {current.rig_pid} is gone\n"
+                           f"log: {state_dir(current.repo) / 'run'}", "rig cleanup, then rig up")
+        raise RigError(f"the run of {current.repo} is still starting (rig up pid {current.rig_pid})",
+                       "wait for rig up to finish")
     state = require_up(cfg.repo)
     port = state.ports["app"]
     if state.pid is None or not alive(state.pid):
