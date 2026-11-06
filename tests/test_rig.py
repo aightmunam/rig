@@ -1053,6 +1053,17 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("down -v --remove-orphans", self.docker_log.read_text())
         self.assertFalse(self.state_file.exists())
 
+    def test_setup_sees_the_caller_environment(self):
+        tree = self.run_checkout('setup = [ { name = "env", cmd = ["/bin/sh", "{tree}/record-env.sh"] } ]\n')
+        (tree / "record-env.sh").write_text(
+            'printf "%s\\n%s\\n" "$PATH" "${PYTHONNOUSERSITE-unset}" > "$(dirname "$0")/child-env"\nexit 1\n', encoding="utf-8"
+        )
+        self.env.pop("PYTHONNOUSERSITE", None)
+        self.env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual((tree / "child-env").read_text(), "/usr/bin:/bin:/usr/sbin:/sbin\nunset\n")
+
     def test_up_refuses_busy_port(self):
         tree = self.run_checkout()
         sock = socket.socket()

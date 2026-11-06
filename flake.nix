@@ -12,11 +12,16 @@
       packages = forAll (pkgs: {
         default = pkgs.python3Packages.buildPythonApplication {
           pname = "rig";
-          version = "0.1.0";
+          version = "0.1.1";
           pyproject = true;
           src = ./.;
           build-system = [ pkgs.python3Packages.setuptools ];
           doCheck = false;
+          dontWrapPythonPrograms = true;
+          postFixup = ''
+            buildPythonPath "$out $pythonPath"
+            patchPythonScript "$out/bin/rig"
+          '';
         };
       });
     };
