@@ -742,7 +742,9 @@ def up(ctx: Ctx) -> Result:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = read_state(cfg.repo)
         if state is not None:
-            raise already_up(state)
+            if not is_dead(state):
+                raise already_up(state)
+            recover(cfg, state)
         for name, port in cfg.ports.items():
             owner = port_owner(port)
             if owner:
@@ -762,6 +764,24 @@ def up(ctx: Ctx) -> Result:
     except (RigError, OSError) as e:
         record_failure(cfg.repo, e)
         raise
+
+
+def is_dead(state: RunState) -> bool:
+    if state.phase is Phase.FAILED:
+        return True
+    if state.phase is Phase.STARTING:
+        return state.rig_pid is not None and not alive(state.rig_pid)
+    return state.pid is None or not alive(state.pid)
+
+
+def recover(cfg: Config, state: RunState) -> None:
+    why = {Phase.FAILED: "failed startup", Phase.STARTING: "interrupted startup", Phase.UP: "app that exited"}
+    print(f"previous run: recovering {why[state.phase]}", file=sys.stderr)
+    kept = Path(state.evidence) / "run"
+    shutil.copytree(state_dir(cfg.repo) / "run", kept, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("state.json*"))
+    tear_down(cfg, state)
+    print(f"previous run: logs kept at {kept}", file=sys.stderr)
 
 
 def record_failure(repo: str, e: RigError | OSError) -> None:
@@ -840,7 +860,7 @@ def failed_start(state: RunState) -> RigError:
     code = f" (exit {f['exit_code']})" if f.get("exit_code") is not None else ""
     log = f"\nlog: {f['log']}" if f.get("log") else ""
     return RigError(f"the run of {state.repo} FAILED at {where}{code}:\n{f.get('error', 'no cause recorded')}{log}",
-                    "fix the cause, then rig cleanup and rig up")
+                    "fix the cause, then rig up (it recovers the failed run)")
 
 
 def doctor(ctx: Ctx) -> Result:
@@ -851,7 +871,7 @@ def doctor(ctx: Ctx) -> Result:
     if current is not None and current.phase is Phase.STARTING and current.rig_pid is not None:
         if not alive(current.rig_pid):
             raise RigError(f"the start of {current.repo} was interrupted: rig up pid {current.rig_pid} is gone\n"
-                           f"log: {state_dir(current.repo) / 'run'}", "rig cleanup, then rig up")
+                           f"log: {state_dir(current.repo) / 'run'}", "rig up (it recovers the interrupted run)")
         raise RigError(f"the run of {current.repo} is still starting (rig up pid {current.rig_pid})",
                        "wait for rig up to finish")
     state = require_up(cfg.repo)
@@ -876,15 +896,9 @@ def evidence_kept(repo: str, state: RunState | None) -> Path:
     return latest.resolve() if latest.exists() else latest.parent
 
 
-def cleanup(ctx: Ctx) -> Result:
-    cfg = ctx.config
-    try:
-        state = read_state(cfg.repo)
-    except StateError:
-        state = None
+def teardown_plan(cfg: Config, state: RunState | None) -> tuple[bool, list[str] | None, list[str]]:
     pid = state.pid if state else None
-    ports = state.ports if state else cfg.ports
-    port = ports["app"]
+    port = (state.ports if state else cfg.ports)["app"]
     kill = pid is not None and alive(pid) and (state.phase is not Phase.UP or owns_port(pid, port))
     compose_down = [*compose_argv(cfg, "cleanup"), "down", "-v", "--remove-orphans"] if cfg.compose_project else None
     run_dir = state_dir(cfg.repo) / "run"
@@ -892,8 +906,13 @@ def cleanup(ctx: Ctx) -> Result:
              f"skip pid {pid}: it is not running, or it does not own port {port}"]
     lines += [f"compose: {shlex.join(compose_down)}"] if compose_down else []
     lines += [f"remove {run_dir}"]
-    if ctx.args.dry_run:
-        return Result(0, {"commands": lines}, "\n".join(lines))
+    return kill, compose_down, lines
+
+
+def tear_down(cfg: Config, state: RunState | None) -> list[str]:
+    kill, compose_down, lines = teardown_plan(cfg, state)
+    pid = state.pid if state else None
+    run_dir = state_dir(cfg.repo) / "run"
     denied = False
     if kill:
         try:
@@ -910,6 +929,20 @@ def cleanup(ctx: Ctx) -> Result:
     if denied:
         raise RigError(f"no permission to stop app pid {pid}; compose is down and {run_dir} is removed",
                        f"stop pid {pid} as its owner (sudo kill {pid}), then rig cleanup")
+    return lines
+
+
+def cleanup(ctx: Ctx) -> Result:
+    cfg = ctx.config
+    try:
+        state = read_state(cfg.repo)
+    except StateError:
+        state = None
+    if ctx.args.dry_run:
+        lines = teardown_plan(cfg, state)[2]
+        return Result(0, {"commands": lines}, "\n".join(lines))
+    lines = tear_down(cfg, state)
+    ports = state.ports if state else cfg.ports
     busy = [f"port {p} is still in use:\n{owner}" for p in ports.values() if (owner := port_owner(p))]
     kept = evidence_kept(cfg.repo, state)
     text = [*lines, *busy, f"evidence kept at {kept}"]

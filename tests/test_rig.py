@@ -581,6 +581,26 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("interrupted", r.stderr)
         self.assertIn("99999", r.stderr)
 
+    def test_up_recovers_a_failed_run_and_keeps_its_logs(self):
+        tree = self.run_checkout('setup = [ { name = "deps", cmd = ["sh", "-c", "echo boom; exit 3"] } ]\n')
+        r = run_rig("up", "--run", "r1", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
+        rig_toml.write_text(rig_toml.read_text().replace('"echo boom; exit 3"', '"echo fixed"'))
+        r = run_rig("up", "--run", "r2", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(self.state_file.read_text())["phase"], "UP")
+        self.assertIn("previous run", r.stderr)
+        kept = self.tmp / "cache" / "demo" / "evidence" / "r1" / "run" / "deps.log"
+        self.assertIn("boom", kept.read_text())
+
+    def test_up_recovers_a_run_whose_app_died(self):
+        tree = self.run_checkout()
+        self.write_state_file("UP", 99999)
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(self.state_file.read_text())["phase"], "UP")
+
     def test_up_without_ready_waits_for_the_app_port(self):
         tree = self.run_checkout(replace={
             'ready = { name = "listing", url = "{base}/", contains = "Directory listing", timeout = 10 }\n': ""})
