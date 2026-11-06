@@ -548,6 +548,17 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual(state["phase"], "STARTING")
 
+    def test_up_without_ready_waits_for_the_app_port(self):
+        tree = self.run_checkout(replace={
+            'ready = { name = "listing", url = "{base}/", contains = "Directory listing", timeout = 10 }\n': ""})
+        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
+        rig_toml.write_text(rig_toml.read_text().replace(
+            '["python3", "-m", "http.server", "{port.app}"]',
+            '["sh", "-c", "sleep 1; exec python3 -m http.server {port.app}"]'))
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(self.state_file.read_text())["phase"], "UP")
+
     def test_not_ready_error_shows_the_last_probe_body(self):
         tree = self.run_checkout(replace={'contains = "Directory listing", timeout = 10':
                                           'contains = "NEVER-THERE", timeout = 2'})

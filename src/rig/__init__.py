@@ -622,6 +622,14 @@ def failing_probes(cfg: Config, probes: tuple[Probe, ...], ctx: dict[str, str],
     return {p.name: bodies[p.name][:200] for p in probes if p.contains not in bodies[p.name]}
 
 
+def not_ready(cfg: Config, ctx: dict[str, str], deadline: float) -> dict[str, str]:
+    failing = failing_probes(cfg, cfg.ready, ctx, deadline)
+    port = cfg.ports["app"]
+    if port_owner(port) is None:
+        failing[f"port {port}"] = "nothing listens"
+    return failing
+
+
 def port_owner(port: int) -> str | None:
     r = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True)
     return r.stdout.strip() or None
@@ -763,7 +771,7 @@ def up(ctx: Ctx) -> Result:
     state = replace(state, pid=proc.pid)
     write_state(state)
     deadline = time.monotonic() + cfg.ready_timeout
-    while failing := failing_probes(cfg, cfg.ready, tctx, deadline):
+    while failing := not_ready(cfg, tctx, deadline):
         if proc.poll() is not None:
             raise RigError(f"app exited {proc.returncode} during startup, failing: {failing}\n"
                            f"last lines of {app_log}:\n{tail(app_log, 30)}",
