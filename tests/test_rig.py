@@ -166,6 +166,33 @@ class RigTest(unittest.TestCase):
         self.assertIn("DATABASE_URL", r.stderr)
         self.assertIn("db.example.com", r.stderr)
 
+    def test_check_rejects_remote_host_in_libpq_host_list_or_query(self):
+        for url in ("postgresql://u:p@127.0.0.1,db.example.com:5432/x",
+                    "postgresql://u:p@127.0.0.1/x?host=db.example.com",
+                    "postgresql://u:p@localhost/x?hostaddr=10.1.2.3"):
+            with self.subTest(url=url):
+                skill = self.tmp / "verify" / "demo"
+                if skill.exists():
+                    shutil.rmtree(skill)
+                    shutil.rmtree(self.tmp / "demo")
+                tree = self.demo_checkout(f'env = {{ DATABASE_URL = "{url}" }}\n')
+                r = run_rig("check", cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("DATABASE_URL", r.stderr)
+                self.assertRegex(r.stderr, r"db\.example\.com|10\.1\.2\.3")
+
+    def test_check_accepts_local_libpq_host_list_and_socket_dir(self):
+        tree = self.demo_checkout('env = { DATABASE_URL = "postgresql://u@127.0.0.1,localhost:5432/x?host=/tmp" }\n')
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_check_rejects_cmd_probe_without_compose(self):
+        tree = self.demo_checkout('ready = { name = "proc", cmd = ["echo", "ok"], contains = "ok" }\n')
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("ready[0]", r.stderr)
+        self.assertIn("compose", r.stderr)
+
     def test_check_json_lists_problems(self):
         tree = self.demo_checkout(self.REMOTE_DB)
         r = run_rig("check", "--json", cwd=tree, env=self.env)
@@ -457,6 +484,52 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("already up in", r.stderr)
         self.assertIn("fix: rig cleanup", r.stderr)
+
+    def test_concurrent_up_starts_one_app(self):
+        tree = self.run_checkout()
+        fakebin = self.tmp / "slow-lsof"
+        fakebin.mkdir()
+        lsof = fakebin / "lsof"
+        lsof.write_text("#!/bin/sh\nsleep 0.5\nexit 0\n", encoding="utf-8")
+        lsof.chmod(0o755)
+        env = {**self.env, "PATH": f"{fakebin}{os.pathsep}{self.env['PATH']}"}
+        procs = [subprocess.Popen([str(SCRIPT), "up", "--json", "--run", f"r{i}"], cwd=tree, env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in (1, 2)]
+        outputs = [p.communicate(timeout=30) for p in procs]
+        results = [(p.returncode, out, err) for p, (out, err) in zip(procs, outputs)]
+        for code, out, _ in results:
+            if code == 0:
+                self.addCleanup(kill_quietly, json.loads(out)["pid"])
+        self.assertEqual(sorted(code for code, _, _ in results), [0, 1], results)
+        refused = next(err for code, _, err in results if code == 1)
+        self.assertIn("already up in", refused)
+        started = next(json.loads(out)["pid"] for code, out, _ in results if code == 0)
+        self.assertEqual(json.loads(self.state_file.read_text())["pid"], started)
+
+    def test_up_bounds_a_hanging_ready_probe(self):
+        docker = self.tmp / "hang-docker"
+        docker.write_text('#!/bin/sh\ncase "$*" in *exec*) sleep 30;; esac\nexit 0\n', encoding="utf-8")
+        docker.chmod(0o755)
+        self.env["RIG_DOCKER"] = str(docker)
+        tree = self.run_checkout(replace={
+            'ready = { name = "listing", url = "{base}/", contains = "Directory listing", timeout = 10 }':
+            'ready = { name = "hang", cmd = ["exec", "-T", "db", "probe"], contains = "OK", timeout = 1 }',
+        })
+        start = time.monotonic()
+        r = run_rig("up", cwd=tree, env=self.env)
+        elapsed = time.monotonic() - start
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("app not ready after 1", r.stderr)
+        self.assertLess(elapsed, 5, r.stderr)
+        self.assertEqual(json.loads(self.state_file.read_text())["phase"], "STARTING")
+
+    def test_not_ready_error_shows_the_last_probe_body(self):
+        tree = self.run_checkout(replace={'contains = "Directory listing", timeout = 10':
+                                          'contains = "NEVER-THERE", timeout = 2'})
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("app not ready after 2", r.stderr)
+        self.assertIn("Directory listing", r.stderr)
 
     def test_cleanup_without_state_exits_0(self):
         tree = self.run_checkout()
@@ -1498,6 +1571,14 @@ settle_timeout = 1
         self.assertEqual(r.returncode, 1)
         self.assertRegex(r.stderr, r'\bq\b')
         self.assertIn('missing', r.stderr)
+
+    def test_logs_reads_app_log_of_a_failed_start(self):
+        tree = self.demo_checkout()
+        self.write_state_file('STARTING', None)
+        (self.state_file.parent / 'app.log').write_text('boot\nTraceback: bad port\n')
+        r = run_rig('logs', '--grep', 'Traceback', cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, 'Traceback: bad port\n')
 
     def test_logs_tails_app_log(self):
         tree = self.demo_checkout()

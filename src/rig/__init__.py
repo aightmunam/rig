@@ -7,6 +7,7 @@ Add --json to any command for machine-readable output.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import http.client
 import json
 import os
@@ -371,7 +372,28 @@ def url_problems(text: str) -> list[str]:
             continue
         if host not in LOCAL_HOSTS:
             problems.append(f"host {host or '(none)'} is not local, use 127.0.0.1 or localhost")
+    for host in libpq_extra_hosts(text):
+        if host not in LOCAL_HOSTS and not host.startswith("/"):
+            problems.append(f"host {host} is not local, use 127.0.0.1 or localhost")
     return problems
+
+
+PG_URL = re.compile(r"postgres(?:ql)?://[^\s\"']+", re.IGNORECASE)
+
+
+def libpq_extra_hosts(text: str) -> list[str]:
+    """The hosts that libpq also tries: the 2nd and later hosts of the list, and host= or hostaddr= in the query."""
+    hosts = []
+    for url in PG_URL.findall(text):
+        rest = url.split("://", 1)[1]
+        authority = re.split(r"[/?#]", rest, maxsplit=1)[0].rsplit("@", 1)[-1]
+        for item in authority.split(",")[1:]:
+            hosts.append(item[1:item.find("]")] if item.startswith("[") else item.rsplit(":", 1)[0])
+        query = rest.split("?", 1)[1].split("#", 1)[0] if "?" in rest else ""
+        for key, value in urllib.parse.parse_qsl(query):
+            if key in ("host", "hostaddr"):
+                hosts += value.split(",")
+    return [h for h in hosts if h]
 
 
 def check_config(cfg: Config, checkout: Checkout) -> list[str]:
@@ -388,6 +410,10 @@ def check_config(cfg: Config, checkout: Checkout) -> list[str]:
         problems.append(f"settle_queues: {', '.join(cfg.settle_queues)} needs a queues step to read them")
     if cfg.default_mode not in cfg.modes:
         problems.append(f"default_mode: {cfg.default_mode} is not in modes ({', '.join(cfg.modes)})")
+    if cfg.compose_project is None:
+        problems += [f"{kind}[{i}]: probe {p.name} has a cmd, which needs compose, and rig.toml has none"
+                     for kind, probes in (("ready", cfg.ready), ("doctor", cfg.doctor))
+                     for i, p in enumerate(probes) if p.cmd is not None]
     for key, template in templates(cfg):
         try:
             text = expand(template, ctx)
@@ -571,7 +597,8 @@ def header_lines(lines: list[str]) -> dict[str, str]:
     return header_dict([(k.strip(), v.strip()) for k, v in pairs])
 
 
-def probe_body(cfg: Config, probe: Probe, ctx: dict[str, str], headers: dict[str, str]) -> str:
+def probe_body(cfg: Config, probe: Probe, ctx: dict[str, str], headers: dict[str, str],
+               deadline: float | None = None) -> str:
     if probe.url is not None:
         request = urllib.request.Request(expand(probe.url, ctx), headers=headers)
         try:
@@ -580,12 +607,18 @@ def probe_body(cfg: Config, probe: Probe, ctx: dict[str, str], headers: dict[str
         except (urllib.error.URLError, OSError) as e:
             return f"<{e}>"
     argv = [*compose_argv(cfg, f"probe {probe.name}"), *(expand(t, ctx) for t in probe.cmd)]
-    return subprocess.run(argv, capture_output=True, text=True).stdout
+    # At least 1 s, so the last probe before the deadline still reports a real body.
+    timeout = None if deadline is None else max(1.0, deadline - time.monotonic())
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout).stdout
+    except subprocess.TimeoutExpired:
+        return f"<probe timed out after {timeout:.0f}s>"
 
 
-def failing_probes(cfg: Config, probes: tuple[Probe, ...], ctx: dict[str, str]) -> dict[str, str]:
+def failing_probes(cfg: Config, probes: tuple[Probe, ...], ctx: dict[str, str],
+                   deadline: float | None = None) -> dict[str, str]:
     headers = call_headers(cfg, ctx)
-    bodies = {p.name: probe_body(cfg, p, ctx, headers) for p in probes}
+    bodies = {p.name: probe_body(cfg, p, ctx, headers, deadline) for p in probes}
     return {p.name: bodies[p.name][:200] for p in probes if p.contains not in bodies[p.name]}
 
 
@@ -683,23 +716,27 @@ def up(ctx: Ctx) -> Result:
         ]
         return Result(0, {"commands": lines}, "\n".join(lines))
 
-    state = read_state(cfg.repo)
-    if state is not None:
-        raise already_up(state)
-    for name, port in cfg.ports.items():
-        owner = port_owner(port)
-        if owner:
-            raise RigError(
-                f"port {port} is in use:\n{owner}",
-                f"stop that process or change ports.{name} in rig.toml (a leftover rig run: rig cleanup)",
-            )
-    move(None, Phase.STARTING)
-    state = RunState(
-        phase=Phase.STARTING, repo=cfg.repo, tree=str(checkout.tree), branch=checkout.branch, head=checkout.head,
-        mode=mode.name, pid=None, ports=cfg.ports, base=tctx["base"], evidence=str(evidence),
-        started=datetime.now().isoformat(timespec="seconds"),
-    )
-    write_state(state)
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / "up.lock").open("a") as lock:
+        # Hold the lock from the state read to the STARTING write, so a parallel up sees STARTING.
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = read_state(cfg.repo)
+        if state is not None:
+            raise already_up(state)
+        for name, port in cfg.ports.items():
+            owner = port_owner(port)
+            if owner:
+                raise RigError(
+                    f"port {port} is in use:\n{owner}",
+                    f"stop that process or change ports.{name} in rig.toml (a leftover rig run: rig cleanup)",
+                )
+        move(None, Phase.STARTING)
+        state = RunState(
+            phase=Phase.STARTING, repo=cfg.repo, tree=str(checkout.tree), branch=checkout.branch, head=checkout.head,
+            mode=mode.name, pid=None, ports=cfg.ports, base=tctx["base"], evidence=str(evidence),
+            started=datetime.now().isoformat(timespec="seconds"),
+        )
+        write_state(state)
     if compose_up:
         r = subprocess.run(compose_up, capture_output=True, text=True)
         if r.returncode != 0:
@@ -726,7 +763,7 @@ def up(ctx: Ctx) -> Result:
     state = replace(state, pid=proc.pid)
     write_state(state)
     deadline = time.monotonic() + cfg.ready_timeout
-    while failing := failing_probes(cfg, cfg.ready, tctx):
+    while failing := failing_probes(cfg, cfg.ready, tctx, deadline):
         if proc.poll() is not None:
             raise RigError(f"app exited {proc.returncode} during startup, failing: {failing}\n"
                            f"last lines of {app_log}:\n{tail(app_log, 30)}",
@@ -1087,7 +1124,8 @@ def wait_settle(ctx: Ctx) -> Result:
 def logs(ctx: Ctx) -> Result:
     if ctx.args.lines < 0:
         raise RigError("logs --lines must be nonnegative", "use rig logs --lines 50")
-    require_up(ctx.config.repo)
+    if read_state(ctx.config.repo) is None:
+        raise RigError(f"no run of {ctx.config.repo} is up", "rig up")
     lines = tail(state_dir(ctx.config.repo) / "run" / "app.log", ctx.args.lines).splitlines() if ctx.args.lines else []
     if ctx.args.grep:
         lines = [line for line in lines if ctx.args.grep in line]
