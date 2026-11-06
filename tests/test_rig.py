@@ -596,6 +596,43 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         kept = self.tmp / "cache" / "demo" / "evidence" / "r1" / "run" / "deps.log"
         self.assertIn("boom", kept.read_text())
 
+    def test_up_syncs_dependencies_when_their_check_fails(self):
+        tree = self.run_checkout('venv = ".venv"\n'
+                                 'deps = { check = ["test", "-d", ".venv"], sync = ["mkdir", ".venv"] }\n')
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((tree / ".venv").is_dir())
+        self.assertEqual(json.loads(self.state_file.read_text())["phase"], "UP")
+
+    def test_failed_dependency_sync_is_the_cause_doctor_reports(self):
+        tree = self.run_checkout('deps = { check = ["false"], '
+                                 'sync = ["sh", "-c", "echo no matching distribution for nopkg; exit 2"] }\n')
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("deps.sync", r.stderr)
+        self.assertIn("exit 2", r.stderr)
+        self.assertIn("no matching distribution for nopkg", r.stderr)
+
+    def test_check_reports_failing_dependencies_and_never_syncs(self):
+        tree = self.run_checkout('deps = { check = ["test", "-f", "ready"], sync = ["touch", "ready"] }\n')
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("deps.check", r.stderr)
+        self.assertFalse((tree / "ready").exists())
+        (tree / "ready").touch()
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_check_refuses_a_venv_placeholder_in_deps(self):
+        tree = self.run_checkout('venv = "."\n'
+                                 'deps = { check = ["sh", "-c", "exit 0", "{venv}"], sync = ["true"] }\n')
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("deps.check", r.stderr)
+        self.assertIn("{venv}", r.stderr)
+
     def test_up_recovers_a_run_whose_app_died(self):
         tree = self.run_checkout()
         self.write_state_file("UP", 99999)

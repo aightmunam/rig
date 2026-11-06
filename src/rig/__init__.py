@@ -108,6 +108,12 @@ class Probe:
 
 
 @dataclass(frozen=True)
+class Deps:
+    check: Step
+    sync: Step
+
+
+@dataclass(frozen=True)
 class Mode:
     name: str
     env: dict[str, str | None]
@@ -139,6 +145,7 @@ class Config:
     settle_queues: tuple[str, ...]
     settle_timeout: int
     call_header_cmd: tuple[str, ...] | None
+    deps: Deps | None = None
 
 
 def _need(value: object, kind: type | tuple[type, ...], key: str, what: str) -> object:
@@ -223,6 +230,12 @@ def _mode(name: str, value: object) -> Mode:
     )
 
 
+def _deps(value: object) -> Deps:
+    t = _table(value, "deps", {"check", "sync", "cwd"})
+    cwd = _need(t.get("cwd", "{tree}"), str, "deps.cwd", "a string")
+    return Deps(*(Step(f"deps.{k}", _str_list(_get(t, k, f"deps.{k}"), f"deps.{k}"), cwd) for k in ("check", "sync")))
+
+
 def _ports(value: object) -> dict[str, int]:
     t = _need(value, dict, "ports", "a table of name = port")
     return {k: _need(v, int, f"ports.{k}", "an integer") for k, v in t.items()}
@@ -234,7 +247,7 @@ def _list(value: object, key: str) -> list:
 
 TOP_KEYS = {
     "venv", "ports", "base_url", "compose", "env", "setup", "app", "ready", "doctor", "modes",
-    "default_mode", "openapi", "db", "publish", "queues", "settle_queues", "settle_timeout", "call",
+    "default_mode", "openapi", "db", "publish", "queues", "settle_queues", "settle_timeout", "call", "deps",
 }
 DEFAULT_MODE = "default"
 
@@ -272,6 +285,7 @@ def _config(skill_dir: Path, data: dict) -> Config:
         settle_queues=_str_list(t.get("settle_queues", []), "settle_queues"),
         settle_timeout=_need(t.get("settle_timeout", 10), int, "settle_timeout", "an integer"),
         call_header_cmd=_str_list(call["header_cmd"], "call.header_cmd") if "header_cmd" in call else None,
+        deps=_deps(t["deps"]) if "deps" in t else None,
     )
 
 
@@ -318,7 +332,11 @@ def venv_path(venv: str, tree: Path, deadline: float | None = None) -> Path:
     return Path(r.stdout.strip())
 
 
-def placeholders(cfg: Config, checkout: Checkout, deadline: float | None = None) -> dict[str, str]:
+VENV_LATER = "{venv}"
+
+
+def placeholders(cfg: Config, checkout: Checkout, deadline: float | None = None,
+                 venv: bool = True) -> dict[str, str]:
     state = cache_root() / cfg.repo
     ctx = {
         "tree": str(checkout.tree),
@@ -328,11 +346,14 @@ def placeholders(cfg: Config, checkout: Checkout, deadline: float | None = None)
         "mode": cfg.default_mode,
         **{f"port.{k}": str(v) for k, v in cfg.ports.items()},
     }
-    if cfg.venv is not None:
-        venv = venv_path(cfg.venv, checkout.tree, deadline=deadline)
-        if not venv.is_dir():
-            raise ConfigError(f"venv: {venv} is not a directory", f"create the venv of {checkout.tree} first")
-        ctx["venv"] = str(venv)
+    if cfg.venv is not None and not venv:
+        ctx["venv"] = VENV_LATER
+    elif cfg.venv is not None:
+        path = venv_path(cfg.venv, checkout.tree, deadline=deadline)
+        if not path.is_dir():
+            fix = "rig up runs deps.sync first" if cfg.deps else f"create the venv of {checkout.tree} first"
+            raise ConfigError(f"venv: {path} is not a directory", fix)
+        ctx["venv"] = str(path)
     ctx["base"] = expand(cfg.base_url, ctx)
     return ctx
 
@@ -404,9 +425,9 @@ def libpq_extra_hosts(text: str) -> list[str]:
     return [h for h in hosts if h]
 
 
-def check_config(cfg: Config, checkout: Checkout) -> list[str]:
+def check_config(cfg: Config, checkout: Checkout, prepared: bool = True) -> list[str]:
     try:
-        ctx = placeholders(cfg, checkout)
+        ctx = placeholders(cfg, checkout, venv=prepared or cfg.deps is None)
     except ConfigError as e:
         return [f"{e.msg} ({e.fix})"]
     problems = []
@@ -422,6 +443,13 @@ def check_config(cfg: Config, checkout: Checkout) -> list[str]:
         problems += [f"{kind}[{i}]: probe {p.name} has a cmd, which needs compose, and rig.toml has none"
                      for kind, probes in (("ready", cfg.ready), ("doctor", cfg.doctor))
                      for i, p in enumerate(probes) if p.cmd is not None]
+    deps_ctx = {k: v for k, v in ctx.items() if k != "venv"}
+    for step in (cfg.deps.check, cfg.deps.sync) if cfg.deps else ():
+        for template in (*step.cmd, step.cwd):
+            try:
+                expand(template, deps_ctx)
+            except ConfigError as e:
+                problems.append(f"{step.name}: {e.msg} (deps run before the venv exists)")
     for key, template in templates(cfg):
         try:
             text = expand(template, ctx)
@@ -488,8 +516,26 @@ def require_valid(ctx: Ctx) -> None:
         raise invalid(ctx.config, problems)
 
 
+def deps_problems(cfg: Config, checkout: Checkout) -> list[str]:
+    if cfg.deps is None:
+        return []
+    ctx = placeholders(cfg, checkout, venv=False)
+    step = cfg.deps.check
+    argv, cwd = [expand(t, ctx) for t in step.cmd], expand(step.cwd, ctx)
+    try:
+        r = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+    except OSError as e:
+        return [f"deps.check: {shlex.join(argv)} did not start: {e}"]
+    if r.returncode == 0:
+        return []
+    out = (r.stdout + r.stderr).strip()[-1000:]
+    return [f"deps.check: {shlex.join(argv)} exited {r.returncode} in {cwd} "
+            f"(rig up runs {shlex.join(expand(t, ctx) for t in cfg.deps.sync.cmd)})" + (f"\n{out}" if out else "")]
+
+
 def check(ctx: Ctx) -> Result:
     problems = check_config(ctx.config, ctx.checkout)
+    problems = problems or deps_problems(ctx.config, ctx.checkout)
     if problems and not ctx.args.json:
         raise invalid(ctx.config, problems)
     data = {"repo": ctx.config.repo, "ok": not problems, "problems": problems}
@@ -730,18 +776,20 @@ def up_args(parser: argparse.ArgumentParser) -> None:
 
 
 def up(ctx: Ctx) -> Result:
-    require_valid(ctx)
     cfg, checkout = ctx.config, ctx.checkout
+    problems = check_config(cfg, checkout, prepared=False)
+    if problems:
+        raise invalid(cfg, problems)
     mode = pick_mode(cfg, ctx.args.mode)
     run = ctx.args.run or datetime.now().strftime("%Y%m%dT%H%M%S")
     root = state_dir(cfg.repo)
     evidence = root / "evidence" / run
-    tctx = {**placeholders(cfg, checkout), "mode": mode.name, "evidence": str(evidence)}
-    env = app_env(cfg, mode, tctx)
-    compose_up = [*compose_argv(cfg, "up"), "up", "-d", "--wait", *cfg.compose_services] if cfg.compose_project else None
-    steps = [(s, [expand(t, tctx) for t in s.cmd], expand(s.cwd, tctx)) for s in (*cfg.setup, mode.app or cfg.app)]
+    base_ctx = placeholders(cfg, checkout, venv=cfg.deps is None)
     if ctx.args.dry_run:
-        lines = ([f"compose: {shlex.join(compose_up)}"] if compose_up else []) + [
+        tctx, env, compose_up, steps = launch(cfg, checkout, mode, evidence, base_ctx)
+        lines = [f"{s.name}: cd {shlex.quote(expand(s.cwd, base_ctx))} && {shlex.join(expand(t, base_ctx) for t in s.cmd)}"
+                 for s in ((cfg.deps.check, cfg.deps.sync) if cfg.deps else ())]
+        lines += ([f"compose: {shlex.join(compose_up)}"] if compose_up else []) + [
             f"{s.name}: cd {shlex.quote(cwd)} && {shlex.join(argv)}" for s, argv, cwd in steps
         ]
         return Result(0, {"commands": lines}, "\n".join(lines))
@@ -765,15 +813,56 @@ def up(ctx: Ctx) -> Result:
         move(None, Phase.STARTING)
         state = RunState(
             phase=Phase.STARTING, repo=cfg.repo, tree=str(checkout.tree), branch=checkout.branch, head=checkout.head,
-            mode=mode.name, pid=None, ports=cfg.ports, base=tctx["base"], evidence=str(evidence),
+            mode=mode.name, pid=None, ports=cfg.ports, base=base_ctx["base"], evidence=str(evidence),
             started=datetime.now().isoformat(timespec="seconds"), rig_pid=os.getpid(),
         )
         write_state(state)
     try:
+        prepare_deps(cfg, base_ctx)
+        tctx, env, compose_up, steps = launch(cfg, checkout, mode, evidence, None)
         return start(cfg, state, tctx, env, compose_up, steps, evidence, run)
     except (RigError, OSError) as e:
         record_failure(cfg.repo, e)
         raise
+
+
+def launch(cfg: Config, checkout: Checkout, mode: Mode, evidence: Path, ctx: dict[str, str] | None) -> tuple:
+    tctx = {**(ctx or placeholders(cfg, checkout)), "mode": mode.name, "evidence": str(evidence)}
+    env = app_env(cfg, mode, tctx)
+    compose_up = [*compose_argv(cfg, "up"), "up", "-d", "--wait", *cfg.compose_services] if cfg.compose_project else None
+    steps = [(s, [expand(t, tctx) for t in s.cmd], expand(s.cwd, tctx)) for s in (*cfg.setup, mode.app or cfg.app)]
+    return tctx, env, compose_up, steps
+
+
+def run_dep(step: Step, ctx: dict[str, str]) -> tuple[int, Path, list[str], str]:
+    argv, cwd = [expand(t, ctx) for t in step.cmd], expand(step.cwd, ctx)
+    run_dir = Path(ctx["run"])
+    run_dir.mkdir(parents=True, exist_ok=True)
+    log = run_dir / f"{step.name}.log"
+    with log.open("w") as out:
+        code = spawn(step, argv, cwd, dict(os.environ), out).wait()
+    return code, log, argv, cwd
+
+
+def prepare_deps(cfg: Config, ctx: dict[str, str]) -> None:
+    if cfg.deps is None:
+        return
+    code, log, check_argv, cwd = run_dep(cfg.deps.check, ctx)
+    if code == 0:
+        return
+    sync_argv = [expand(t, ctx) for t in cfg.deps.sync.cmd]
+    print(f"dependencies: check exited {code}, syncing in {cwd}: {shlex.join(sync_argv)}", file=sys.stderr)
+    code, log, _, _ = run_dep(cfg.deps.sync, ctx)
+    if code != 0:
+        raise StartFailed(f"dependency sync in {cwd} exited {code}: {shlex.join(sync_argv)}\n"
+                          f"last lines of {log}:\n{tail(log, 20)}",
+                          "fix the lock file or deps.sync in rig.toml, then rig up", "deps.sync", code, log)
+    code, log, _, _ = run_dep(cfg.deps.check, ctx)
+    if code != 0:
+        raise StartFailed(f"dependencies in {cwd} still fail after sync: {shlex.join(check_argv)} exited {code}\n"
+                          f"last lines of {log}:\n{tail(log, 20)}",
+                          "fix the dependency or deps.check in rig.toml, then rig up", "deps.check", code, log)
+    print("dependencies: synced", file=sys.stderr)
 
 
 def is_dead(state: RunState) -> bool:
