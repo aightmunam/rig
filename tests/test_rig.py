@@ -497,6 +497,8 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("already up in", r.stderr)
         self.assertIn("fix: rig cleanup", r.stderr)
+        self.assertIn(str(tree), r.stderr)
+        self.assertIn("port 18999", r.stderr)
 
     def test_concurrent_up_starts_one_app(self):
         tree = self.run_checkout()
@@ -1138,6 +1140,24 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("port 18999 is in use", r.stderr)
+
+    def test_up_names_the_checkout_that_holds_the_port(self):
+        tree = self.run_checkout()
+        other = self.tmp / "other-checkout"
+        other.mkdir()
+        holder = subprocess.Popen([sys.executable, "-m", "http.server", "18999", "--bind", "127.0.0.1"],
+                                  cwd=other, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        for _ in range(100):
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", 18999)) == 0:
+                    break
+            time.sleep(0.05)
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"pid {holder.pid}", r.stderr)
+        self.assertIn(str(other.resolve()), r.stderr)
 
     def test_cleanup_names_port_that_stays_busy(self):
         tree = self.run_checkout()

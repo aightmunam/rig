@@ -644,7 +644,16 @@ def not_ready(cfg: Config, ctx: dict[str, str], deadline: float) -> dict[str, st
 
 def port_owner(port: int) -> str | None:
     r = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True)
-    return r.stdout.strip() or None
+    table = r.stdout.strip()
+    if not table:
+        return None
+    pids = sorted({line.split()[1] for line in table.splitlines()[1:] if len(line.split()) > 1})
+    return "\n".join([table, *(f"pid {pid} runs in {process_cwd(pid)}" for pid in pids)])
+
+
+def process_cwd(pid: str) -> str:
+    r = subprocess.run(["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"], capture_output=True, text=True)
+    return next((line[1:] for line in r.stdout.splitlines() if line.startswith("n")), "an unknown directory")
 
 
 def owns_port(pid: int, port: int) -> bool:
@@ -697,7 +706,8 @@ def pick_mode(cfg: Config, name: str | None) -> Mode:
 
 
 def already_up(state: RunState) -> RigError:
-    return RigError(f"already up in {state.tree} (pid {state.pid}, mode {state.mode})", "rig cleanup")
+    return RigError(f"already up in {state.tree} "
+                    f"(pid {state.pid}, port {state.ports['app']}, mode {state.mode})", "rig cleanup")
 
 
 def spawn(step: Step, argv: list[str], cwd: str, env: dict[str, str], out) -> subprocess.Popen:
