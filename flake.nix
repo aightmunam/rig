@@ -12,7 +12,7 @@
       packages = forAll (pkgs: {
         default = pkgs.python3Packages.buildPythonApplication {
           pname = "rig";
-          version = "0.1.2";
+          version = "0.1.3";
           pyproject = true;
           src = ./.;
           build-system = [ pkgs.python3Packages.setuptools ];
