@@ -620,6 +620,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("check", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("deps.check", r.stderr)
+        self.assertIn("fix: rig up", r.stderr)
         self.assertFalse((tree / "ready").exists())
         (tree / "ready").touch()
         r = run_rig("check", cwd=tree, env=self.env)

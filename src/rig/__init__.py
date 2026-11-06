@@ -529,13 +529,15 @@ def deps_problems(cfg: Config, checkout: Checkout) -> list[str]:
     if r.returncode == 0:
         return []
     out = (r.stdout + r.stderr).strip()[-1000:]
-    return [f"deps.check: {shlex.join(argv)} exited {r.returncode} in {cwd} "
-            f"(rig up runs {shlex.join(expand(t, ctx) for t in cfg.deps.sync.cmd)})" + (f"\n{out}" if out else "")]
+    return [f"deps.check: {shlex.join(argv)} exited {r.returncode} in {cwd}" + (f"\n{out}" if out else "")]
 
 
 def check(ctx: Ctx) -> Result:
     problems = check_config(ctx.config, ctx.checkout)
-    problems = problems or deps_problems(ctx.config, ctx.checkout)
+    if not problems and (problems := deps_problems(ctx.config, ctx.checkout)) and not ctx.args.json:
+        sync = shlex.join(ctx.config.deps.sync.cmd)
+        raise RigError(f"dependencies of {ctx.config.repo} are not ready:\n  " + "\n  ".join(problems),
+                       f"rig up (it runs deps.sync: {sync}), or run {sync} yourself")
     if problems and not ctx.args.json:
         raise invalid(ctx.config, problems)
     data = {"repo": ctx.config.repo, "ok": not problems, "problems": problems}
@@ -925,8 +927,8 @@ def start(cfg: Config, state: RunState, tctx: dict[str, str], env: dict[str, str
     deadline = time.monotonic() + cfg.ready_timeout
     while failing := not_ready(cfg, tctx, deadline):
         if proc.poll() is not None:
-            raise StartFailed(f"app exited {proc.returncode} during startup, failing: {failing}\n"
-                              f"last lines of {app_log}:\n{tail(app_log, 30)}",
+            raise StartFailed(f"app exited {proc.returncode} during startup, last lines of {app_log}:\n"
+                              f"{tail(app_log, 30)}\nready probes failing: {failing}",
                               "fix the app start, then rig up", app.name, proc.returncode, app_log)
         if time.monotonic() >= deadline:
             raise StartFailed(f"app not ready after {cfg.ready_timeout}s, failing: {failing}\n{tail(app_log, 30)}",
