@@ -1,0 +1,23 @@
+{
+  description = "Launch, drive and check one local scratch instance of the app in a checkout";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+
+  outputs = { self, nixpkgs }:
+    let
+      systems = [ "aarch64-darwin" "x86_64-darwin" "x86_64-linux" "aarch64-linux" ];
+      forAll = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+    in
+    {
+      packages = forAll (pkgs: {
+        default = pkgs.python3Packages.buildPythonApplication {
+          pname = "rig";
+          version = "0.1.0";
+          pyproject = true;
+          src = ./.;
+          build-system = [ pkgs.python3Packages.setuptools ];
+          doCheck = false;
+        };
+      });
+    };
+}

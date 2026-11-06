@@ -1,4 +1,4 @@
-"""Tests for ai/bin/rig (stdlib unittest only)."""
+"""Tests for the rig CLI (stdlib unittest only)."""
 import argparse
 import contextlib
 import http.server
@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -22,7 +23,6 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 SRC = ROOT / "src" / "rig" / "__init__.py"
-SCRIPT = SRC
 FIXTURES = HERE / "fixtures" / "rig"
 DEMO = FIXTURES / "demo"
 FAKE_DOCKER = FIXTURES / "fake-docker"
@@ -48,15 +48,19 @@ def make_checkout(tmp: Path, name: str) -> Path:
     return tree
 
 
+def rig_cmd() -> list[str]:
+    if "RIG_BIN" in os.environ:
+        return shlex.split(os.environ["RIG_BIN"])
+    return [sys.executable, str(SRC)]
+
+
 def run_rig(*args, cwd, env) -> subprocess.CompletedProcess:
-    assert SCRIPT.exists(), "rig not found"
-    return subprocess.run([str(SCRIPT), *args], cwd=cwd, env=env, capture_output=True, text=True)
+    return subprocess.run([*rig_cmd(), *args], cwd=cwd, env=env, capture_output=True, text=True)
 
 
 def load_rig() -> ModuleType:
-    assert SCRIPT.exists(), "rig not found"
-    loader = importlib.machinery.SourceFileLoader("rig", str(SCRIPT))
-    spec = importlib.util.spec_from_file_location("rig", SCRIPT, loader=loader)
+    loader = importlib.machinery.SourceFileLoader("rig", str(SRC))
+    spec = importlib.util.spec_from_file_location("rig", SRC, loader=loader)
     module = importlib.util.module_from_spec(spec)
     sys.modules["rig"] = module
     loader.exec_module(module)
@@ -101,6 +105,14 @@ class RigTest(unittest.TestCase):
         r = run_rig("call", "--help", cwd=self.outside, env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Example:", r.stdout)
+
+    def test_rig_bin_env_selects_the_command(self):
+        fake = self.tmp / "fake-rig"
+        fake.write_text("#!/bin/sh\necho fake-rig\n")
+        fake.chmod(0o755)
+        with mock.patch.dict(os.environ, RIG_BIN=str(fake)):
+            r = run_rig("--help", cwd=self.tmp, env=os.environ.copy())
+        self.assertEqual(r.stdout, "fake-rig\n")
 
     def test_destructive_commands_have_dry_run(self):
         commands = load_rig().COMMANDS
@@ -494,7 +506,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         lsof.write_text(f"#!/bin/sh\nsleep 0.5\nexec {shutil.which('lsof')} \"$@\"\n", encoding="utf-8")
         lsof.chmod(0o755)
         env = {**self.env, "PATH": f"{fakebin}{os.pathsep}{self.env['PATH']}"}
-        procs = [subprocess.Popen([str(SCRIPT), "up", "--json", "--run", f"r{i}"], cwd=tree, env=env,
+        procs = [subprocess.Popen([*rig_cmd(), "up", "--json", "--run", f"r{i}"], cwd=tree, env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in (1, 2)]
         outputs = [p.communicate(timeout=30) for p in procs]
         results = [(p.returncode, out, err) for p, (out, err) in zip(procs, outputs)]
@@ -1474,7 +1486,7 @@ settle_timeout = 1
                         '    runpy.run_path(script, run_name="__main__")\n')
                     start = time.monotonic()
                     r = subprocess.run(
-                        [sys.executable, '-c', launcher, str(SCRIPT), 'wait-settle', '--timeout', '2', *flags],
+                        [sys.executable, '-c', launcher, str(SRC), 'wait-settle', '--timeout', '2', *flags],
                         cwd=tree, env=env, capture_output=True, text=True)
                     self.assertLess(time.monotonic() - start, 1.5, r.stdout + r.stderr)
                     if not blocked:
@@ -1547,7 +1559,7 @@ settle_timeout = 1
                         'with mock.patch("time.monotonic", side_effect=clock):\n'
                         '    runpy.run_path(script, run_name="__main__")\n')
                     r = subprocess.run(
-                        [sys.executable, '-c', launcher, str(SCRIPT), 'wait-settle', '--timeout', '0.75', *flags],
+                        [sys.executable, '-c', launcher, str(SRC), 'wait-settle', '--timeout', '0.75', *flags],
                         cwd=tree, env=self.env, capture_output=True, text=True)
                     self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                     self.assertEqual(r.stdout, '')
