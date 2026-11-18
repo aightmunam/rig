@@ -1,5 +1,5 @@
 {
-  description = "Launch, drive and check one local scratch instance of the app in a checkout";
+  description = "Personal dev toolbox: app verify runs and the thoughts notes repo.";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
@@ -12,7 +12,7 @@
       packages = forAll (pkgs: {
         default = pkgs.python3Packages.buildPythonApplication {
           pname = "rig";
-          version = "0.1.3";
+          version = "0.2.0";
           pyproject = true;
           src = ./.;
           build-system = [ pkgs.python3Packages.setuptools ];

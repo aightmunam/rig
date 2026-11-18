@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rig"
-version = "0.1.3"
-description = "Launch, drive and check one local scratch instance of the app in a checkout."
+version = "0.2.0"
+description = "Personal dev toolbox: app verify runs and the thoughts notes repo."
 requires-python = ">=3.11"
 dependencies = []
 
