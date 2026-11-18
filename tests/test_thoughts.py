@@ -1,4 +1,4 @@
-"""Tests for rig thoughts (stdlib unittest only)."""
+"""Tests for rig thoughts."""
 import importlib.util
 import os
 import shlex

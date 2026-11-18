@@ -20,12 +20,12 @@ class Settings:
     notify: list[str]
 
 
-OSASCRIPT_NOTIFY = [
+OSASCRIPT_NOTIFY = (
     "osascript",
     "-e", "on run argv",
     "-e", 'display notification (item 1 of argv) with title "rig thoughts"',
     "-e", "end run",
-]
+)
 
 
 def settings_from_env(env: Mapping[str, str]) -> Settings:
@@ -36,7 +36,7 @@ def settings_from_env(env: Mapping[str, str]) -> Settings:
         host=env.get("RIG_THOUGHTS_HOST") or socket.gethostname().split(".")[0],
         log_dir=Path(env.get("RIG_THOUGHTS_LOG_DIR", home / "Library" / "Logs" / "rig")),
         lock_wait=float(env.get("RIG_THOUGHTS_LOCK_WAIT", "300")),
-        notify=[env["RIG_THOUGHTS_NOTIFY"]] if "RIG_THOUGHTS_NOTIFY" in env else OSASCRIPT_NOTIFY,
+        notify=[env["RIG_THOUGHTS_NOTIFY"]] if "RIG_THOUGHTS_NOTIFY" in env else list(OSASCRIPT_NOTIFY),
     )
 
 
