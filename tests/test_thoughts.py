@@ -11,18 +11,16 @@ from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-SRC = ROOT / "src" / "rig" / "__init__.py"
 THOUGHTS = ROOT / "src" / "rig" / "thoughts.py"
 
 
-def rig_cmd() -> list[str]:
-    if "RIG_BIN" in os.environ:
-        return shlex.split(os.environ["RIG_BIN"])
-    return [sys.executable, str(SRC)]
-
-
 def run_thoughts(*args: str, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
-    return subprocess.run([*rig_cmd(), "thoughts", *args], cwd=cwd, env=env, capture_output=True, text=True)
+    if "RIG_BIN" in os.environ:
+        cmd = shlex.split(os.environ["RIG_BIN"])
+    else:
+        cmd = [sys.executable, "-m", "rig"]
+        env = {**env, "PYTHONPATH": str(ROOT / "src")}
+    return subprocess.run([*cmd, "thoughts", *args], cwd=cwd, env=env, capture_output=True, text=True)
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -82,8 +80,14 @@ class ThoughtsTest(unittest.TestCase):
     def test_thoughts_help_runs_from_root_without_rig_toml(self):
         r = run_thoughts("--help", cwd=Path("/"), env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
-        for name in ("sync", "init", "status", "unhook"):
-            self.assertIn(name, r.stdout)
+        commands = {line.split()[0] for line in r.stdout.splitlines() if line.startswith("    ")}
+        self.assertLessEqual({"sync", "init", "status", "unhook"}, commands)
+
+    def test_sync_stub_exits_1_not_implemented(self):
+        r = run_thoughts("sync", cwd=self.tmp, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("not implemented", r.stderr)
+        self.assertIn("rig thoughts sync", r.stderr)
 
 
 class PureTest(unittest.TestCase):

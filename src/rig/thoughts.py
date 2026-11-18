@@ -119,7 +119,7 @@ SUBCOMMANDS = {
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rig thoughts", description=__doc__)
-    sub = parser.add_subparsers(metavar="<command>", required=True)
+    sub = parser.add_subparsers(dest="command", metavar="<command>", required=True)
     for name, text in SUBCOMMANDS.items():
         p = sub.add_parser(name, help=text, description=text)
         p.add_argument("--json", action="store_true", help="print machine-readable JSON")
