@@ -2,9 +2,15 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
+import json
+import os
 import socket
+import subprocess
 import sys
-from dataclasses import dataclass
+import time
+from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Callable, Mapping
@@ -31,12 +37,12 @@ OSASCRIPT_NOTIFY = (
 def settings_from_env(env: Mapping[str, str]) -> Settings:
     home = Path(env["HOME"])
     return Settings(
-        repo=Path(env.get("RIG_THOUGHTS_REPO", home / "thoughts")),
+        repo=Path(env.get("RIG_THOUGHTS_REPO") or home / "thoughts"),
         user=env["USER"],
         host=env.get("RIG_THOUGHTS_HOST") or socket.gethostname().split(".")[0],
-        log_dir=Path(env.get("RIG_THOUGHTS_LOG_DIR", home / "Library" / "Logs" / "rig")),
-        lock_wait=float(env.get("RIG_THOUGHTS_LOCK_WAIT", "300")),
-        notify=[env["RIG_THOUGHTS_NOTIFY"]] if "RIG_THOUGHTS_NOTIFY" in env else list(OSASCRIPT_NOTIFY),
+        log_dir=Path(env.get("RIG_THOUGHTS_LOG_DIR") or home / "Library" / "Logs" / "rig"),
+        lock_wait=float(env.get("RIG_THOUGHTS_LOCK_WAIT") or "300"),
+        notify=[env["RIG_THOUGHTS_NOTIFY"]] if env.get("RIG_THOUGHTS_NOTIFY") else list(OSASCRIPT_NOTIFY),
     )
 
 
@@ -132,6 +138,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "sync":
+        state = sync(settings_from_env(os.environ), args.message)
+        if args.json:
+            print(json.dumps(asdict(state)))
+        elif not state.ok:
+            print(f"error: rig thoughts sync failed at {state.step}: {state.error}", file=sys.stderr)
+        return state.exit_code
     print(f"error: rig thoughts {args.command} is not implemented", file=sys.stderr)
     return 1
 
@@ -151,3 +164,185 @@ def should_alert(prev: SyncState | None, new: SyncState) -> bool:
 
 def link_targets(s: Settings, repo: str) -> dict[str, Path]:
     return {s.user if name == "<user>" else name: target(s, repo) for name, target in LINKS.items()}
+
+
+GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
+NETWORK_TIMEOUT = 120
+LOCK_POLL = 0.5
+EX_TEMPFAIL = 75
+
+
+def state_path(s: Settings) -> Path:
+    return s.log_dir / "thoughts-sync.json"
+
+
+def log_path(s: Settings) -> Path:
+    return s.log_dir / "thoughts-sync.log"
+
+
+def read_state(s: Settings) -> SyncState | None:
+    try:
+        return SyncState(**json.loads(state_path(s).read_text()))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def git(repo: Path, *args: str, step: Step, check: bool = True, timeout: float | None = None) -> subprocess.CompletedProcess:
+    try:
+        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
+                           env={**os.environ, **GIT_ENV}, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise SyncFailed(step, f"git {' '.join(args)} timed out after {timeout} s") from None
+    if check and r.returncode:
+        raise SyncFailed(step, "\n".join(r.stderr.decode(errors="replace").splitlines()[-20:]))
+    return r
+
+
+def out(r: subprocess.CompletedProcess) -> str:
+    return r.stdout.decode().strip()
+
+
+def resolve_conflict(repo: Path, path: str, code: str, host: str, sha: str) -> str | None:
+    resolution = RESOLUTIONS.get(code)
+    if resolution is Resolution.COPY:
+        copy = conflict_name(path, host, sha)
+        (repo / path).write_bytes(git(repo, "show", f":3:{path}", step=Step.MERGE).stdout)
+        (repo / copy).write_bytes(git(repo, "show", f":2:{path}", step=Step.MERGE).stdout)
+        git(repo, "add", "--", path, copy, step=Step.MERGE)
+        return copy
+    if resolution is Resolution.KEEP_OURS:
+        git(repo, "checkout", "--ours", "--", path, step=Step.MERGE)
+    elif resolution is Resolution.KEEP_THEIRS:
+        git(repo, "checkout", "--theirs", "--", path, step=Step.MERGE)
+    elif resolution is Resolution.DROP:
+        git(repo, "rm", "-q", "--", path, step=Step.MERGE)
+        return None
+    else:
+        raise SyncFailed(Step.MERGE, f"unknown conflict code {code!r} for {path}")
+    git(repo, "add", "--", path, step=Step.MERGE)
+    return None
+
+
+def unmerged(repo: Path) -> list[tuple[str, str]]:
+    entries = git(repo, "status", "--porcelain=v1", "-z", step=Step.MERGE).stdout.decode().split("\0")
+    return [(e[:2], e[3:]) for e in entries if e[:2] in RESOLUTIONS or "U" in e[:2]]
+
+
+def is_ancestor(repo: Path, ref: str) -> bool:
+    return git(repo, "merge-base", "--is-ancestor", ref, "HEAD", step=Step.MERGE, check=False).returncode == 0
+
+
+def merge(s: Settings, upstream: str) -> list[str]:
+    if is_ancestor(s.repo, upstream):
+        return []
+    sha = out(git(s.repo, "rev-parse", "--short=7", "HEAD", step=Step.MERGE))
+    r = git(s.repo, "-c", "rerere.enabled=false", "-c", "merge.renames=false",
+            "merge", "--no-edit", "-m", f"Merge {upstream}", upstream, step=Step.MERGE, check=False)
+    if r.returncode == 0:
+        return []
+    conflicts = unmerged(s.repo)
+    if not conflicts:
+        raise SyncFailed(Step.MERGE, "\n".join(r.stderr.decode(errors="replace").splitlines()[-20:]))
+    copies = [resolve_conflict(s.repo, path, code, s.host, sha) for code, path in conflicts]
+    git(s.repo, "commit", "-q", "--no-edit", step=Step.MERGE)
+    return [copy for copy in copies if copy]
+
+
+def fetch(repo: Path) -> None:
+    git(repo, "fetch", "-q", "origin", step=Step.FETCH, timeout=NETWORK_TIMEOUT)
+
+
+def push(repo: Path, branch: str, check: bool) -> bool:
+    return git(repo, "push", "-q", "origin", f"HEAD:{branch}", step=Step.PUSH,
+               check=check, timeout=NETWORK_TIMEOUT).returncode == 0
+
+
+def acquire(lock, wait: float) -> bool:
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(LOCK_POLL)
+
+
+def sync(s: Settings, message: str | None) -> SyncState:
+    s.log_dir.mkdir(parents=True, exist_ok=True)
+    with open(s.repo / ".git" / "rig-sync.lock", "a") as lock:
+        if not acquire(lock, s.lock_wait):
+            state = SyncState(time=now(), ok=False, exit_code=EX_TEMPFAIL, step=Step.LOCK.value,
+                              error=f"lock wait timed out after {s.lock_wait:g} s", head=None, pushed=None,
+                              committed=False, conflicts=[], alerted=False)
+            append_log(s, state)
+            return state
+        prev = read_state(s)
+        committed, conflicts = False, []
+        try:
+            repo = s.repo
+            git_dir = repo / ".git"
+            if (git_dir / "MERGE_HEAD").exists():
+                git(repo, "merge", "--abort", step=Step.RECOVER)
+            if (git_dir / "rebase-merge").exists() or (git_dir / "rebase-apply").exists():
+                git(repo, "rebase", "--abort", step=Step.RECOVER)
+            branch = out(git(repo, "symbolic-ref", "--short", "HEAD", step=Step.RECOVER))
+            upstream = f"origin/{branch}"
+            git(repo, "add", "-A", step=Step.COMMIT)
+            staged = [p for p in git(repo, "diff", "--cached", "--name-only", "-z", step=Step.COMMIT).stdout.decode().split("\0") if p]
+            if staged:
+                git(repo, "commit", "-q", "-m", message or default_message(staged), step=Step.COMMIT)
+                committed = True
+            fetch(repo)
+            conflicts += merge(s, upstream)
+            ahead = int(out(git(repo, "rev-list", "--count", f"{upstream}..HEAD", step=Step.PUSH)))
+            if ahead and not push(repo, branch, check=False):
+                fetch(repo)
+                if is_ancestor(repo, upstream):
+                    raise SyncFailed(Step.PUSH, f"push to {upstream} failed and {upstream} did not move")
+                conflicts += merge(s, upstream)
+                push(repo, branch, check=True)
+            new = SyncState(time=now(), ok=True, exit_code=0, step=None, error=None,
+                            head=out(git(repo, "rev-parse", "HEAD", step=Step.PUSH)),
+                            pushed=out(git(repo, "rev-parse", upstream, step=Step.PUSH)),
+                            committed=committed, conflicts=conflicts, alerted=False)
+        except SyncFailed as e:
+            head = git(s.repo, "rev-parse", "HEAD", step=e.step, check=False)
+            new = SyncState(time=now(), ok=False, exit_code=1, step=e.step.value, error=e.error,
+                            head=out(head) or None, pushed=None,
+                            committed=committed, conflicts=conflicts, alerted=False)
+        return record(s, prev, new)
+
+
+def write_state(s: Settings, state: SyncState) -> None:
+    tmp = state_path(s).with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(asdict(state), indent=2) + "\n")
+    os.replace(tmp, state_path(s))
+
+
+def append_log(s: Settings, state: SyncState) -> None:
+    line = (f"{state.time} ok={state.ok} step={state.step or '-'} head={state.head or '-'} "
+            f"pushed={state.pushed or '-'} conflicts={len(state.conflicts)}\n")
+    with open(log_path(s), "a") as log:
+        log.write(line)
+
+
+def alert_text(state: SyncState) -> str:
+    first = next((line for line in (state.error or "").splitlines() if line.strip()), "no error text")
+    return f"sync failed at {state.step}: {first}"
+
+
+def record(s: Settings, prev: SyncState | None, new: SyncState) -> SyncState:
+    new = replace(new, alerted=not new.ok and prev is not None and not prev.ok and prev.alerted)
+    write_state(s, new)
+    append_log(s, new)
+    if should_alert(prev, new):
+        sent = subprocess.run([*s.notify, alert_text(new)], capture_output=True).returncode == 0
+        new = replace(new, alerted=sent)
+        write_state(s, new)
+    return new
