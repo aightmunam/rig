@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -145,8 +147,36 @@ def main(argv: list[str]) -> int:
         elif not state.ok:
             print(f"error: rig thoughts sync failed at {state.step}: {state.error}", file=sys.stderr)
         return state.exit_code
-    print(f"error: rig thoughts {args.command} is not implemented", file=sys.stderr)
-    return 1
+    s = settings_from_env(os.environ)
+    try:
+        if args.command == "status":
+            return print_checks(status(s, Path.cwd()), args.json)
+        if args.command == "init":
+            actions = init(s, Path.cwd(), args.dry_run)
+        else:
+            actions = unhook(Path.cwd(), args.dry_run)
+    except GitError as e:
+        print(f"error: rig thoughts {args.command}: {e}", file=sys.stderr)
+        return 1
+    print_actions(actions, args.json)
+    return 0
+
+
+def print_actions(actions: list[Action], as_json: bool) -> None:
+    if as_json:
+        print(json.dumps([asdict(a) for a in actions]))
+        return
+    for a in actions:
+        print(f"{a.kind} {a.path} {a.detail}")
+
+
+def print_checks(checks: list[Check], as_json: bool) -> int:
+    if as_json:
+        print(json.dumps([asdict(c) for c in checks]))
+    else:
+        for c in checks:
+            print(f"{'ok  ' if c.ok else 'FAIL'} {c.name}: {c.detail}")
+    return 0 if all(c.ok for c in checks) else 1
 
 
 def default_message(paths: list[str]) -> str:
@@ -198,6 +228,8 @@ def git(repo: Path, *args: str, step: Step, check: bool = True, timeout: float |
                            env={**os.environ, **GIT_ENV}, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise SyncFailed(step, f"git {' '.join(args)} timed out after {timeout} s") from None
+    except OSError as e:
+        raise SyncFailed(step, str(e)) from None
     if check and r.returncode:
         raise SyncFailed(step, stderr_tail(r))
     return r
@@ -327,11 +359,17 @@ def sync(s: Settings, message: str | None) -> SyncState:
                             pushed=out(git(repo, "rev-parse", upstream, step=Step.PUSH)),
                             committed=committed, conflicts=conflicts, alerted=False)
         except SyncFailed as e:
-            head = git(s.repo, "rev-parse", "HEAD", step=e.step, check=False)
             new = SyncState(time=now(), ok=False, exit_code=1, step=e.step.value, error=e.error,
-                            head=out(head) or None, pushed=None,
+                            head=head_or_none(s.repo), pushed=None,
                             committed=committed, conflicts=conflicts, alerted=False)
         return record(s, prev, new)
+
+
+def head_or_none(repo: Path) -> str | None:
+    try:
+        return out(git(repo, "rev-parse", "HEAD", step=Step.RECOVER, check=False)) or None
+    except SyncFailed:
+        return None
 
 
 def write_state(s: Settings, state: SyncState) -> None:
@@ -368,3 +406,185 @@ def record(s: Settings, prev: SyncState | None, new: SyncState) -> SyncState:
         new = replace(new, alerted=notify(s, alert_text(new)))
         write_state(s, new)
     return new
+
+
+class GitError(Exception):
+    pass
+
+
+def git_out(cwd: Path, *args: str) -> str:
+    try:
+        r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    except OSError as e:
+        raise GitError(str(e)) from None
+    if r.returncode:
+        raise GitError(r.stderr.strip())
+    return r.stdout.strip()
+
+
+def main_checkout(cwd: Path) -> tuple[Path, Path]:
+    common = Path(git_out(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    return common.parent, common
+
+
+def lines_of(path: Path) -> list[str]:
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def blob_sha(data: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def plan_move(s: Settings, src: Path, dest: Path) -> Action:
+    data = src.read_bytes()
+    if dest.exists() and dest.read_bytes() != data:
+        return Action("conflict", str(src), conflict_name(str(dest), s.host, blob_sha(data)[:7]))
+    return Action("absorb", str(src), str(dest))
+
+
+def plan_absorb(s: Settings, src_dir: Path, dest_dir: Path) -> list[Action]:
+    return [plan_move(s, src, dest_dir / src.relative_to(src_dir))
+            for src in sorted(src_dir.rglob("*")) if not src.is_dir()]
+
+
+def move_file(src: Path, dest: Path) -> None:
+    if not (dest.exists() and dest.read_bytes() == src.read_bytes()):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".rig-tmp")
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dest)
+    src.unlink()
+
+
+def links_to(local: Path, target: Path) -> bool:
+    return local.is_symlink() and Path(os.readlink(local)) == target
+
+
+REMOVED = ("searchable", "CLAUDE.md")
+
+
+def plan_init(s: Settings, checkout: Path, common: Path) -> list[Action]:
+    folder = checkout / "thoughts"
+    targets = link_targets(s, checkout.name)
+    entries = sorted(folder.iterdir()) if folder.is_dir() else []
+    actions = [Action("remove", str(p), "not a link") for p in entries if p.name in REMOVED]
+    actions += [plan_move(s, p, targets["shared"] / p.name) for p in entries
+                if p.is_file() and not p.is_symlink() and p.name not in REMOVED]
+    for name, target in targets.items():
+        local = folder / name
+        if local.is_dir() and not local.is_symlink():
+            actions += plan_absorb(s, local, target)
+        if local.is_symlink() and not links_to(local, target):
+            actions.append(Action("relink", str(local), str(target)))
+        elif not (local.is_symlink() and target.is_dir()):
+            actions.append(Action("link", str(local), str(target)))
+    exclude = common / "info" / "exclude"
+    if "/thoughts" not in lines_of(exclude):
+        actions.append(Action("exclude", str(exclude), "/thoughts"))
+    return actions
+
+
+def apply(a: Action) -> None:
+    path = Path(a.path)
+    if a.kind in ("link", "relink"):
+        Path(a.detail).mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_symlink():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)
+        path.symlink_to(a.detail)
+    elif a.kind in ("absorb", "conflict"):
+        move_file(path, Path(a.detail))
+    elif a.kind == "unhook-restore":
+        os.replace(path, a.detail)
+    elif a.kind == "unhook-delete":
+        path.unlink()
+    elif a.kind == "remove":
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    elif a.kind == "exclude":
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = path.read_text() if path.exists() else ""
+        path.write_text(text + ("" if text.endswith("\n") or not text else "\n") + a.detail + "\n")
+
+
+def run_actions(actions: list[Action], dry_run: bool) -> list[Action]:
+    if not dry_run:
+        for a in actions:
+            apply(a)
+    return actions
+
+
+def init(s: Settings, cwd: Path, dry_run: bool) -> list[Action]:
+    checkout, common = main_checkout(cwd)
+    return run_actions(plan_init(s, checkout, common), dry_run)
+
+
+def checkout_checks(s: Settings, cwd: Path) -> list[Check]:
+    try:
+        checkout, common = main_checkout(cwd)
+        tracked = git_out(checkout, "ls-files", "thoughts").splitlines()
+    except GitError:
+        return []
+    bad = [name for name, target in link_targets(s, checkout.name).items()
+           if not links_to(checkout / "thoughts" / name, target)]
+    exclude = common / "info" / "exclude"
+    return [
+        Check("links", not bad, f"wrong or missing: {', '.join(bad)}" if bad else "all 3 links point to ~/thoughts"),
+        Check("exclude", "/thoughts" in lines_of(exclude), str(exclude)),
+        Check("tracked", not tracked, f"git tracks {', '.join(tracked)}" if tracked else "git tracks nothing in thoughts/"),
+    ]
+
+
+def repo_checks(s: Settings) -> list[Check]:
+    state = read_state(s)
+    last = Check("last_sync", bool(state and state.ok),
+                 "no sync recorded" if state is None else f"{state.time} ok" if state.ok
+                 else f"{state.time} {alert_text(state)}")
+    try:
+        changed = len(git_out(s.repo, "status", "--porcelain").splitlines())
+        branch = git_out(s.repo, "symbolic-ref", "--short", "HEAD")
+        ahead = git_out(s.repo, "rev-list", "--count", f"origin/{branch}..HEAD")
+        conflicts = git_out(s.repo, "ls-files", "*.conflict").splitlines()
+    except GitError as e:
+        return [last, Check("unsynced", False, str(e)), Check("conflicts", False, str(e))]
+    return [last, Check("unsynced", True, f"{changed} changed, {ahead} ahead"),
+            Check("conflicts", True, ", ".join(conflicts) or "none")]
+
+
+def status(s: Settings, cwd: Path) -> list[Check]:
+    return checkout_checks(s, cwd) + repo_checks(s)
+
+
+PCF_MARK = "File generated by pre-commit"
+
+
+def hook_text(path: Path) -> str:
+    return path.read_text(errors="replace") if path.is_file() else ""
+
+
+def is_hl(path: Path) -> bool:
+    text = hook_text(path)
+    return "humanlayer" in text and PCF_MARK not in text
+
+
+def plan_unhook(hooks: Path) -> list[Action]:
+    pre, old = hooks / "pre-commit", hooks / "pre-commit.old"
+    actions = []
+    if is_hl(pre) and old.exists() and not is_hl(old):
+        actions.append(Action("unhook-restore", str(old), str(pre)))
+    elif is_hl(pre):
+        actions += [Action("unhook-delete", str(p), "humanlayer hook") for p in (pre, old) if is_hl(p)]
+    if is_hl(hooks / "post-commit"):
+        actions.append(Action("unhook-delete", str(hooks / "post-commit"), "humanlayer hook"))
+    actions += [Action("unhook-delete", str(p), "humanlayer hook beside pre-commit's hook")
+                for p in sorted(hooks.glob("*.legacy")) if is_hl(p) and PCF_MARK in hook_text(hooks / p.stem)]
+    return actions
+
+
+def unhook(cwd: Path, dry_run: bool) -> list[Action]:
+    hooks = cwd / git_out(cwd, "rev-parse", "--git-path", "hooks")
+    return run_actions(plan_unhook(hooks), dry_run)

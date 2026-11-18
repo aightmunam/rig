@@ -86,12 +86,6 @@ class ThoughtsTest(unittest.TestCase):
         commands = {line.split()[0] for line in r.stdout.splitlines() if line.startswith("    ")}
         self.assertLessEqual({"sync", "init", "status", "unhook"}, commands)
 
-    def test_init_stub_exits_1_not_implemented(self):
-        r = run_thoughts("init", cwd=self.tmp, env=self.env)
-        self.assertEqual(r.returncode, 1, r.stderr)
-        self.assertIn("not implemented", r.stderr)
-        self.assertIn("rig thoughts init", r.stderr)
-
     def sync(self, clone: Path, host: str = "testhost", **extra: str) -> subprocess.CompletedProcess:
         env = {**self.env, "RIG_THOUGHTS_REPO": str(clone), "RIG_THOUGHTS_HOST": host, **extra}
         return run_thoughts("sync", cwd=self.tmp, env=env)
@@ -226,7 +220,7 @@ class ThoughtsTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(mark.exists())
         self.assertEqual(git(a, "ls-remote", "origin", "master").split()[0], git(a, "rev-parse", "HEAD"))
-        subprocess.run(["git", "-C", str(a), "merge-base", "--is-ancestor", b_sha, "HEAD"], check=True)
+        self.assertEqual(subprocess.run(["git", "-C", str(a), "merge-base", "--is-ancestor", b_sha, "HEAD"]).returncode, 0)
 
     def test_push_rejected_by_hook_keeps_git_stderr(self):
         remote = Remote(self.tmp / "git")
@@ -300,6 +294,14 @@ class ThoughtsTest(unittest.TestCase):
         git(a, "config", "remote.origin.url", str(self.tmp / "missing.git"))
         r = self.sync(a, RIG_THOUGHTS_NOTIFY=str(self.tmp / "no-such-notify"))
         self.assertEqual((r.returncode, self.sync_state().get("step")), (1, "fetch"), r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_missing_git_binary_records_failure(self):
+        a = Remote(self.tmp / "git").clone("a")
+        empty = self.tmp / "empty-bin"
+        empty.mkdir()
+        r = self.sync(a, PATH=str(empty))
+        self.assertEqual((r.returncode, self.sync_state().get("ok")), (1, False), r.stderr)
         self.assertNotIn("Traceback", r.stderr)
 
     def test_parallel_syncs_both_succeed(self):
@@ -382,6 +384,241 @@ class ThoughtsTest(unittest.TestCase):
         self.sync_ok(b, host="hostB")
         b_sha = git(b, "rev-parse", "--short=7", "HEAD^1")
         self.assertEqual((b / f"n.md.hostB-{b_sha}.conflict").read_text(), "B\n")
+
+    def checkout(self, name: str = "code") -> Path:
+        path = self.tmp / name
+        path.mkdir()
+        git(path, "init", "-q", "-b", "main")
+        git(path, "config", "user.name", "t")
+        git(path, "config", "user.email", "t@t")
+        git(path, "config", "commit.gpgsign", "false")
+        git(path, "commit", "-q", "--allow-empty", "-m", "init")
+        return path
+
+    def thoughts(self, *args: str, cwd: Path, repo: Path | None = None) -> subprocess.CompletedProcess:
+        env = {**self.env, "RIG_THOUGHTS_REPO": str(repo or self.tmp / "thoughts"), "USER": "tester"}
+        return run_thoughts(*args, cwd=cwd, env=env)
+
+    def init(self, cwd: Path, *args: str) -> list[dict]:
+        r = self.thoughts("init", "--json", *args, cwd=cwd)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_init_makes_three_links_and_exclude(self):
+        code = self.checkout()
+        self.init(code)
+        central = self.tmp / "thoughts"
+        self.assertEqual(
+            {name: os.readlink(code / "thoughts" / name) for name in ("shared", "global", "tester")},
+            {
+                "shared": str(central / "repos/code/shared"),
+                "global": str(central / "global"),
+                "tester": str(central / "repos/code/tester"),
+            },
+        )
+        self.assertIn("/thoughts", (code / ".git" / "info" / "exclude").read_text().splitlines())
+
+    def tree(self, *roots: Path) -> list[tuple[str, str]]:
+        found = []
+        for root in roots:
+            for dirpath, dirnames, filenames in os.walk(root):
+                for name in sorted(dirnames + filenames):
+                    path = Path(dirpath) / name
+                    found.append((str(path), os.readlink(path) if path.is_symlink() else
+                                  path.read_text() if path.is_file() else "dir"))
+        return sorted(found)
+
+    def test_init_twice_same_tree(self):
+        code = self.checkout()
+        self.init(code)
+        roots = (code / "thoughts", self.tmp / "thoughts", code / ".git" / "info")
+        before = self.tree(*roots)
+        self.assertEqual(self.init(code), [])
+        self.assertEqual(self.tree(*roots), before)
+
+    def test_init_completes_partial_link_set(self):
+        code = self.checkout()
+        (code / "thoughts").mkdir()
+        (code / "thoughts" / "shared").symlink_to(self.tmp / "thoughts/repos/code/shared")
+        self.init(code)
+        self.assertEqual(
+            {name: (p.is_symlink(), p.is_dir()) for name in ("shared", "global", "tester")
+             for p in [code / "thoughts" / name]},
+            {"shared": (True, True), "global": (True, True), "tester": (True, True)},
+        )
+
+    def test_init_relinks_wrong_target(self):
+        code = self.checkout()
+        self.init(code)
+        wrong = self.tmp / "elsewhere"
+        wrong.mkdir()
+        (code / "thoughts" / "shared").unlink()
+        (code / "thoughts" / "shared").symlink_to(wrong)
+        kinds = [a["kind"] for a in self.init(code)]
+        self.assertEqual(kinds, ["relink"])
+        self.assertEqual(os.readlink(code / "thoughts" / "shared"), str(self.tmp / "thoughts/repos/code/shared"))
+
+    def write(self, path: Path, text: str) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def test_init_absorbs_real_shared_dir(self):
+        code = self.checkout()
+        central = self.tmp / "thoughts/repos/code/shared"
+        self.write(code / "thoughts/shared/decisions/d.md", "local d\n")
+        local_plan = self.write(code / "thoughts/shared/plan.md", "local plan\n")
+        sha = git(code, "hash-object", str(local_plan))[:7]
+        self.write(central / "plan.md", "central plan\n")
+        self.init(code)
+        self.assertEqual(
+            [(central / "decisions/d.md").read_text(), (central / "plan.md").read_text(),
+             (central / f"plan.md.testhost-{sha}.conflict").read_text()],
+            ["local d\n", "central plan\n", "local plan\n"],
+        )
+        self.assertEqual(os.readlink(code / "thoughts/shared"), str(central))
+
+    def test_init_moves_loose_file_to_shared(self):
+        code = self.checkout()
+        self.write(code / "thoughts/spec.md", "spec\n")
+        self.init(code)
+        moved = self.tmp / "thoughts/repos/code/shared/spec.md"
+        self.assertEqual(
+            (moved.read_text() if moved.exists() else None, (code / "thoughts/spec.md").exists()),
+            ("spec\n", False),
+        )
+
+    def test_init_resumes_after_partial_absorb(self):
+        code = self.checkout()
+        central = self.tmp / "thoughts/repos/code/shared"
+        self.write(code / "thoughts/shared/a.md", "a\n")
+        self.write(code / "thoughts/shared/b.md", "b\n")
+        self.write(central / "a.md", "a\n")
+        self.init(code)
+        self.assertEqual(
+            sorted((p.name, p.read_text()) for p in central.iterdir()),
+            [("a.md", "a\n"), ("b.md", "b\n")],
+        )
+        self.assertEqual(os.readlink(code / "thoughts/shared"), str(central))
+
+    def test_init_removes_searchable_and_claude_md(self):
+        code = self.checkout()
+        self.write(code / "thoughts/searchable/shared/x.md", "x\n")
+        self.write(code / "thoughts/CLAUDE.md", "notes\n")
+        self.init(code)
+        self.assertEqual(
+            (sorted(os.listdir(code / "thoughts")), (self.tmp / "thoughts/repos/code/shared/CLAUDE.md").exists()),
+            (sorted(["global", "shared", "tester"]), False),
+        )
+
+    def test_init_from_worktree_targets_main_checkout(self):
+        code = self.checkout()
+        tree = self.tmp / "wt"
+        git(code, "worktree", "add", "-q", str(tree), "-b", "feature")
+        self.init(tree)
+        self.assertEqual(
+            (os.readlink(code / "thoughts/shared") if (code / "thoughts/shared").is_symlink() else None,
+             (tree / "thoughts").exists(),
+             "/thoughts" in (code / ".git/info/exclude").read_text().splitlines()),
+            (str(self.tmp / "thoughts/repos/code/shared"), False, True),
+        )
+
+    def test_init_dry_run_writes_nothing(self):
+        code = self.checkout()
+        central = self.tmp / "thoughts"
+        self.write(code / "thoughts/shared/plan.md", "local\n")
+        self.write(code / "thoughts/shared/new.md", "new\n")
+        self.write(central / "repos/code/shared/plan.md", "central\n")
+        self.write(code / "thoughts/searchable/x.md", "x\n")
+        roots = (code / "thoughts", central, code / ".git" / "info")
+        before = self.tree(*roots)
+        kinds = {a["kind"] for a in self.init(code, "--dry-run")}
+        self.assertEqual(self.tree(*roots), before)
+        self.assertEqual(kinds, {"absorb", "conflict", "remove", "link", "exclude"})
+
+    def status(self, cwd: Path, repo: Path) -> tuple[int, dict[str, bool]]:
+        r = self.thoughts("status", "--json", cwd=cwd, repo=repo)
+        checks = json.loads(r.stdout) if r.stdout else []
+        return r.returncode, {c["name"]: c["ok"] for c in checks}
+
+    def synced_checkout(self) -> tuple[Path, Path]:
+        central = Remote(self.tmp / "git").clone("central")
+        code = self.checkout()
+        self.assertEqual(self.thoughts("init", cwd=code, repo=central).returncode, 0)
+        self.assertEqual(self.thoughts("sync", cwd=code, repo=central).returncode, 0)
+        return code, central
+
+    def test_status_reports_all_checks(self):
+        code, central = self.synced_checkout()
+        exit_code, checks = self.status(code, central)
+        self.assertEqual(
+            (exit_code, list(checks), all(checks.values())),
+            (0, ["links", "exclude", "tracked", "last_sync", "unsynced", "conflicts"], True),
+        )
+
+    def test_status_flags_tracked_thoughts(self):
+        code, central = self.synced_checkout()
+        git(code, "add", "-f", "thoughts")
+        git(code, "commit", "-q", "-m", "track thoughts")
+        exit_code, checks = self.status(code, central)
+        self.assertEqual((exit_code, checks.get("tracked")), (1, False))
+
+    def test_status_outside_a_checkout(self):
+        _, central = self.synced_checkout()
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        exit_code, checks = self.status(plain, central)
+        self.assertEqual((exit_code, list(checks)), (0, ["last_sync", "unsynced", "conflicts"]))
+
+    HL = "#!/bin/sh\nhumanlayer thoughts sync\n"
+    PCF = "#!/usr/bin/env bash\n# File generated by pre-commit: https://pre-commit.com\n"
+
+    def hooks(self, code: Path, **files: str) -> Path:
+        hooks = code / ".git" / "hooks"
+        for name, text in files.items():
+            self.write(hooks / name.replace("_", "-"), text)
+        return hooks
+
+    def unhook(self, cwd: Path) -> list[dict]:
+        r = self.thoughts("unhook", "--json", cwd=cwd)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_unhook_restores_old_pre_commit(self):
+        code = self.checkout()
+        hooks = self.hooks(code, pre_commit=self.HL, **{"pre_commit.old": self.PCF})
+        self.unhook(code)
+        self.assertEqual(
+            ((hooks / "pre-commit").read_text(), (hooks / "pre-commit.old").exists()),
+            (self.PCF, False),
+        )
+
+    def test_unhook_deletes_lone_hl_hooks(self):
+        code = self.checkout()
+        hooks = self.hooks(code, pre_commit=self.HL, post_commit=self.HL)
+        self.unhook(code)
+        self.assertEqual(((hooks / "pre-commit").exists(), (hooks / "post-commit").exists()), (False, False))
+
+    def test_unhook_deletes_hl_old_without_restore(self):
+        code = self.checkout()
+        hooks = self.hooks(code, pre_commit=self.HL, **{"pre_commit.old": self.HL})
+        self.unhook(code)
+        self.assertEqual(((hooks / "pre-commit").exists(), (hooks / "pre-commit.old").exists()), (False, False))
+
+    def test_unhook_deletes_legacy_next_to_pcf(self):
+        code = self.checkout()
+        hooks = self.hooks(code, pre_commit=self.PCF, **{"pre_commit.legacy": self.HL})
+        self.unhook(code)
+        self.assertEqual(
+            ((hooks / "pre-commit").read_text(), (hooks / "pre-commit.legacy").exists()),
+            (self.PCF, False),
+        )
+
+    def test_unhook_leaves_pcf_hooks(self):
+        code = self.checkout()
+        self.hooks(code, pre_commit=self.PCF + "# hook: humanlayer-lint\n", post_commit=self.PCF,
+                   **{"pre_commit.legacy": "#!/bin/sh\nmake lint\n"})
+        self.assertEqual(self.unhook(code), [])
 
 
 class PureTest(unittest.TestCase):
