@@ -198,8 +198,12 @@ def git(repo: Path, *args: str, step: Step, check: bool = True, timeout: float |
     except subprocess.TimeoutExpired:
         raise SyncFailed(step, f"git {' '.join(args)} timed out after {timeout} s") from None
     if check and r.returncode:
-        raise SyncFailed(step, "\n".join(r.stderr.decode(errors="replace").splitlines()[-20:]))
+        raise SyncFailed(step, stderr_tail(r))
     return r
+
+
+def stderr_tail(r: subprocess.CompletedProcess) -> str:
+    return "\n".join(r.stderr.decode(errors="replace").splitlines()[-20:])
 
 
 def out(r: subprocess.CompletedProcess) -> str:
@@ -228,7 +232,7 @@ def resolve_conflict(repo: Path, path: str, code: str, host: str, sha: str) -> s
 
 
 def unmerged(repo: Path) -> list[tuple[str, str]]:
-    entries = git(repo, "status", "--porcelain=v1", "-z", step=Step.MERGE).stdout.decode().split("\0")
+    entries = git(repo, "status", "--porcelain=v1", "--no-renames", "-z", step=Step.MERGE).stdout.decode().split("\0")
     return [(e[:2], e[3:]) for e in entries if e[:2] in RESOLUTIONS or "U" in e[:2]]
 
 
@@ -244,11 +248,15 @@ def merge(s: Settings, upstream: str) -> list[str]:
             "merge", "--no-edit", "-m", f"Merge {upstream}", upstream, step=Step.MERGE, check=False)
     if r.returncode == 0:
         return []
-    conflicts = unmerged(s.repo)
-    if not conflicts:
-        raise SyncFailed(Step.MERGE, "\n".join(r.stderr.decode(errors="replace").splitlines()[-20:]))
-    copies = [resolve_conflict(s.repo, path, code, s.host, sha) for code, path in conflicts]
-    git(s.repo, "commit", "-q", "--no-edit", step=Step.MERGE)
+    try:
+        conflicts = unmerged(s.repo)
+        if not conflicts:
+            raise SyncFailed(Step.MERGE, stderr_tail(r))
+        copies = [resolve_conflict(s.repo, path, code, s.host, sha) for code, path in conflicts]
+        git(s.repo, "commit", "-q", "--no-edit", step=Step.MERGE)
+    except SyncFailed:
+        git(s.repo, "merge", "--abort", step=Step.MERGE, check=False)
+        raise
     return [copy for copy in copies if copy]
 
 
@@ -256,9 +264,9 @@ def fetch(repo: Path) -> None:
     git(repo, "fetch", "-q", "origin", step=Step.FETCH, timeout=NETWORK_TIMEOUT)
 
 
-def push(repo: Path, branch: str, check: bool) -> bool:
+def push(repo: Path, branch: str, check: bool) -> subprocess.CompletedProcess:
     return git(repo, "push", "-q", "origin", f"HEAD:{branch}", step=Step.PUSH,
-               check=check, timeout=NETWORK_TIMEOUT).returncode == 0
+               check=check, timeout=NETWORK_TIMEOUT)
 
 
 def acquire(lock, wait: float) -> bool:
@@ -301,10 +309,11 @@ def sync(s: Settings, message: str | None) -> SyncState:
             fetch(repo)
             conflicts += merge(s, upstream)
             ahead = int(out(git(repo, "rev-list", "--count", f"{upstream}..HEAD", step=Step.PUSH)))
-            if ahead and not push(repo, branch, check=False):
+            first = push(repo, branch, check=False) if ahead else None
+            if first and first.returncode:
                 fetch(repo)
                 if is_ancestor(repo, upstream):
-                    raise SyncFailed(Step.PUSH, f"push to {upstream} failed and {upstream} did not move")
+                    raise SyncFailed(Step.PUSH, stderr_tail(first))
                 conflicts += merge(s, upstream)
                 push(repo, branch, check=True)
             new = SyncState(time=now(), ok=True, exit_code=0, step=None, error=None,
@@ -338,11 +347,10 @@ def alert_text(state: SyncState) -> str:
 
 
 def record(s: Settings, prev: SyncState | None, new: SyncState) -> SyncState:
-    new = replace(new, alerted=not new.ok and prev is not None and not prev.ok and prev.alerted)
+    new = replace(new, alerted=not new.ok)
     write_state(s, new)
     append_log(s, new)
-    if should_alert(prev, new):
-        sent = subprocess.run([*s.notify, alert_text(new)], capture_output=True).returncode == 0
-        new = replace(new, alerted=sent)
+    if should_alert(prev, new) and subprocess.run([*s.notify, alert_text(new)], capture_output=True).returncode:
+        new = replace(new, alerted=False)
         write_state(s, new)
     return new

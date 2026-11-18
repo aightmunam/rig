@@ -228,6 +228,46 @@ class ThoughtsTest(unittest.TestCase):
         self.assertEqual(git(a, "ls-remote", "origin", "master").split()[0], git(a, "rev-parse", "HEAD"))
         subprocess.run(["git", "-C", str(a), "merge-base", "--is-ancestor", b_sha, "HEAD"], check=True)
 
+    def test_push_rejected_by_hook_keeps_git_stderr(self):
+        remote = Remote(self.tmp / "git")
+        a = remote.clone("a")
+        hook = remote.bare / "hooks" / "pre-receive"
+        hook.write_text("#!/bin/sh\necho rig-test-hook-says-no >&2\nexit 1\n")
+        hook.chmod(0o755)
+        (a / "a.md").write_text("a\n")
+        r = self.sync(a)
+        state = self.sync_state()
+        self.assertEqual((r.returncode, state.get("step")), (1, "push"), r.stderr)
+        self.assertIn("rig-test-hook-says-no", state.get("error") or "")
+
+    def test_failed_merge_commit_is_aborted(self):
+        remote = Remote(self.tmp / "git")
+        a, b = remote.clone("a"), remote.clone("b")
+        (a / "n.md").write_text("A\n")
+        (b / "n.md").write_text("B\n")
+        self.sync_ok(a)
+        hook = b / ".git" / "hooks" / "commit-msg"
+        hook.write_text('#!/bin/sh\ngrep -q "^Merge" "$1" && exit 1\nexit 0\n')
+        hook.chmod(0o755)
+        r = self.sync(b)
+        self.assertEqual((r.returncode, self.sync_state().get("step")), (1, "merge"), r.stderr)
+        self.assertFalse((b / ".git" / "MERGE_HEAD").exists())
+        self.assertNotIn("<<<<<<<", (b / "n.md").read_text())
+
+    def test_conflict_beside_staged_rename_from_updates_md_syncs(self):
+        remote = Remote(self.tmp / "git")
+        a, b = remote.clone("a"), remote.clone("b")
+        (a / "UPDATES.md").write_text("log\n")
+        self.sync_ok(a)
+        self.sync_ok(b)
+        (a / "UPDATES.md").rename(a / "OLD.md")
+        (a / "n.md").write_text("A\n")
+        self.sync_ok(a)
+        (b / "n.md").write_text("B\n")
+        self.sync_ok(b, host="hostB")
+        self.assertEqual((b / "OLD.md").read_text(), "log\n")
+        self.assertFalse((b / "UPDATES.md").exists())
+
     def test_two_failures_one_notification_success_none(self):
         a = Remote(self.tmp / "git").clone("a")
         url = git(a, "config", "remote.origin.url")
