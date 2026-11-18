@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import importlib.util
 import http.client
 import json
 import os
@@ -1370,7 +1371,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="rig",
         description=__doc__,
-        epilog=groups + "\n\nRun 'rig <command> --help' for the options and an example.",
+        epilog=groups
+        + "\n\nNotes:\n  thoughts     Link, sync and check the ~/thoughts notes repo."
+        + "\n\nRun 'rig <command> --help' for the options and an example.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     common = argparse.ArgumentParser(add_help=False)
@@ -1391,7 +1394,17 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def run_thoughts(argv: list[str]) -> int:
+    spec = importlib.util.spec_from_file_location("rig_thoughts", Path(__file__).with_name("thoughts.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["rig_thoughts"] = module
+    spec.loader.exec_module(module)
+    return module.main(argv)
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["thoughts"]:
+        return run_thoughts(argv[1:])
     args = build_parser().parse_args(argv)
     try:
         checkout = resolve_checkout(Path.cwd(), os.environ.get("RIG_REPO"))
