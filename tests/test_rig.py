@@ -543,7 +543,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         tree = self.run_checkout()
         rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
         rig_toml.write_text(rig_toml.read_text().replace(
-            '["python3", "-m", "http.server", "{port.app}"]', '["sh", "-c", "python3 -m http.server {port.app}; true"]'))
+            '["python3", "-m", "http.server", "--bind", "127.0.0.1", "{port.app}"]', '["sh", "-c", "python3 -m http.server --bind 127.0.0.1 {port.app}; true"]'))
         r = run_rig("up", cwd=tree, env=self.env)
         state = json.loads(self.state_file.read_text())
         self.addCleanup(lambda: subprocess.run(["kill", "--", f"-{state['pid']}"], capture_output=True))
@@ -646,8 +646,8 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             'ready = { name = "listing", url = "{base}/", contains = "Directory listing", timeout = 10 }\n': ""})
         rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
         rig_toml.write_text(rig_toml.read_text().replace(
-            '["python3", "-m", "http.server", "{port.app}"]',
-            '["sh", "-c", "sleep 1; exec python3 -m http.server {port.app}"]'))
+            '["python3", "-m", "http.server", "--bind", "127.0.0.1", "{port.app}"]',
+            '["sh", "-c", "sleep 1; exec python3 -m http.server --bind 127.0.0.1 {port.app}"]'))
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(self.state_file.read_text())["phase"], "UP")
@@ -1252,7 +1252,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 """
     RECORDING_APP = {
-        '["python3", "-m", "http.server", "{port.app}"]': '["python3", "{skill}/app.py", "{port.app}", "{evidence}"]',
+        '["python3", "-m", "http.server", "--bind", "127.0.0.1", "{port.app}"]': '["python3", "{skill}/app.py", "{port.app}", "{evidence}"]',
     }
 
     def recording_checkout(self, extra: str) -> Path:
@@ -1294,7 +1294,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         })
         rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
         rig_toml.write_text(rig_toml.read_text().replace(
-            '["python3", "-m", "http.server", "{port.app}"]', '["python3", "-c", "import time; time.sleep(2)"]'))
+            '["python3", "-m", "http.server", "--bind", "127.0.0.1", "{port.app}"]', '["python3", "-c", "import time; time.sleep(2)"]'))
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("never", r.stderr)
