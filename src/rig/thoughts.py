@@ -347,10 +347,12 @@ def alert_text(state: SyncState) -> str:
 
 
 def record(s: Settings, prev: SyncState | None, new: SyncState) -> SyncState:
-    new = replace(new, alerted=not new.ok)
+    alert = should_alert(prev, new)
+    new = replace(new, alerted=not new.ok and not alert)
     write_state(s, new)
     append_log(s, new)
-    if should_alert(prev, new) and subprocess.run([*s.notify, alert_text(new)], capture_output=True).returncode:
-        new = replace(new, alerted=False)
+    if alert:
+        sent = subprocess.run([*s.notify, alert_text(new)], capture_output=True).returncode == 0
+        new = replace(new, alerted=sent)
         write_state(s, new)
     return new

@@ -278,6 +278,16 @@ class ThoughtsTest(unittest.TestCase):
         self.sync(a)
         self.assertEqual(len(self.lines(self.tmp / "notify.txt")), 1)
 
+    def test_crash_during_notification_alerts_on_next_run(self):
+        a = Remote(self.tmp / "git").clone("a")
+        git(a, "config", "remote.origin.url", str(self.tmp / "missing.git"))
+        crash = self.tmp / "crash.sh"
+        crash.write_text("#!/bin/sh\nkill -9 $PPID\n")
+        crash.chmod(0o755)
+        self.sync(a, RIG_THOUGHTS_NOTIFY=str(crash))
+        self.sync(a)
+        self.assertEqual(len(self.lines(self.tmp / "notify.txt")), 1)
+
     def test_parallel_syncs_both_succeed(self):
         a = Remote(self.tmp / "git").clone("a")
         (a / "a.md").write_text("a\n")
