@@ -168,6 +168,7 @@ def link_targets(s: Settings, repo: str) -> dict[str, Path]:
 
 GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
 NETWORK_TIMEOUT = 120
+NOTIFY_TIMEOUT = 10
 LOCK_POLL = 0.5
 EX_TEMPFAIL = 75
 
@@ -283,6 +284,11 @@ def acquire(lock, wait: float) -> bool:
 
 def sync(s: Settings, message: str | None) -> SyncState:
     s.log_dir.mkdir(parents=True, exist_ok=True)
+    if not (s.repo / ".git").is_dir():
+        return record(s, read_state(s), SyncState(
+            time=now(), ok=False, exit_code=1, step=Step.LOCK.value,
+            error=f"not a git repo: {s.repo / '.git'} is missing", head=None, pushed=None,
+            committed=False, conflicts=[], alerted=False))
     with open(s.repo / ".git" / "rig-sync.lock", "a") as lock:
         if not acquire(lock, s.lock_wait):
             state = SyncState(time=now(), ok=False, exit_code=EX_TEMPFAIL, step=Step.LOCK.value,
@@ -346,13 +352,19 @@ def alert_text(state: SyncState) -> str:
     return f"sync failed at {state.step}: {first}"
 
 
+def notify(s: Settings, text: str) -> bool:
+    try:
+        return subprocess.run([*s.notify, text], capture_output=True, timeout=NOTIFY_TIMEOUT).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def record(s: Settings, prev: SyncState | None, new: SyncState) -> SyncState:
     alert = should_alert(prev, new)
     new = replace(new, alerted=not new.ok and not alert)
     write_state(s, new)
     append_log(s, new)
     if alert:
-        sent = subprocess.run([*s.notify, alert_text(new)], capture_output=True).returncode == 0
-        new = replace(new, alerted=sent)
+        new = replace(new, alerted=notify(s, alert_text(new)))
         write_state(s, new)
     return new

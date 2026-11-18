@@ -252,7 +252,7 @@ class ThoughtsTest(unittest.TestCase):
         r = self.sync(b)
         self.assertEqual((r.returncode, self.sync_state().get("step")), (1, "merge"), r.stderr)
         self.assertFalse((b / ".git" / "MERGE_HEAD").exists())
-        self.assertNotIn("<<<<<<<", (b / "n.md").read_text())
+        self.assertEqual((b / "n.md").read_text(), "B\n")
 
     def test_conflict_beside_staged_rename_from_updates_md_syncs(self):
         remote = Remote(self.tmp / "git")
@@ -272,10 +272,10 @@ class ThoughtsTest(unittest.TestCase):
         a = Remote(self.tmp / "git").clone("a")
         url = git(a, "config", "remote.origin.url")
         git(a, "config", "remote.origin.url", str(self.tmp / "missing.git"))
-        self.sync(a)
-        self.sync(a)
+        first, second = self.sync(a), self.sync(a)
         git(a, "config", "remote.origin.url", url)
-        self.sync(a)
+        third = self.sync(a)
+        self.assertEqual((first.returncode, second.returncode, third.returncode), (1, 1, 0), third.stderr)
         self.assertEqual(len(self.lines(self.tmp / "notify.txt")), 1)
 
     def test_crash_during_notification_alerts_on_next_run(self):
@@ -284,9 +284,23 @@ class ThoughtsTest(unittest.TestCase):
         crash = self.tmp / "crash.sh"
         crash.write_text("#!/bin/sh\nkill -9 $PPID\n")
         crash.chmod(0o755)
-        self.sync(a, RIG_THOUGHTS_NOTIFY=str(crash))
+        killed = self.sync(a, RIG_THOUGHTS_NOTIFY=str(crash))
+        self.assertEqual(killed.returncode, -9, killed.stderr)
         self.sync(a)
         self.assertEqual(len(self.lines(self.tmp / "notify.txt")), 1)
+
+    def test_missing_repo_records_lock_failure_and_alerts(self):
+        r = self.sync(self.tmp / "missing")
+        self.assertEqual((r.returncode, self.sync_state().get("step")), (1, "lock"), r.stderr)
+        self.assertEqual(len(self.lines(self.tmp / "notify.txt")), 1)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_missing_notify_program_still_records_failure(self):
+        a = Remote(self.tmp / "git").clone("a")
+        git(a, "config", "remote.origin.url", str(self.tmp / "missing.git"))
+        r = self.sync(a, RIG_THOUGHTS_NOTIFY=str(self.tmp / "no-such-notify"))
+        self.assertEqual((r.returncode, self.sync_state().get("step")), (1, "fetch"), r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
 
     def test_parallel_syncs_both_succeed(self):
         a = Remote(self.tmp / "git").clone("a")
