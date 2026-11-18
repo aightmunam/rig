@@ -396,7 +396,11 @@ class ThoughtsTest(unittest.TestCase):
         return path
 
     def thoughts(self, *args: str, cwd: Path, repo: Path | None = None) -> subprocess.CompletedProcess:
-        env = {**self.env, "RIG_THOUGHTS_REPO": str(repo or self.tmp / "thoughts"), "USER": "tester"}
+        if repo is None:
+            repo = self.tmp / "thoughts"
+            repo.mkdir(exist_ok=True)
+            git(repo, "init", "-q")
+        env = {**self.env, "RIG_THOUGHTS_REPO": str(repo), "USER": "tester"}
         return run_thoughts(*args, cwd=cwd, env=env)
 
     def init(self, cwd: Path, *args: str) -> list[dict]:
@@ -422,6 +426,7 @@ class ThoughtsTest(unittest.TestCase):
         found = []
         for root in roots:
             for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = [d for d in dirnames if d != ".git"]
                 for name in sorted(dirnames + filenames):
                     path = Path(dirpath) / name
                     found.append((str(path), os.readlink(path) if path.is_symlink() else
@@ -500,6 +505,31 @@ class ThoughtsTest(unittest.TestCase):
             [("a.md", "a\n"), ("b.md", "b\n")],
         )
         self.assertEqual(os.readlink(code / "thoughts/shared"), str(central))
+
+    def test_init_keeps_loose_and_shared_file_of_same_name(self):
+        code = self.checkout()
+        central = self.tmp / "thoughts/repos/code/shared"
+        loose = self.write(code / "thoughts/x.md", "loose\n")
+        shared = self.write(code / "thoughts/shared/x.md", "shared\n")
+        sha = {"loose": git(code, "hash-object", str(loose))[:7], "shared": git(code, "hash-object", str(shared))[:7]}
+        self.init(code)
+        found = {p.name: p.read_text() for p in central.iterdir()}
+        self.assertIn(found, [
+            {"x.md": "loose\n", f"x.md.testhost-{sha['shared']}.conflict": "shared\n"},
+            {"x.md": "shared\n", f"x.md.testhost-{sha['loose']}.conflict": "loose\n"},
+        ])
+        self.assertEqual((loose.exists(), (code / "thoughts/shared").is_symlink()), (False, True))
+
+    def test_init_leaves_no_temp_file(self):
+        central = Remote(self.tmp / "git").clone("central")
+        code = self.checkout()
+        self.write(code / "thoughts/x.md", "x\n")
+        self.assertEqual(self.thoughts("init", cwd=code, repo=central).returncode, 0)
+        self.assertEqual(
+            ([line for line in git(central, "status", "--porcelain", "-uall").splitlines() if "rig-tmp" in line],
+             [p.name for p in (central / ".git").iterdir() if "rig-tmp" in p.name]),
+            ([], []),
+        )
 
     def test_init_removes_searchable_and_claude_md(self):
         code = self.checkout()

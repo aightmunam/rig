@@ -10,6 +10,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
@@ -447,12 +448,18 @@ def plan_absorb(s: Settings, src_dir: Path, dest_dir: Path) -> list[Action]:
             for src in sorted(src_dir.rglob("*")) if not src.is_dir()]
 
 
-def move_file(src: Path, dest: Path) -> None:
-    if not (dest.exists() and dest.read_bytes() == src.read_bytes()):
+def move_file(s: Settings, src: Path, dest: Path) -> None:
+    data = src.read_bytes()
+    if dest.exists() and dest.read_bytes() != data:
+        dest = Path(conflict_name(str(dest), s.host, blob_sha(data)[:7]))
+    if not dest.exists():
         dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(dest.name + ".rig-tmp")
+        fd, name = tempfile.mkstemp(prefix="rig-tmp-", dir=s.repo / ".git")
+        os.close(fd)
+        tmp = Path(name)
         shutil.copy2(src, tmp)
-        os.replace(tmp, dest)
+        os.link(tmp, dest)
+        tmp.unlink()
     src.unlink()
 
 
@@ -494,8 +501,6 @@ def apply(a: Action) -> None:
         elif path.is_dir():
             shutil.rmtree(path)
         path.symlink_to(a.detail)
-    elif a.kind in ("absorb", "conflict"):
-        move_file(path, Path(a.detail))
     elif a.kind == "unhook-restore":
         os.replace(path, a.detail)
     elif a.kind == "unhook-delete":
@@ -511,16 +516,23 @@ def apply(a: Action) -> None:
         path.write_text(text + ("" if text.endswith("\n") or not text else "\n") + a.detail + "\n")
 
 
-def run_actions(actions: list[Action], dry_run: bool) -> list[Action]:
+def run_actions(actions: list[Action], dry_run: bool, do: Callable[[Action], None] = apply) -> list[Action]:
     if not dry_run:
         for a in actions:
-            apply(a)
+            do(a)
     return actions
+
+
+def apply_init(s: Settings, a: Action) -> None:
+    if a.kind in ("absorb", "conflict"):
+        move_file(s, Path(a.path), Path(a.detail))
+    else:
+        apply(a)
 
 
 def init(s: Settings, cwd: Path, dry_run: bool) -> list[Action]:
     checkout, common = main_checkout(cwd)
-    return run_actions(plan_init(s, checkout, common), dry_run)
+    return run_actions(plan_init(s, checkout, common), dry_run, lambda a: apply_init(s, a))
 
 
 def checkout_checks(s: Settings, cwd: Path) -> list[Check]:
