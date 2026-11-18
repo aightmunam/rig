@@ -512,6 +512,10 @@ class ThoughtsTest(unittest.TestCase):
         loose = self.write(code / "thoughts/x.md", "loose\n")
         shared = self.write(code / "thoughts/shared/x.md", "shared\n")
         sha = {"loose": git(code, "hash-object", str(loose))[:7], "shared": git(code, "hash-object", str(shared))[:7]}
+        self.assertEqual(
+            sorted(a["kind"] for a in self.init(code, "--dry-run") if a["kind"] in ("absorb", "conflict")),
+            ["absorb", "conflict"],
+        )
         self.init(code)
         found = {p.name: p.read_text() for p in central.iterdir()}
         self.assertIn(found, [
@@ -529,6 +533,34 @@ class ThoughtsTest(unittest.TestCase):
             ([line for line in git(central, "status", "--porcelain", "-uall").splitlines() if "rig-tmp" in line],
              [p.name for p in (central / ".git").iterdir() if "rig-tmp" in p.name]),
             ([], []),
+        )
+
+    def test_init_keeps_note_when_destination_is_dangling_link(self):
+        code = self.checkout()
+        central = self.tmp / "thoughts"
+        self.write(code / "thoughts/x.md", "x\n")
+        (central / "repos/code/shared").mkdir(parents=True)
+        (central / "repos/code/shared/x.md").symlink_to(self.tmp / "gone")
+        r = self.thoughts("init", cwd=code)
+        notes = [p.read_text() for root in (code / "thoughts", central) for p in root.rglob("*")
+                 if p.is_file() and ".git" not in p.parts]
+        self.assertEqual(
+            (r.returncode in (0, 1), "Traceback" in r.stderr, notes.count("x\n"),
+             [p.name for p in (central / ".git").iterdir() if "rig-tmp" in p.name]),
+            (True, False, 1, []),
+        )
+
+    def test_init_refuses_repo_without_git(self):
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        code = self.checkout()
+        self.write(code / "thoughts/searchable/x.md", "x\n")
+        self.write(code / "thoughts/spec.md", "spec\n")
+        before = self.tree(code / "thoughts", code / ".git" / "info")
+        r = self.thoughts("init", cwd=code, repo=plain)
+        self.assertEqual(
+            (r.returncode, "Traceback" in r.stderr, self.tree(code / "thoughts", code / ".git" / "info") == before),
+            (1, False, True),
         )
 
     def test_init_removes_searchable_and_claude_md(self):

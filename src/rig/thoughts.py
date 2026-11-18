@@ -436,30 +436,50 @@ def blob_sha(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def plan_move(s: Settings, src: Path, dest: Path) -> Action:
+def plan_move(s: Settings, src: Path, dest: Path, planned: dict[Path, bytes]) -> Action:
     data = src.read_bytes()
-    if dest.exists() and dest.read_bytes() != data:
-        return Action("conflict", str(src), conflict_name(str(dest), s.host, blob_sha(data)[:7]))
-    return Action("absorb", str(src), str(dest))
+    there = planned[dest] if dest in planned else dest.read_bytes() if dest.is_file() else None
+    kind = "absorb"
+    if there is not None and there != data:
+        kind, dest = "conflict", Path(conflict_name(str(dest), s.host, blob_sha(data)[:7]))
+    planned[dest] = data
+    return Action(kind, str(src), str(dest))
 
 
-def plan_absorb(s: Settings, src_dir: Path, dest_dir: Path) -> list[Action]:
-    return [plan_move(s, src, dest_dir / src.relative_to(src_dir))
+def plan_absorb(s: Settings, src_dir: Path, dest_dir: Path, planned: dict[Path, bytes]) -> list[Action]:
+    return [plan_move(s, src, dest_dir / src.relative_to(src_dir), planned)
             for src in sorted(src_dir.rglob("*")) if not src.is_dir()]
+
+
+def holds(path: Path, data: bytes) -> bool:
+    return path.is_file() and path.read_bytes() == data
+
+
+def publish(tmp: Path, data: bytes, targets: list[Path]) -> bool:
+    for target in targets:
+        if holds(target, data):
+            return True
+        try:
+            os.link(tmp, target)
+            return True
+        except FileExistsError:
+            continue
+    return False
 
 
 def move_file(s: Settings, src: Path, dest: Path) -> None:
     data = src.read_bytes()
-    if dest.exists() and dest.read_bytes() != data:
-        dest = Path(conflict_name(str(dest), s.host, blob_sha(data)[:7]))
-    if not dest.exists():
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(prefix="rig-tmp-", dir=s.repo / ".git")
-        os.close(fd)
-        tmp = Path(name)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix="rig-tmp-", dir=s.repo / ".git")
+    os.close(fd)
+    tmp = Path(name)
+    try:
         shutil.copy2(src, tmp)
-        os.link(tmp, dest)
+        placed = publish(tmp, data, [dest, Path(conflict_name(str(dest), s.host, blob_sha(data)[:7]))])
+    finally:
         tmp.unlink()
+    if not placed:
+        raise GitError(f"{dest} and its conflict copy hold other bytes; {src} stays")
     src.unlink()
 
 
@@ -474,13 +494,14 @@ def plan_init(s: Settings, checkout: Path, common: Path) -> list[Action]:
     folder = checkout / "thoughts"
     targets = link_targets(s, checkout.name)
     entries = sorted(folder.iterdir()) if folder.is_dir() else []
+    planned: dict[Path, bytes] = {}
     actions = [Action("remove", str(p), "not a link") for p in entries if p.name in REMOVED]
-    actions += [plan_move(s, p, targets["shared"] / p.name) for p in entries
+    actions += [plan_move(s, p, targets["shared"] / p.name, planned) for p in entries
                 if p.is_file() and not p.is_symlink() and p.name not in REMOVED]
     for name, target in targets.items():
         local = folder / name
         if local.is_dir() and not local.is_symlink():
-            actions += plan_absorb(s, local, target)
+            actions += plan_absorb(s, local, target, planned)
         if local.is_symlink() and not links_to(local, target):
             actions.append(Action("relink", str(local), str(target)))
         elif not (local.is_symlink() and target.is_dir()):
@@ -530,7 +551,14 @@ def apply_init(s: Settings, a: Action) -> None:
         apply(a)
 
 
+def require_work_tree(repo: Path) -> None:
+    top = Path(git_out(repo, "rev-parse", "--show-toplevel"))
+    if top.resolve() != repo.resolve() or not (repo / ".git").is_dir():
+        raise GitError(f"{repo} is not the top of a git clone")
+
+
 def init(s: Settings, cwd: Path, dry_run: bool) -> list[Action]:
+    require_work_tree(s.repo)
     checkout, common = main_checkout(cwd)
     return run_actions(plan_init(s, checkout, common), dry_run, lambda a: apply_init(s, a))
 
