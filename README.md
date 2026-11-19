@@ -14,7 +14,6 @@ Run each command from inside a checkout. Add `--json` for machine-readable outpu
 rig thoughts init      # link thoughts/ of this checkout to ~/thoughts
 rig thoughts sync      # commit, merge and push ~/thoughts
 rig thoughts status    # check the links of this checkout and the last sync
-rig thoughts unhook    # remove the old thoughts git hooks from this checkout
 ```
 
 `init` makes three links in `thoughts/` of the main checkout:
@@ -30,7 +29,7 @@ It moves the files of real `shared`, `global` and `<user>` folders into their ta
 Other subfolders of `thoughts/` stay in place.
 It stops when the thoughts repo is not the top of a git clone.
 Run `init` again at any time. It gives the same tree.
-`init --dry-run` and `unhook --dry-run` print the actions and change nothing.
+`init --dry-run` prints the actions and changes nothing.
 
 `sync` commits all changes, merges the remote branch, and pushes.
 It never asks for input.
