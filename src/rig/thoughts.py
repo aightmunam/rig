@@ -667,7 +667,7 @@ def hook_text(path: Path) -> str:
 
 def is_hl(path: Path) -> bool:
     text = hook_text(path)
-    return "humanlayer" in text and PCF_MARK not in text
+    return "humanlayer" in text.lower() and PCF_MARK not in text
 
 
 def plan_unhook(hooks: Path) -> list[Action]:
