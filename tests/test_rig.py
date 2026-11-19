@@ -1783,7 +1783,8 @@ settle_timeout = 1
         verify = Path.home() / ".agents" / "verify"
         if not verify.is_dir():
             self.skipTest("no ~/.agents/verify")
-        names = [p.name for p in verify.iterdir() if p.is_dir() and not p.name.startswith(".")]
+        # rig's own verify skill is named rig, and rig may name itself.
+        names = [p.name for p in verify.iterdir() if p.is_dir() and not p.name.startswith(".") and p.name != "rig"]
         paths = [
             SRC,
             HERE / "test_rig.py",
