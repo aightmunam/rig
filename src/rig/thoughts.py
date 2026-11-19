@@ -6,6 +6,7 @@ import fcntl
 import getpass
 import hashlib
 import json
+import math
 import os
 import shutil
 import socket
@@ -39,15 +40,23 @@ OSASCRIPT_NOTIFY = (
 
 
 def settings_from_env(env: Mapping[str, str]) -> Settings:
+    if not env.get("HOME"):
+        raise ValueError("HOME is not set")
     home = Path(env["HOME"])
     wait = env.get("RIG_THOUGHTS_LOCK_WAIT") or "300"
     try:
         lock_wait = float(wait)
     except ValueError:
-        raise ValueError(f"RIG_THOUGHTS_LOCK_WAIT={wait!r} is not a number of seconds") from None
+        lock_wait = math.nan
+    if not 0 <= lock_wait < math.inf:
+        raise ValueError(f"RIG_THOUGHTS_LOCK_WAIT={wait!r} is not a number of seconds")
+    try:
+        user = env.get("USER") or getpass.getuser()
+    except (KeyError, OSError):
+        raise ValueError("USER is not set") from None
     return Settings(
         repo=Path(env.get("RIG_THOUGHTS_REPO") or home / "thoughts"),
-        user=env.get("USER") or getpass.getuser(),
+        user=user,
         host=env.get("RIG_THOUGHTS_HOST") or socket.gethostname().split(".")[0],
         log_dir=Path(env.get("RIG_THOUGHTS_LOG_DIR") or home / "Library" / "Logs" / "rig"),
         lock_wait=lock_wait,
@@ -208,6 +217,7 @@ NETWORK_TIMEOUT = 120
 NOTIFY_TIMEOUT = 10
 LOCK_POLL = 0.5
 EX_TEMPFAIL = 75
+STALE_INDEX_LOCK = 600
 
 
 def state_path(s: Settings) -> Path:
@@ -342,7 +352,7 @@ def sync(s: Settings, message: str | None) -> SyncState:
             git_dir = repo / ".git"
             index_lock = git_dir / "index.lock"
             try:
-                if time.time() - index_lock.stat().st_mtime > s.lock_wait:
+                if time.time() - index_lock.stat().st_mtime > STALE_INDEX_LOCK:
                     index_lock.unlink()
             except FileNotFoundError:
                 pass
@@ -375,8 +385,9 @@ def sync(s: Settings, message: str | None) -> SyncState:
                             head=out(git(repo, "rev-parse", "HEAD", step=Step.PUSH)),
                             pushed=out(git(repo, "rev-parse", upstream, step=Step.PUSH)),
                             committed=committed, conflicts=conflicts, alerted=False)
-        except SyncFailed as e:
-            new = SyncState(time=now(), ok=False, exit_code=1, step=e.step.value, error=e.error,
+        except (SyncFailed, OSError) as e:
+            step, error = (e.step, e.error) if isinstance(e, SyncFailed) else (Step.RECOVER, str(e))
+            new = SyncState(time=now(), ok=False, exit_code=1, step=step.value, error=error,
                             head=head_or_none(s.repo), pushed=None,
                             committed=committed, conflicts=conflicts, alerted=False)
         return record(s, prev, new)
@@ -384,14 +395,15 @@ def sync(s: Settings, message: str | None) -> SyncState:
 
 def save_changes(s: Settings) -> list[str]:
     names = git(s.repo, "diff", "--name-only", "-z", "HEAD", step=Step.RECOVER).stdout.decode().split("\0")
+    refs = ("HEAD", "MERGE_HEAD") if (s.repo / ".git" / "MERGE_HEAD").exists() else ("HEAD",)
     copies = []
     for name in dict.fromkeys(n for n in names if n):
         path = s.repo / name
         if path.is_symlink() or not path.is_file():
             continue
         data = path.read_bytes()
-        head = git(s.repo, "show", f"HEAD:{name}", step=Step.RECOVER, check=False)
-        if head.returncode == 0 and head.stdout == data:
+        shown = [git(s.repo, "show", f"{ref}:{name}", step=Step.RECOVER, check=False) for ref in refs]
+        if any(r.returncode == 0 and r.stdout == data for r in shown):
             continue
         copy = conflict_name(name, s.host, blob_sha(data)[:7])
         if not holds(s.repo / copy, data):
@@ -473,6 +485,8 @@ def blob_sha(data: bytes) -> str:
 def plan_move(s: Settings, src: Path, dest: Path, planned: dict[Path, bytes]) -> Action:
     if src.is_symlink():
         raise GitError(f"{src} is a symlink; move or delete it, then run init again")
+    if not dest.is_symlink() and dest.exists() and os.path.samefile(src, dest):
+        raise GitError(f"{dest} is the same file as {src}; fix the links in {s.repo}, then run init again")
     data = src.read_bytes()
     there = planned[dest] if dest in planned else dest.read_bytes() if dest.is_file() else None
     kind = "absorb"
@@ -484,7 +498,7 @@ def plan_move(s: Settings, src: Path, dest: Path, planned: dict[Path, bytes]) ->
 
 def plan_absorb(s: Settings, src_dir: Path, dest_dir: Path, planned: dict[Path, bytes]) -> list[Action]:
     return [plan_move(s, src, dest_dir / src.relative_to(src_dir), planned)
-            for src in sorted(src_dir.rglob("*")) if not src.is_dir()]
+            for src in sorted(src_dir.rglob("*")) if src.is_symlink() or not src.is_dir()]
 
 
 def holds(path: Path, data: bytes) -> bool:
@@ -533,7 +547,7 @@ def plan_init(s: Settings, checkout: Path, common: Path) -> list[Action]:
     planned: dict[Path, bytes] = {}
     actions = [Action("remove", str(p), "not a link") for p in entries if p.name in REMOVED]
     actions += [plan_move(s, p, targets["shared"] / p.name, planned) for p in entries
-                if p.is_file() and not p.is_symlink() and p.name not in REMOVED]
+                if p.name not in REMOVED and (p.is_symlink() and p.name not in targets or p.is_file())]
     for name, target in targets.items():
         local = folder / name
         if local.is_dir() and not local.is_symlink():

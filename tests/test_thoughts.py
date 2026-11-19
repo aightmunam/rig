@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 from types import ModuleType
 
@@ -404,6 +405,20 @@ class ThoughtsTest(unittest.TestCase):
             (0, False, True, True), r.stderr,
         )
 
+    def test_recover_makes_no_copy_of_clean_merged_remote_file(self):
+        _, a = self.stopped_merge()
+        self.sync_ok(a)
+        self.assertEqual([p.name for p in a.glob("m.md.*.conflict")], [])
+
+    def test_recover_write_error_records_failed_state(self):
+        _, a = self.stopped_merge()
+        a.chmod(0o555)
+        self.addCleanup(a.chmod, 0o755)
+        r = self.sync(a)
+        state = self.sync_state()
+        self.assertEqual((r.returncode, state.get("ok"), state.get("step"), len(self.lines(self.tmp / "notify.txt"))),
+                         (1, False, "recover", 1), r.stderr)
+
     def test_stale_index_lock_is_removed(self):
         results = []
         for age in (3600, 0):
@@ -427,6 +442,17 @@ class ThoughtsTest(unittest.TestCase):
             [(r.returncode, "Traceback" in r.stderr) for r in (bad_wait, bad_log, no_user)]
             + [bad_wait.stderr.startswith("error:") and "RIG_THOUGHTS_LOCK_WAIT" in bad_wait.stderr],
             [(1, False), (1, False), (0, False), True], no_user.stderr,
+        )
+
+    def test_bad_lock_wait_or_missing_home_gives_one_line_error(self):
+        a = Remote(self.tmp / "git").clone("a")
+        results = [self.sync(a, RIG_THOUGHTS_LOCK_WAIT=wait) for wait in ("nan", "-1")]
+        self.env.pop("HOME")
+        no_home = self.sync(a)
+        self.assertEqual(
+            [(r.returncode, len([l for l in r.stderr.splitlines() if l.startswith("error:")])) for r in results]
+            + [(no_home.returncode, "Traceback" in no_home.stderr)],
+            [(1, 1), (1, 1), (1, False)], no_home.stderr,
         )
 
     def test_rerere_enabled_repo_still_gets_conflict_copy(self):
@@ -625,6 +651,19 @@ class ThoughtsTest(unittest.TestCase):
                 and p.read_text() == "only copy of this note\n"]
         self.assertEqual((r.returncode, len(kept)), (0, 1), r.stderr)
 
+    def test_init_refuses_dest_folder_that_links_back(self):
+        code = self.checkout()
+        central = self.tmp / "thoughts"
+        note = self.write(code / "thoughts/shared/x.md", "x\n")
+        (central / "repos/code").mkdir(parents=True)
+        (central / "repos/code/shared").symlink_to(code / "thoughts/shared")
+        results = []
+        for args in (("--dry-run",), ()):
+            r = self.thoughts("init", *args, cwd=code)
+            results.append((r.returncode, len([l for l in r.stderr.splitlines() if l.startswith("error:")]),
+                            note.is_file() and note.read_text() == "x\n"))
+        self.assertEqual(results, [(1, 1, True)] * 2)
+
     def test_init_refuses_symlink_in_thoughts(self):
         code = self.checkout()
         self.write(code / "thoughts/shared/x.md", "x\n")
@@ -638,6 +677,20 @@ class ThoughtsTest(unittest.TestCase):
                             [line for line in r.stderr.splitlines() if line.startswith("error:")] != [],
                             len(r.stderr.splitlines()), self.tree(*roots) == before))
         self.assertEqual(results, [(1, False, True, 1, True)] * 2)
+
+    def test_init_refuses_top_level_link_and_link_to_folder(self):
+        other = self.write(self.tmp / "other/o.md", "o\n").parent
+        results = []
+        for name, link in (("a", "thoughts/x.md"), ("b", "thoughts/shared/sub")):
+            code = self.checkout(name)
+            self.write(code / "thoughts/shared/y.md", "y\n")
+            (code / link).symlink_to(other if link.endswith("sub") else other / "o.md")
+            roots = (code / "thoughts", self.tmp / "thoughts", code / ".git" / "info", other)
+            before = self.tree(*roots)
+            r = self.thoughts("init", cwd=code)
+            results.append((r.returncode, len([l for l in r.stderr.splitlines() if l.startswith("error:")]),
+                            self.tree(*roots) == before))
+        self.assertEqual(results, [(1, 1, True)] * 2)
 
     def test_init_refuses_repo_without_git(self):
         plain = self.tmp / "plain"
@@ -840,6 +893,17 @@ class PureTest(unittest.TestCase):
     def test_settings_from_env_empty_lock_wait_uses_default(self):
         s = self.t.settings_from_env({"HOME": "/h", "USER": "u", "RIG_THOUGHTS_HOST": "h", "RIG_THOUGHTS_LOCK_WAIT": ""})
         self.assertEqual(s.lock_wait, 300.0)
+
+    def test_settings_from_env_without_user_lookup_raises_value_error(self):
+        got = []
+        for error in (KeyError("uid"), OSError("no passwd")):
+            with unittest.mock.patch.object(self.t.getpass, "getuser", side_effect=error):
+                try:
+                    self.t.settings_from_env({"HOME": "/h", "RIG_THOUGHTS_HOST": "h"})
+                    got.append(None)
+                except Exception as e:
+                    got.append(type(e).__name__)
+        self.assertEqual(got, ["ValueError", "ValueError"])
 
 
 if __name__ == "__main__":
