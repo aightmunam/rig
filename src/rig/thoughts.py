@@ -171,7 +171,7 @@ def main(argv: list[str]) -> int:
             actions = init(s, Path.cwd(), args.dry_run)
         else:
             actions = unhook(Path.cwd(), args.dry_run)
-    except (GitError, OSError, ValueError) as e:
+    except (GitError, OSError, ValueError, RuntimeError) as e:
         print(f"error: rig thoughts {args.command}: {e}", file=sys.stderr)
         return 1
     print_actions(actions, args.json)
@@ -535,6 +535,13 @@ def links_to(local: Path, target: Path) -> bool:
     return local.is_symlink() and Path(os.readlink(local)) == target
 
 
+def inside(path: Path, folder: Path) -> bool:
+    p = path.resolve()
+    while not p.exists():
+        p = p.parent
+    return folder.exists() and any(a.samefile(folder) for a in (p, *p.parents))
+
+
 REMOVED = ("searchable", "CLAUDE.md")
 
 
@@ -556,7 +563,7 @@ def plan_init(s: Settings, checkout: Path, common: Path) -> list[Action]:
             actions.append(Action("link", str(local), str(target)))
     moves = [Path(a.detail) for a in actions if a.kind in ("absorb", "conflict")]
     for path in [*targets.values(), *moves]:
-        if path.resolve().is_relative_to(folder.resolve()):
+        if inside(path, folder):
             raise GitError(f"{path} is inside {folder}; fix the links in {s.repo}, then run init again")
     exclude = common / "info" / "exclude"
     if "/thoughts" not in lines_of(exclude):

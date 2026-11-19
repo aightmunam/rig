@@ -31,6 +31,12 @@ def git(cwd: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
+def case_insensitive_tmp() -> bool:
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / "a").touch()
+        return (Path(d) / "A").exists()
+
+
 class Remote:
     def __init__(self, root: Path):
         self.root = root
@@ -671,6 +677,21 @@ class ThoughtsTest(unittest.TestCase):
         (code / "thoughts/shared/sub").mkdir()
         (central / "repos/code").mkdir(parents=True)
         (central / "repos/code/shared").symlink_to(code / "thoughts/shared/sub")
+        results = []
+        for args in (("--dry-run",), ()):
+            r = self.thoughts("init", *args, cwd=code)
+            results.append((r.returncode, len([l for l in r.stderr.splitlines() if l.startswith("error:")]),
+                            note.is_file() and note.read_text() == "NOTE\n"))
+        self.assertEqual(results, [(1, 1, True)] * 2)
+
+    @unittest.skipUnless(case_insensitive_tmp(), "temp dir file system is case-sensitive")
+    def test_init_refuses_central_link_into_checkout_with_other_case(self):
+        code = self.checkout()
+        central = self.tmp / "thoughts"
+        note = self.write(code / "thoughts/shared/x.md", "NOTE\n")
+        (code / "thoughts/shared/sub").mkdir()
+        (central / "repos/code").mkdir(parents=True)
+        (central / "repos/code/shared").symlink_to(self.tmp / "CODE/thoughts/shared/sub")
         results = []
         for args in (("--dry-run",), ()):
             r = self.thoughts("init", *args, cwd=code)
