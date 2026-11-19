@@ -485,8 +485,6 @@ def blob_sha(data: bytes) -> str:
 def plan_move(s: Settings, src: Path, dest: Path, planned: dict[Path, bytes]) -> Action:
     if src.is_symlink():
         raise GitError(f"{src} is a symlink; move or delete it, then run init again")
-    if not dest.is_symlink() and dest.exists() and os.path.samefile(src, dest):
-        raise GitError(f"{dest} is the same file as {src}; fix the links in {s.repo}, then run init again")
     data = src.read_bytes()
     there = planned[dest] if dest in planned else dest.read_bytes() if dest.is_file() else None
     kind = "absorb"
@@ -556,6 +554,10 @@ def plan_init(s: Settings, checkout: Path, common: Path) -> list[Action]:
             actions.append(Action("relink", str(local), str(target)))
         elif not (local.is_symlink() and target.is_dir()):
             actions.append(Action("link", str(local), str(target)))
+    moves = [Path(a.detail) for a in actions if a.kind in ("absorb", "conflict")]
+    for path in [*targets.values(), *moves]:
+        if path.resolve().is_relative_to(folder.resolve()):
+            raise GitError(f"{path} is inside {folder}; fix the links in {s.repo}, then run init again")
     exclude = common / "info" / "exclude"
     if "/thoughts" not in lines_of(exclude):
         actions.append(Action("exclude", str(exclude), "/thoughts"))

@@ -664,6 +664,34 @@ class ThoughtsTest(unittest.TestCase):
                             note.is_file() and note.read_text() == "x\n"))
         self.assertEqual(results, [(1, 1, True)] * 2)
 
+    def test_init_refuses_central_link_into_checkout_subfolder(self):
+        code = self.checkout()
+        central = self.tmp / "thoughts"
+        note = self.write(code / "thoughts/shared/x.md", "NOTE\n")
+        (code / "thoughts/shared/sub").mkdir()
+        (central / "repos/code").mkdir(parents=True)
+        (central / "repos/code/shared").symlink_to(code / "thoughts/shared/sub")
+        results = []
+        for args in (("--dry-run",), ()):
+            r = self.thoughts("init", *args, cwd=code)
+            results.append((r.returncode, len([l for l in r.stderr.splitlines() if l.startswith("error:")]),
+                            note.is_file() and note.read_text() == "NOTE\n"))
+        self.assertEqual(results, [(1, 1, True)] * 2)
+
+    def test_init_refuses_nested_central_folder_that_links_back(self):
+        code = self.checkout()
+        central = self.tmp / "thoughts"
+        note = self.write(code / "thoughts/shared/a/x.md", "NOTE\n")
+        (code / "thoughts/shared/b").mkdir()
+        (central / "repos/code/shared").mkdir(parents=True)
+        (central / "repos/code/shared/a").symlink_to(code / "thoughts/shared/b")
+        results = []
+        for args in (("--dry-run",), ()):
+            r = self.thoughts("init", *args, cwd=code)
+            results.append((r.returncode, len([l for l in r.stderr.splitlines() if l.startswith("error:")]),
+                            note.is_file() and note.read_text() == "NOTE\n"))
+        self.assertEqual(results, [(1, 1, True)] * 2)
+
     def test_init_refuses_symlink_in_thoughts(self):
         code = self.checkout()
         self.write(code / "thoughts/shared/x.md", "x\n")
