@@ -366,6 +366,69 @@ class ThoughtsTest(unittest.TestCase):
         self.sync_ok(b)
         self.assertFalse((b / ".git" / "MERGE_HEAD").exists())
 
+    def stopped_merge(self) -> tuple[Remote, Path]:
+        remote = Remote(self.tmp / "git")
+        a, b = remote.clone("a"), remote.clone("b")
+        for clone, n, m in ((a, "base", "base"), (b, "B", "B-m"), (a, "A", "base")):
+            if clone == b:
+                git(b, "pull", "-q")
+            (clone / "n.md").write_text(n + "\n")
+            (clone / "m.md").write_text(m + "\n")
+            git(clone, "add", "-A")
+            git(clone, "commit", "-q", "-m", n)
+            if n != "A":
+                git(clone, "push", "-q", "origin", "master")
+        git(a, "fetch", "-q")
+        subprocess.run(["git", "-C", str(a), "merge", "origin/master"], capture_output=True)
+        self.assertTrue((a / ".git" / "MERGE_HEAD").exists())
+        return remote, a
+
+    def holds_text(self, clone: Path, text: str) -> bool:
+        return any(p.is_file() and text in p.read_text() for p in clone.rglob("*") if ".git" not in p.parts)
+
+    def test_recover_keeps_note_saved_into_stopped_merge(self):
+        remote, a = self.stopped_merge()
+        (a / "n.md").write_text("USER-EDIT-n\n")
+        r = self.sync(a)
+        in_remote = subprocess.run(["git", "-C", str(remote.bare), "grep", "-q", "USER-EDIT-n", "HEAD"]).returncode == 0
+        self.assertEqual((r.returncode, self.holds_text(a, "USER-EDIT-n"), in_remote), (0, True, True), r.stderr)
+
+    def test_recover_clears_stopped_merge_with_edit_to_clean_path(self):
+        _, a = self.stopped_merge()
+        (a / "n.md").write_text("USER-EDIT-n\n")
+        (a / "m.md").write_text("USER-EDIT-m\n")
+        r = self.sync(a)
+        self.assertEqual(
+            (r.returncode, (a / ".git" / "MERGE_HEAD").exists(),
+             self.holds_text(a, "USER-EDIT-n"), self.holds_text(a, "USER-EDIT-m")),
+            (0, False, True, True), r.stderr,
+        )
+
+    def test_stale_index_lock_is_removed(self):
+        results = []
+        for age in (3600, 0):
+            a = Remote(self.tmp / f"git{age}").clone("a")
+            (a / "n.md").write_text("n\n")
+            lock = a / ".git" / "index.lock"
+            lock.write_text("")
+            os.utime(lock, (lock.stat().st_mtime - age,) * 2)
+            results.append((self.sync(a).returncode, self.sync_state().get("step")))
+        self.assertEqual(results, [(0, None), (1, "commit")])
+
+    def test_bad_env_gives_one_line_error(self):
+        a = Remote(self.tmp / "git").clone("a")
+        logfile = self.tmp / "logfile"
+        logfile.write_text("")
+        bad_wait = self.sync(a, RIG_THOUGHTS_LOCK_WAIT="5m")
+        bad_log = self.sync(a, RIG_THOUGHTS_LOG_DIR=str(logfile))
+        self.env.pop("USER", None)
+        no_user = self.sync(a)
+        self.assertEqual(
+            [(r.returncode, "Traceback" in r.stderr) for r in (bad_wait, bad_log, no_user)]
+            + [bad_wait.stderr.startswith("error:") and "RIG_THOUGHTS_LOCK_WAIT" in bad_wait.stderr],
+            [(1, False), (1, False), (0, False), True], no_user.stderr,
+        )
+
     def test_rerere_enabled_repo_still_gets_conflict_copy(self):
         remote = Remote(self.tmp / "git")
         a, b = remote.clone("a"), remote.clone("b")
@@ -549,6 +612,32 @@ class ThoughtsTest(unittest.TestCase):
              [p.name for p in (central / ".git").iterdir() if "rig-tmp" in p.name]),
             (True, False, 1, []),
         )
+
+    def test_init_never_deletes_source_when_dest_is_symlink_to_it(self):
+        code = self.checkout()
+        central = self.tmp / "thoughts"
+        source = self.write(code / "thoughts/note.md", "only copy of this note\n")
+        (central / "repos/code/shared").mkdir(parents=True)
+        (central / "repos/code/shared/note.md").symlink_to(source)
+        r = self.thoughts("init", cwd=code)
+        kept = [p for root in (code / "thoughts", central) for p in root.rglob("*")
+                if ".git" not in p.parts and p.is_file() and not p.is_symlink()
+                and p.read_text() == "only copy of this note\n"]
+        self.assertEqual((r.returncode, len(kept)), (0, 1), r.stderr)
+
+    def test_init_refuses_symlink_in_thoughts(self):
+        code = self.checkout()
+        self.write(code / "thoughts/shared/x.md", "x\n")
+        (code / "thoughts/shared/old-link.md").symlink_to(self.tmp / "gone")
+        roots = (code / "thoughts", self.tmp / "thoughts", code / ".git" / "info")
+        results = []
+        for args in (("--dry-run",), ()):
+            before = self.tree(*roots)
+            r = self.thoughts("init", *args, cwd=code)
+            results.append((r.returncode, "Traceback" in r.stderr,
+                            [line for line in r.stderr.splitlines() if line.startswith("error:")] != [],
+                            len(r.stderr.splitlines()), self.tree(*roots) == before))
+        self.assertEqual(results, [(1, False, True, 1, True)] * 2)
 
     def test_init_refuses_repo_without_git(self):
         plain = self.tmp / "plain"

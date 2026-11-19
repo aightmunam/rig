@@ -37,6 +37,7 @@ It never asks for input.
 When both sides change a file, it keeps the remote file and writes your local version next to it as `<file>.<host>-<short sha>.conflict`.
 When one side deletes a file and the other side changes it, the changed file stays and no `.conflict` copy is made.
 When both sides delete a file, it stays deleted.
+On a file system that ignores case (the macOS default), two notes whose names differ only in case collapse into one file. The other text stays in git history.
 A `sync` waits for the lock of a running `sync`. It exits `75` when the wait times out.
 It exits `1` on a git failure. The first failure after a success posts one macOS notification.
 It writes the result to `~/Library/Logs/rig/thoughts-sync.json` and appends to `thoughts-sync.log` there.

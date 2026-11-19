@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import getpass
 import hashlib
 import json
 import os
@@ -39,12 +40,17 @@ OSASCRIPT_NOTIFY = (
 
 def settings_from_env(env: Mapping[str, str]) -> Settings:
     home = Path(env["HOME"])
+    wait = env.get("RIG_THOUGHTS_LOCK_WAIT") or "300"
+    try:
+        lock_wait = float(wait)
+    except ValueError:
+        raise ValueError(f"RIG_THOUGHTS_LOCK_WAIT={wait!r} is not a number of seconds") from None
     return Settings(
         repo=Path(env.get("RIG_THOUGHTS_REPO") or home / "thoughts"),
-        user=env["USER"],
+        user=env.get("USER") or getpass.getuser(),
         host=env.get("RIG_THOUGHTS_HOST") or socket.gethostname().split(".")[0],
         log_dir=Path(env.get("RIG_THOUGHTS_LOG_DIR") or home / "Library" / "Logs" / "rig"),
-        lock_wait=float(env.get("RIG_THOUGHTS_LOCK_WAIT") or "300"),
+        lock_wait=lock_wait,
         notify=[env["RIG_THOUGHTS_NOTIFY"]] if env.get("RIG_THOUGHTS_NOTIFY") else list(OSASCRIPT_NOTIFY),
     )
 
@@ -141,22 +147,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
-    if args.command == "sync":
-        state = sync(settings_from_env(os.environ), args.message)
-        if args.json:
-            print(json.dumps(asdict(state)))
-        elif not state.ok:
-            print(f"error: rig thoughts sync failed at {state.step}: {state.error}", file=sys.stderr)
-        return state.exit_code
-    s = settings_from_env(os.environ)
     try:
+        s = settings_from_env(os.environ)
+        if args.command == "sync":
+            state = sync(s, args.message)
+            if args.json:
+                print(json.dumps(asdict(state)))
+            elif not state.ok:
+                print(f"error: rig thoughts sync failed at {state.step}: {state.error}", file=sys.stderr)
+            return state.exit_code
         if args.command == "status":
             return print_checks(status(s, Path.cwd()), args.json)
         if args.command == "init":
             actions = init(s, Path.cwd(), args.dry_run)
         else:
             actions = unhook(Path.cwd(), args.dry_run)
-    except GitError as e:
+    except (GitError, OSError, ValueError) as e:
         print(f"error: rig thoughts {args.command}: {e}", file=sys.stderr)
         return 1
     print_actions(actions, args.json)
@@ -334,9 +340,19 @@ def sync(s: Settings, message: str | None) -> SyncState:
         try:
             repo = s.repo
             git_dir = repo / ".git"
-            if (git_dir / "MERGE_HEAD").exists():
-                git(repo, "merge", "--abort", step=Step.RECOVER)
-            if (git_dir / "rebase-merge").exists() or (git_dir / "rebase-apply").exists():
+            index_lock = git_dir / "index.lock"
+            try:
+                if time.time() - index_lock.stat().st_mtime > s.lock_wait:
+                    index_lock.unlink()
+            except FileNotFoundError:
+                pass
+            merging = (git_dir / "MERGE_HEAD").exists()
+            rebasing = (git_dir / "rebase-merge").exists() or (git_dir / "rebase-apply").exists()
+            if merging or rebasing:
+                conflicts += save_changes(s)
+            if merging:
+                git(repo, "reset", "-q", "--hard", "HEAD", step=Step.RECOVER)
+            if rebasing:
                 git(repo, "rebase", "--abort", step=Step.RECOVER)
             branch = out(git(repo, "symbolic-ref", "--short", "HEAD", step=Step.RECOVER))
             upstream = f"origin/{branch}"
@@ -364,6 +380,24 @@ def sync(s: Settings, message: str | None) -> SyncState:
                             head=head_or_none(s.repo), pushed=None,
                             committed=committed, conflicts=conflicts, alerted=False)
         return record(s, prev, new)
+
+
+def save_changes(s: Settings) -> list[str]:
+    names = git(s.repo, "diff", "--name-only", "-z", "HEAD", step=Step.RECOVER).stdout.decode().split("\0")
+    copies = []
+    for name in dict.fromkeys(n for n in names if n):
+        path = s.repo / name
+        if path.is_symlink() or not path.is_file():
+            continue
+        data = path.read_bytes()
+        head = git(s.repo, "show", f"HEAD:{name}", step=Step.RECOVER, check=False)
+        if head.returncode == 0 and head.stdout == data:
+            continue
+        copy = conflict_name(name, s.host, blob_sha(data)[:7])
+        if not holds(s.repo / copy, data):
+            (s.repo / copy).write_bytes(data)
+        copies.append(copy)
+    return copies
 
 
 def head_or_none(repo: Path) -> str | None:
@@ -437,10 +471,12 @@ def blob_sha(data: bytes) -> str:
 
 
 def plan_move(s: Settings, src: Path, dest: Path, planned: dict[Path, bytes]) -> Action:
+    if src.is_symlink():
+        raise GitError(f"{src} is a symlink; move or delete it, then run init again")
     data = src.read_bytes()
     there = planned[dest] if dest in planned else dest.read_bytes() if dest.is_file() else None
     kind = "absorb"
-    if there is not None and there != data:
+    if dest.is_symlink() or there is not None and there != data:
         kind, dest = "conflict", Path(conflict_name(str(dest), s.host, blob_sha(data)[:7]))
     planned[dest] = data
     return Action(kind, str(src), str(dest))
@@ -452,7 +488,7 @@ def plan_absorb(s: Settings, src_dir: Path, dest_dir: Path, planned: dict[Path, 
 
 
 def holds(path: Path, data: bytes) -> bool:
-    return path.is_file() and path.read_bytes() == data
+    return not path.is_symlink() and path.is_file() and path.read_bytes() == data
 
 
 def publish(tmp: Path, data: bytes, targets: list[Path]) -> bool:
