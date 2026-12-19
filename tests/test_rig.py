@@ -455,6 +455,74 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     def state_file(self) -> Path:
         return self.tmp / "cache" / "demo" / "run" / "state.json"
 
+    def make_worktree(self, tree: Path, name: str) -> Path:
+        path = self.tmp / "wt" / name
+        subprocess.run(["git", "-C", str(tree), "worktree", "add", "-q", str(path), "-b", f"wt-{name}"], check=True)
+        self.addCleanup(run_rig, "cleanup", cwd=path, env=self.env)
+        return path
+
+    def test_lane_name_defaults_to_worktree_dir(self):
+        lane_a = self.make_worktree(self.demo_checkout(), "lane-a")
+        r = run_rig("info", "run", cwd=lane_a, env=self.env)
+        self.assertEqual(r.stdout.strip(), str(self.tmp / "cache" / "demo" / "lanes" / "lane-a" / "run"), r.stderr)
+        r = run_rig("info", "lane", cwd=lane_a, env=self.env)
+        self.assertEqual(r.stdout.strip(), "lane-a", r.stderr)
+
+    def test_main_lane_keeps_legacy_paths(self):
+        tree = self.demo_checkout()
+        r = run_rig("info", "run", cwd=tree, env=self.env)
+        self.assertEqual(r.stdout.strip(), str(self.tmp / "cache" / "demo" / "run"), r.stderr)
+        r = run_rig("info", "lane", cwd=tree, env=self.env)
+        self.assertEqual(r.stdout.strip(), "main", r.stderr)
+
+    def test_lane_flag_overrides_name(self):
+        tree = self.demo_checkout()
+        r = run_rig("info", "run", "--lane", "x", cwd=tree, env=self.env)
+        self.assertTrue(r.stdout.strip().endswith("lanes/x/run"), r.stdout + r.stderr)
+
+    def test_lane_flag_rejects_bad_name(self):
+        tree = self.demo_checkout()
+        r = run_rig("info", "--lane", "../x", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("must be one dir name", r.stderr)
+
+    def test_worktree_named_main_needs_lane_flag(self):
+        main = self.make_worktree(self.demo_checkout(), "main")
+        r = run_rig("info", cwd=main, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("pass --lane NAME", r.stderr)
+        r = run_rig("info", "lane", "--lane", "m2", cwd=main, env=self.env)
+        self.assertEqual(r.stdout.strip(), "m2", r.stderr)
+
+    def test_lane_name_allows_plus(self):
+        tree = self.make_worktree(self.demo_checkout(), "feat+lanes")
+        r = run_rig("info", "lane", cwd=tree, env=self.env)
+        self.assertEqual(r.stdout.strip(), "feat+lanes", r.stderr)
+
+    def test_evidence_latest_is_per_lane(self):
+        lane_a = self.make_worktree(self.run_checkout(), "lane-a")
+        r = run_rig("up", "--run", "r1", cwd=lane_a, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        evidence = self.tmp / "cache" / "demo" / "lanes" / "lane-a" / "evidence"
+        self.assertEqual((evidence / "latest").resolve(), (evidence / "r1").resolve())
+        self.assertFalse((self.tmp / "cache" / "demo" / "evidence" / "latest").exists())
+
+    def test_logs_reads_lane_run_dir(self):
+        lane_a = self.make_worktree(self.run_checkout('env = { PYTHONUNBUFFERED = "1" }\n'), "lane-a")
+        r = run_rig("up", cwd=lane_a, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue((self.tmp / "cache" / "demo" / "lanes" / "lane-a" / "run" / "app.log").is_file())
+        r = run_rig("logs", cwd=lane_a, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Serving HTTP", r.stdout)
+
+    def test_state_without_lane_reads_as_main_slot_0(self):
+        self.write_state_file("UP", 99999)
+        rig = load_rig()
+        with mock.patch.dict(os.environ, self.env):
+            state = rig.read_state(rig.Lane("demo", "main"))
+        self.assertEqual((state.lane, state.slot), ("main", 0))
+
     def test_up_doctor_cleanup_round_trip(self):
         tree = self.run_checkout()
         r = run_rig("up", cwd=tree, env=self.env)

@@ -57,6 +57,9 @@ def cache_root() -> Path:
     return Path(os.environ.get("RIG_CACHE_DIR", "~/.cache/rig")).expanduser()
 
 
+MAIN_LANE = "main"
+
+
 def docker_bin() -> str:
     return os.environ.get("RIG_DOCKER", "docker")
 
@@ -67,6 +70,7 @@ class Checkout:
     repo: str
     branch: str
     head: str
+    main: bool = True
 
 
 def _git(cwd: Path, *args: str) -> str | None:
@@ -90,6 +94,7 @@ def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
         repo=Path(common).parent.name,
         branch=_git(start, "rev-parse", "--abbrev-ref", "HEAD") or "-",
         head=_git(start, "rev-parse", "--short", "HEAD") or "-",
+        main=Path(tree).resolve() == Path(common).parent.resolve(),
     )
 
 
@@ -337,13 +342,13 @@ VENV_LATER = "{venv}"
 
 
 def placeholders(cfg: Config, checkout: Checkout, deadline: float | None = None,
-                 venv: bool = True) -> dict[str, str]:
-    state = cache_root() / cfg.repo
+                 venv: bool = True, lane: str = MAIN_LANE) -> dict[str, str]:
+    paths = Lane(cfg.repo, lane)
     ctx = {
         "tree": str(checkout.tree),
         "skill": str(cfg.skill_dir),
-        "run": str(state / "run"),
-        "evidence": str(state / "evidence" / "check"),
+        "run": str(paths.run_dir),
+        "evidence": str(paths.evidence_dir / "check"),
         "mode": cfg.default_mode,
         **{f"port.{k}": str(v) for k, v in cfg.ports.items()},
     }
@@ -487,6 +492,11 @@ class Ctx:
     checkout: Checkout
     config: Config
     args: argparse.Namespace
+    lane: str = MAIN_LANE
+
+    @property
+    def paths(self) -> Lane:
+        return Lane(self.config.repo, self.lane)
 
 
 def no_args(parser: argparse.ArgumentParser) -> None:
@@ -578,6 +588,8 @@ class RunState:
     started: str
     failure: dict | None = None
     rig_pid: int | None = None
+    lane: str = MAIN_LANE
+    slot: int = 0
 
 
 def phase_name(phase: Phase | None) -> str:
@@ -590,16 +602,35 @@ def move(state: RunState | None, to: Phase | None) -> None:
         raise StateError(f"the run cannot move from {phase_name(start)} to {phase_name(to)}", "run rig cleanup")
 
 
-def state_dir(repo: str) -> Path:
-    return cache_root() / repo
+@dataclass(frozen=True)
+class Lane:
+    repo: str
+    name: str
+
+    @property
+    def root(self) -> Path:
+        repo = cache_root() / self.repo
+        return repo if self.name == MAIN_LANE else repo / "lanes" / self.name
+
+    @property
+    def run_dir(self) -> Path:
+        return self.root / "run"
+
+    @property
+    def state_path(self) -> Path:
+        return self.run_dir / "state.json"
+
+    @property
+    def evidence_dir(self) -> Path:
+        return self.root / "evidence"
+
+    @property
+    def start_lock(self) -> Path:
+        return self.root / "start.lock"
 
 
-def state_path(repo: str) -> Path:
-    return state_dir(repo) / "run" / "state.json"
-
-
-def read_state(repo: str) -> RunState | None:
-    path = state_path(repo)
+def read_state(lane: Lane) -> RunState | None:
+    path = lane.state_path
     if not path.is_file():
         return None
     try:
@@ -614,8 +645,8 @@ def read_state(repo: str) -> RunState | None:
         raise StateError(f"{path} is not a run state: {e}", "run rig cleanup") from e
 
 
-def write_state(state: RunState) -> None:
-    path = state_path(state.repo)
+def write_state(lane: Lane, state: RunState) -> None:
+    path = lane.state_path
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name("state.json.tmp")
     tmp.write_text(json.dumps({**asdict(state), "phase": state.phase.value}), encoding="utf-8")
@@ -743,7 +774,7 @@ def tail(path: Path, n: int) -> str:
 def run_ctx(cfg: Config, state: RunState, deadline: float | None = None) -> dict[str, str]:
     checkout = Checkout(Path(state.tree), state.repo, state.branch, state.head)
     ports = {f"port.{k}": str(v) for k, v in state.ports.items()}
-    return {**placeholders(cfg, checkout, deadline=deadline), **ports,
+    return {**placeholders(cfg, checkout, deadline=deadline, lane=state.lane), **ports,
             "base": state.base, "mode": state.mode, "evidence": state.evidence}
 
 
@@ -773,6 +804,26 @@ def run_name(name: str) -> str:
     return name
 
 
+def lane_name(name: str) -> str:
+    if name == "lanes":
+        raise argparse.ArgumentTypeError(f"{name!r} must be one dir name, not lanes")
+    return run_name(name)
+
+
+def current_lane(checkout: Checkout, flag: str | None) -> str:
+    if flag is not None:
+        return flag
+    if checkout.main:
+        return MAIN_LANE
+    try:
+        name = lane_name(checkout.tree.name)
+    except argparse.ArgumentTypeError as e:
+        raise RigError(f"worktree dir {checkout.tree.name}: {e}", "pass --lane NAME") from e
+    if name == MAIN_LANE:
+        raise RigError(f"worktree dir {checkout.tree} has the name of lane {MAIN_LANE}", "pass --lane NAME")
+    return name
+
+
 def up_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--mode", help="the mode from rig.toml (default: default_mode)")
     parser.add_argument("--run", type=run_name, help="the evidence dir name (default: a timestamp)")
@@ -785,11 +836,11 @@ def up(ctx: Ctx) -> Result:
         raise invalid(cfg, problems)
     mode = pick_mode(cfg, ctx.args.mode)
     run = ctx.args.run or datetime.now().strftime("%Y%m%dT%H%M%S")
-    root = state_dir(cfg.repo)
-    evidence = root / "evidence" / run
-    base_ctx = placeholders(cfg, checkout, venv=cfg.deps is None)
+    lane = ctx.paths
+    evidence = lane.evidence_dir / run
+    base_ctx = placeholders(cfg, checkout, venv=cfg.deps is None, lane=lane.name)
     if ctx.args.dry_run:
-        tctx, env, compose_up, steps = launch(cfg, checkout, mode, evidence, base_ctx)
+        tctx, env, compose_up, steps = launch(cfg, checkout, mode, evidence, base_ctx, lane.name)
         lines = [f"{s.name}: cd {shlex.quote(expand(s.cwd, base_ctx))} && {shlex.join(expand(t, base_ctx) for t in s.cmd)}"
                  for s in ((cfg.deps.check, cfg.deps.sync) if cfg.deps else ())]
         lines += ([f"compose: {shlex.join(compose_up)}"] if compose_up else []) + [
@@ -797,15 +848,16 @@ def up(ctx: Ctx) -> Result:
         ]
         return Result(0, {"commands": lines}, "\n".join(lines))
 
+    root = cache_root() / cfg.repo
     root.mkdir(parents=True, exist_ok=True)
     with (root / "up.lock").open("a") as lock:
         # Hold the lock from the state read to the STARTING write, so a parallel up sees STARTING.
         fcntl.flock(lock, fcntl.LOCK_EX)
-        state = read_state(cfg.repo)
+        state = read_state(lane)
         if state is not None:
             if not is_dead(state):
                 raise already_up(state)
-            recover(cfg, state)
+            recover(cfg, lane, state)
         for name, port in cfg.ports.items():
             owner = port_owner(port)
             if owner:
@@ -817,20 +869,21 @@ def up(ctx: Ctx) -> Result:
         state = RunState(
             phase=Phase.STARTING, repo=cfg.repo, tree=str(checkout.tree), branch=checkout.branch, head=checkout.head,
             mode=mode.name, pid=None, ports=cfg.ports, base=base_ctx["base"], evidence=str(evidence),
-            started=datetime.now().isoformat(timespec="seconds"), rig_pid=os.getpid(),
+            started=datetime.now().isoformat(timespec="seconds"), rig_pid=os.getpid(), lane=lane.name,
         )
-        write_state(state)
+        write_state(lane, state)
     try:
         prepare_deps(cfg, base_ctx)
-        tctx, env, compose_up, steps = launch(cfg, checkout, mode, evidence, None)
-        return start(cfg, state, tctx, env, compose_up, steps, evidence, run)
+        tctx, env, compose_up, steps = launch(cfg, checkout, mode, evidence, None, lane.name)
+        return start(cfg, lane, state, tctx, env, compose_up, steps, evidence, run)
     except (RigError, OSError) as e:
-        record_failure(cfg.repo, e)
+        record_failure(lane, e)
         raise
 
 
-def launch(cfg: Config, checkout: Checkout, mode: Mode, evidence: Path, ctx: dict[str, str] | None) -> tuple:
-    tctx = {**(ctx or placeholders(cfg, checkout)), "mode": mode.name, "evidence": str(evidence)}
+def launch(cfg: Config, checkout: Checkout, mode: Mode, evidence: Path, ctx: dict[str, str] | None,
+           lane: str) -> tuple:
+    tctx = {**(ctx or placeholders(cfg, checkout, lane=lane)), "mode": mode.name, "evidence": str(evidence)}
     env = app_env(cfg, mode, tctx)
     compose_up = [*compose_argv(cfg, "up"), "up", "-d", "--wait", *cfg.compose_services] if cfg.compose_project else None
     steps = [(s, [expand(t, tctx) for t in s.cmd], expand(s.cwd, tctx)) for s in (*cfg.setup, mode.app or cfg.app)]
@@ -876,28 +929,28 @@ def is_dead(state: RunState) -> bool:
     return state.pid is None or not alive(state.pid)
 
 
-def recover(cfg: Config, state: RunState) -> None:
+def recover(cfg: Config, lane: Lane, state: RunState) -> None:
     why = {Phase.FAILED: "failed startup", Phase.STARTING: "interrupted startup", Phase.UP: "app that exited"}
     print(f"previous run: recovering {why[state.phase]}", file=sys.stderr)
     kept = Path(state.evidence) / "run"
-    shutil.copytree(state_dir(cfg.repo) / "run", kept, dirs_exist_ok=True,
+    shutil.copytree(lane.run_dir, kept, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("state.json*"))
-    tear_down(cfg, state)
+    tear_down(cfg, lane, state)
     print(f"previous run: logs kept at {kept}", file=sys.stderr)
 
 
-def record_failure(repo: str, e: RigError | OSError) -> None:
-    state = read_state(repo)
+def record_failure(lane: Lane, e: RigError | OSError) -> None:
+    state = read_state(lane)
     if state is None or state.phase is not Phase.STARTING:
         return
     step, code, log = (e.step, e.exit_code, e.log) if isinstance(e, StartFailed) else (None, None, None)
     failure = {"step": step, "exit_code": code, "error": e.msg if isinstance(e, RigError) else str(e),
                "log": str(log) if log else None}
     move(state, Phase.FAILED)
-    write_state(replace(state, phase=Phase.FAILED, failure=failure))
+    write_state(lane, replace(state, phase=Phase.FAILED, failure=failure))
 
 
-def start(cfg: Config, state: RunState, tctx: dict[str, str], env: dict[str, str], compose_up: list[str] | None,
+def start(cfg: Config, lane: Lane, state: RunState, tctx: dict[str, str], env: dict[str, str], compose_up: list[str] | None,
           steps: list, evidence: Path, run: str) -> Result:
     if compose_up:
         r = subprocess.run(compose_up, capture_output=True, text=True)
@@ -924,7 +977,7 @@ def start(cfg: Config, state: RunState, tctx: dict[str, str], env: dict[str, str
     with app_log.open("w") as out:
         proc = spawn(app, app_argv, app_cwd, env, out)
     state = replace(state, pid=proc.pid)
-    write_state(state)
+    write_state(lane, state)
     deadline = time.monotonic() + cfg.ready_timeout
     while failing := not_ready(cfg, tctx, deadline):
         if proc.poll() is not None:
@@ -942,17 +995,17 @@ def start(cfg: Config, state: RunState, tctx: dict[str, str], env: dict[str, str
                           "then stop the process above and rig cleanup", app.name, None, app_log)
     move(state, Phase.UP)
     state = replace(state, phase=Phase.UP)
-    write_state(state)
+    write_state(lane, state)
     data = {"pid": proc.pid, "base": state.base, "mode": state.mode, "evidence": str(evidence)}
     return Result(0, data, "ready " + " ".join(f"{k}={v}" for k, v in data.items()))
 
 
-def require_up(repo: str) -> RunState:
-    state = read_state(repo)
+def require_up(lane: Lane) -> RunState:
+    state = read_state(lane)
     if state is None:
-        raise RigError(f"no run of {repo} is up", "rig up")
+        raise RigError(f"no run of {lane.repo} is up", "rig up")
     if state.phase is not Phase.UP:
-        raise RigError(f"the run of {repo} is {state.phase.value}, not UP", "rig cleanup, then rig up")
+        raise RigError(f"the run of {lane.repo} is {state.phase.value}, not UP", "rig cleanup, then rig up")
     return state
 
 
@@ -966,17 +1019,17 @@ def failed_start(state: RunState) -> RigError:
 
 
 def doctor(ctx: Ctx) -> Result:
-    cfg = ctx.config
-    current = read_state(cfg.repo)
+    cfg, lane = ctx.config, ctx.paths
+    current = read_state(lane)
     if current is not None and current.phase is Phase.FAILED:
         raise failed_start(current)
     if current is not None and current.phase is Phase.STARTING and current.rig_pid is not None:
         if not alive(current.rig_pid):
             raise RigError(f"the start of {current.repo} was interrupted: rig up pid {current.rig_pid} is gone\n"
-                           f"log: {state_dir(current.repo) / 'run'}", "rig up (it recovers the interrupted run)")
+                           f"log: {lane.run_dir}", "rig up (it recovers the interrupted run)")
         raise RigError(f"the run of {current.repo} is still starting (rig up pid {current.rig_pid})",
                        "wait for rig up to finish")
-    state = require_up(cfg.repo)
+    state = require_up(lane)
     port = state.ports["app"]
     if state.pid is None or not alive(state.pid):
         raise RigError(f"app pid {state.pid} is not running", "read run/app.log, then rig cleanup and rig up")
@@ -991,19 +1044,19 @@ def doctor(ctx: Ctx) -> Result:
     return Result(0, data, f"doctor ok {fields}" + "".join(f" {p.name}=ok" for p in cfg.doctor))
 
 
-def evidence_kept(repo: str, state: RunState | None) -> Path:
+def evidence_kept(lane: Lane, state: RunState | None) -> Path:
     if state is not None:
         return Path(state.evidence)
-    latest = state_dir(repo) / "evidence" / "latest"
+    latest = lane.evidence_dir / "latest"
     return latest.resolve() if latest.exists() else latest.parent
 
 
-def teardown_plan(cfg: Config, state: RunState | None) -> tuple[bool, list[str] | None, list[str]]:
+def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> tuple[bool, list[str] | None, list[str]]:
     pid = state.pid if state else None
     port = (state.ports if state else cfg.ports)["app"]
     kill = pid is not None and alive(pid) and (state.phase is not Phase.UP or owns_port(pid, port))
     compose_down = [*compose_argv(cfg, "cleanup"), "down", "-v", "--remove-orphans"] if cfg.compose_project else None
-    run_dir = state_dir(cfg.repo) / "run"
+    run_dir = lane.run_dir
     lines = [f"stop pid {pid}" if kill else "no app pid" if pid is None else
              f"skip pid {pid}: it is not running, or it does not own port {port}"]
     lines += [f"compose: {shlex.join(compose_down)}"] if compose_down else []
@@ -1011,10 +1064,10 @@ def teardown_plan(cfg: Config, state: RunState | None) -> tuple[bool, list[str] 
     return kill, compose_down, lines
 
 
-def tear_down(cfg: Config, state: RunState | None) -> list[str]:
-    kill, compose_down, lines = teardown_plan(cfg, state)
+def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
+    kill, compose_down, lines = teardown_plan(cfg, lane, state)
     pid = state.pid if state else None
-    run_dir = state_dir(cfg.repo) / "run"
+    run_dir = lane.run_dir
     denied = False
     if kill:
         try:
@@ -1035,18 +1088,18 @@ def tear_down(cfg: Config, state: RunState | None) -> list[str]:
 
 
 def cleanup(ctx: Ctx) -> Result:
-    cfg = ctx.config
+    cfg, lane = ctx.config, ctx.paths
     try:
-        state = read_state(cfg.repo)
+        state = read_state(lane)
     except StateError:
         state = None
     if ctx.args.dry_run:
-        lines = teardown_plan(cfg, state)[2]
+        lines = teardown_plan(cfg, lane, state)[2]
         return Result(0, {"commands": lines}, "\n".join(lines))
-    lines = tear_down(cfg, state)
+    lines = tear_down(cfg, lane, state)
     ports = state.ports if state else cfg.ports
     busy = [f"port {p} is still in use:\n{owner}" for p in ports.values() if (owner := port_owner(p))]
-    kept = evidence_kept(cfg.repo, state)
+    kept = evidence_kept(lane, state)
     text = [*lines, *busy, f"evidence kept at {kept}"]
     if busy:
         raise RigError("\n".join(text), "stop each process that lsof names above, then rig cleanup")
@@ -1058,15 +1111,15 @@ def info_args(parser: argparse.ArgumentParser) -> None:
 
 
 def info(ctx: Ctx) -> Result:
-    cfg, checkout = ctx.config, ctx.checkout
-    state = read_state(cfg.repo)
+    cfg, checkout, lane = ctx.config, ctx.checkout, ctx.paths
+    state = read_state(lane)
     data = {
-        "repo": cfg.repo, "tree": str(checkout.tree), "branch": checkout.branch, "head": checkout.head,
+        "repo": cfg.repo, "lane": lane.name, "tree": str(checkout.tree), "branch": checkout.branch, "head": checkout.head,
         "config": str(cfg.skill_dir / "rig.toml"), "phase": phase_name(state.phase if state else None),
         "run_tree": state.tree if state else None, "pid": state.pid if state else None,
         "mode": state.mode if state else None, "base": state.base if state else None,
         "ports": state.ports if state else cfg.ports,
-        "run": str(state_dir(cfg.repo) / "run"), "evidence": str(evidence_kept(cfg.repo, state)),
+        "run": str(lane.run_dir), "evidence": str(evidence_kept(lane, state)),
     }
     field = ctx.args.field
     if field is None:
@@ -1117,11 +1170,11 @@ def db(ctx: Ctx) -> Result:
     cfg, sql, proof = ctx.config, ctx.args.sql, ctx.args.proof
     if cfg.db is None:
         raise RigError("rig.toml has no db step", "add db = { name, cmd } to rig.toml; cmd is the args after compose")
-    tctx = placeholders(cfg, ctx.checkout)
+    tctx = placeholders(cfg, ctx.checkout, lane=ctx.lane)
     argv = [*compose_argv(cfg, "db"), *(expand(t, tctx) for t in cfg.db.cmd), sql]
     if ctx.args.dry_run:
         return Result(0, {"commands": [shlex.join(argv)]}, shlex.join(argv))
-    state = require_up(cfg.repo) if proof else None
+    state = require_up(ctx.paths) if proof else None
     try:
         r = subprocess.run(argv, capture_output=True, text=True)
     except OSError as e:
@@ -1163,7 +1216,7 @@ def header_block(headers: list[tuple[str, str]]) -> str:
 
 def call(ctx: Ctx) -> Result:
     cfg, args = ctx.config, ctx.args
-    state = require_up(cfg.repo)
+    state = require_up(ctx.paths)
     if args.dry_run:
         command = f"{args.method.upper()} {state.base}{args.path}"
         return Result(0, {"commands": [command]}, command)
@@ -1188,7 +1241,7 @@ OPENAPI_METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "
 
 def routes(ctx: Ctx) -> Result:
     cfg = ctx.config
-    tctx = placeholders(cfg, ctx.checkout)
+    tctx = placeholders(cfg, ctx.checkout, lane=ctx.lane)
     url = tctx["base"] + expand(cfg.openapi, tctx)
     status, _, body = send(urllib.request.Request(url, headers=call_headers(cfg, tctx)))
     try:
@@ -1221,7 +1274,7 @@ def publish(ctx: Ctx) -> Result:
     cfg, args = ctx.config, ctx.args
     if cfg.publish is None:
         raise RigError("publish: rig.toml has no publish step", "add publish = { name, cmd } to rig.toml")
-    state = require_up(cfg.repo)
+    state = require_up(ctx.paths)
     tctx = run_ctx(cfg, state)
     payload = Path(args.file).expanduser().resolve()
     argv = [*(expand(t, tctx) for t in cfg.publish.cmd), str(payload)]
@@ -1260,10 +1313,10 @@ def parse_queues(out: str) -> list[dict]:
     return rows
 
 
-def read_queues(cfg: Config, deadline: float | None = None) -> list[dict]:
+def read_queues(cfg: Config, lane: Lane, deadline: float | None = None) -> list[dict]:
     if cfg.queues is None:
         raise RigError("rig.toml has no queues step", "add queues = { name, cmd } to rig.toml; cmd is the args after compose")
-    state = require_up(cfg.repo)
+    state = require_up(lane)
     tctx = run_ctx(cfg, state, deadline=deadline)
     argv = [*compose_argv(cfg, "queues"), *(expand(t, tctx) for t in cfg.queues.cmd)]
     timeout = None if deadline is None else deadline - time.monotonic()
@@ -1283,7 +1336,7 @@ def read_queues(cfg: Config, deadline: float | None = None) -> list[dict]:
 
 
 def queues(ctx: Ctx) -> Result:
-    rows = read_queues(ctx.config)
+    rows = read_queues(ctx.config, ctx.paths)
     text = "\n".join(f"{q['name']}\t{q['ready']}\t{q['unacked']}\t{q['consumers']}" for q in rows)
     return Result(0, rows, text)
 
@@ -1301,7 +1354,7 @@ def wait_settle(ctx: Ctx) -> Result:
         if remaining <= 0:
             break
         try:
-            rows = read_queues(cfg, deadline=deadline)
+            rows = read_queues(cfg, ctx.paths, deadline=deadline)
         except subprocess.TimeoutExpired as e:
             raise RigError(f"queues did not settle after {timeout}s: {', '.join(cfg.settle_queues)} (queue poll timed out)",
                            "rig logs --grep error") from e
@@ -1323,9 +1376,10 @@ def wait_settle(ctx: Ctx) -> Result:
 def logs(ctx: Ctx) -> Result:
     if ctx.args.lines < 0:
         raise RigError("logs --lines must be nonnegative", "use rig logs --lines 50")
-    if read_state(ctx.config.repo) is None:
+    lane = ctx.paths
+    if read_state(lane) is None:
         raise RigError(f"no run of {ctx.config.repo} is up", "rig up")
-    lines = tail(state_dir(ctx.config.repo) / "run" / "app.log", ctx.args.lines).splitlines() if ctx.args.lines else []
+    lines = tail(lane.run_dir / "app.log", ctx.args.lines).splitlines() if ctx.args.lines else []
     if ctx.args.grep:
         lines = [line for line in lines if ctx.args.grep in line]
     text = "\n".join(lines)
@@ -1378,6 +1432,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    common.add_argument("--lane", type=lane_name, help="the run identity (default: the worktree dir name, or main)")
     sub = parser.add_subparsers(metavar="<command>", required=True)
     for c in COMMANDS.values():
         p = sub.add_parser(
@@ -1409,7 +1464,8 @@ def main(argv: list[str]) -> int:
     try:
         checkout = resolve_checkout(Path.cwd(), os.environ.get("RIG_REPO"))
         config = load_config(verify_root() / checkout.repo)
-        return emit(args.command.run(Ctx(checkout, config, args)), args.json)
+        lane = current_lane(checkout, args.lane)
+        return emit(args.command.run(Ctx(checkout, config, args, lane)), args.json)
     except (RigError, OSError) as e:
         if isinstance(e, OSError):
             e = RigError(
