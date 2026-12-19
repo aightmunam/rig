@@ -843,11 +843,27 @@ def lane_states(repo: str) -> list[tuple[Lane, RunState]]:
     return [(lane, state) for lane in repo_lanes(repo) if (state := read_state(lane)) is not None]
 
 
+def readable_lane_states(repo: str) -> list[tuple[Lane, RunState]]:
+    found = []
+    for lane in repo_lanes(repo):
+        with contextlib.suppress(StateError):
+            if (state := read_state(lane)) is not None:
+                found.append((lane, state))
+    return found
+
+
 def stateless_slot(lane: Lane) -> int | None:
-    others = (read_state(other) for other in repo_lanes(lane.repo) if other != lane)
-    if lane.name != MAIN_LANE or any(s is not None and s.slot == 0 for s in others):
+    if lane.name != MAIN_LANE or any(slot_zero_maybe_held(other) for other in repo_lanes(lane.repo) if other != lane):
         return None
     return 0
+
+
+def slot_zero_maybe_held(lane: Lane) -> bool:
+    try:
+        state = read_state(lane)
+    except StateError:
+        return True
+    return state is not None and state.slot == 0
 
 
 def max_runs_reached(cfg: Config, leases: list[Lease]) -> RigError:
@@ -1132,7 +1148,7 @@ def require_up(ctx: Ctx) -> RunState:
     lane = ctx.paths
     state = read_state(lane)
     if state is None:
-        names = [other.name for other, s in lane_states(lane.repo) if other != lane and is_live(other, s)]
+        names = [other.name for other, s in readable_lane_states(lane.repo) if other != lane and is_live(other, s)]
         if not names:
             raise RigError(f"no run of {lane.repo} is up", "rig up")
         raise RigError(f"no run of {lane.repo} is up in lane {lane.name} (up lanes: {', '.join(names)})",
@@ -1268,7 +1284,7 @@ def info(ctx: Ctx) -> Result:
         "ports": state.ports if state else cfg.ports, "slot": state.slot if state else None,
         "run": str(lane.run_dir), "evidence": str(evidence_kept(lane, state)),
         "lanes": [{"lane": other.name, "slot": s.slot, "phase": s.phase.value.lower(), "tree": s.tree}
-                  for other, s in lane_states(cfg.repo)],
+                  for other, s in readable_lane_states(cfg.repo)],
     }
     field = ctx.args.field
     if field is None:

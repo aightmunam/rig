@@ -661,6 +661,19 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             {"lane": "lane-b", "slot": 1, "phase": "up", "tree": str(lane_b.resolve())},
         ])
 
+    def test_info_and_require_up_skip_bad_lane_state(self):
+        lane_a, lane_b = self.two_lanes()
+        self.up_ok(lane_a)
+        bad = self.tmp / "cache" / "demo" / "lanes" / "lane-c" / "run" / "state.json"
+        bad.parent.mkdir(parents=True)
+        bad.write_text("{not json", encoding="utf-8")
+        r = run_rig("info", "--json", "lanes", cwd=lane_a, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([entry["lane"] for entry in json.loads(r.stdout)["lanes"]], ["lane-a"])
+        r = run_rig("doctor", cwd=lane_b, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("up lanes: lane-a", r.stderr)
+
     def test_require_up_names_up_lanes(self):
         lane_a, _ = self.two_lanes()
         self.up_ok(lane_a)
