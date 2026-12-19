@@ -615,6 +615,18 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             self.assertEqual(json.loads((lanes / name / "run" / "state.json").read_text())["lane"], name)
         self.assertFalse(self.state_file.exists())
 
+    def test_bad_state_in_other_lane_names_its_cleanup(self):
+        lane_a, lane_b = self.two_lanes()
+        bad = self.tmp / "cache" / "demo" / "lanes" / "lane-a" / "run" / "state.json"
+        bad.parent.mkdir(parents=True)
+        bad.write_text("{not json", encoding="utf-8")
+        r = run_rig("up", cwd=lane_b, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("rig cleanup --lane lane-a", r.stderr)
+        r = run_rig("cleanup", "--lane", "lane-a", cwd=lane_b, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.up_ok(lane_b)
+
     def test_cleanup_in_one_lane_leaves_other_up(self):
         lane_a, lane_b = self.two_lanes()
         self.up_ok(lane_a)

@@ -651,7 +651,8 @@ def read_state(lane: Lane) -> RunState | None:
             raise TypeError(f"ports {state.ports!r} has no integer app port")
         return state
     except (ValueError, TypeError, KeyError) as e:
-        raise StateError(f"{path} is not a run state: {e}", "run rig cleanup") from e
+        fix = "run rig cleanup" if lane.name == MAIN_LANE else f"run rig cleanup --lane {lane.name}"
+        raise StateError(f"{path} is not a run state: {e}", fix) from e
 
 
 def write_state(lane: Lane, state: RunState) -> None:
