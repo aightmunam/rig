@@ -907,6 +907,18 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         with self.assertRaises(ProcessLookupError):
             os.kill(child, 0)
 
+    def test_cleanup_skips_recorded_pid_that_another_process_reuses(self):
+        tree = self.run_checkout()
+        other = subprocess.Popen(["sleep", "300"])
+        self.addCleanup(kill_quietly, other.pid)
+        self.write_state_file("STARTING", other.pid)
+        record = {"pid": other.pid, "name": "http", "started": "Thu Jan  1 00:00:00 1970"}
+        (self.state_file.parent / "app.pid").write_text(json.dumps(record), encoding="utf-8")
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"skip pid {other.pid}: another process has this pid now", r.stdout)
+        self.assertIsNone(other.poll())
+
     def write_lane_state(self, name: str, phase: str, pid: int | None, slot: int) -> Path:
         path = self.tmp / "cache" / "demo" / "lanes" / name / "run" / "state.json"
         path.parent.mkdir(parents=True)

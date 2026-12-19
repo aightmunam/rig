@@ -940,6 +940,30 @@ def spawn(step: Step, argv: list[str], cwd: str, env: dict[str, str], out) -> su
 
 
 SETUP_PID = "setup.pid"
+APP_PID = "app.pid"
+
+
+def process_started(pid: int) -> str | None:
+    """The start time of pid, as ps prints it, or None. With the pid it names one process, also after pid reuse."""
+    r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+    return " ".join(r.stdout.split()) or None if r.returncode == 0 else None
+
+
+def record_process(path: Path, pid: int, name: str) -> None:
+    path.write_text(json.dumps({"pid": pid, "name": name, "started": process_started(pid)}), encoding="utf-8")
+
+
+def recorded_process(path: Path) -> dict | None:
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) and type(record.get("pid")) is int else None
+
+
+def is_recorded(record: dict) -> bool:
+    """True when the recorded pid still runs the process that rig started, not a later process with the same pid."""
+    return record.get("started") is None or process_started(record["pid"]) == " ".join(str(record["started"]).split())
 
 
 def run_step(step: Step, argv: list[str], cwd: str, env: dict[str, str], log: Path) -> int:
@@ -947,19 +971,17 @@ def run_step(step: Step, argv: list[str], cwd: str, env: dict[str, str], log: Pa
     record = log.parent / SETUP_PID
     with log.open("w") as out:
         proc = spawn(step, argv, cwd, env, out)
-    record.write_text(f"{proc.pid} {step.name}\n", encoding="utf-8")
+    record_process(record, proc.pid, step.name)
     code = proc.wait()
     record.unlink(missing_ok=True)
     return code
 
 
 def running_setup(lane: Lane) -> tuple[int, str] | None:
-    try:
-        pid, name = (lane.run_dir / SETUP_PID).read_text(encoding="utf-8").split(maxsplit=1)
-        pgid = int(pid)
-    except (OSError, ValueError):
+    record = recorded_process(lane.run_dir / SETUP_PID)
+    if record is None or not alive(record["pid"], group=True) or not is_recorded(record):
         return None
-    return (pgid, name.strip()) if alive(pgid, group=True) else None
+    return record["pid"], str(record.get("name", "?"))
 
 
 def run_name(name: str) -> str:
@@ -1214,6 +1236,7 @@ def start(cfg: Config, lane: Lane, state: RunState, tctx: dict[str, str], env: d
     app_log = run_dir / "app.log"
     with app_log.open("w") as out:
         proc = spawn(app, app_argv, app_cwd, env, out)
+    record_process(run_dir / APP_PID, proc.pid, app.name)
     state = replace(state, pid=proc.pid)
     write_state(lane, state)
     deadline = time.monotonic() + cfg.ready_timeout
@@ -1310,7 +1333,9 @@ class TeardownPlan(NamedTuple):
 def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPlan:
     pid = state.pid if state else None
     port = (state.ports if state else cfg.ports)["app"]
-    kill = pid is not None and alive(pid) and (state.phase is not Phase.UP or owns_port(pid, port))
+    record = recorded_process(lane.run_dir / APP_PID)
+    reused = pid is not None and record is not None and record["pid"] == pid and alive(pid) and not is_recorded(record)
+    kill = pid is not None and alive(pid) and not reused and (state.phase is not Phase.UP or owns_port(pid, port))
     slot = state.slot if state else stateless_slot(lane)
     compose_down = ([*compose_argv(cfg, "cleanup", slot), "down", "-v", "--remove-orphans"]
                     if cfg.compose_project and slot is not None else None)
@@ -1318,6 +1343,7 @@ def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPl
     setup = running_setup(lane)
     lines = [f"stop setup step {setup[1]} pid {setup[0]}"] if setup else []
     lines += [f"stop pid {pid}" if kill else "no app pid" if pid is None else
+              f"skip pid {pid}: another process has this pid now (rig started its app at {record['started']})" if reused else
              f"skip pid {pid}: it is not running, or it does not own port {port}"]
     lines += [f"compose: {shlex.join(compose_down)}"] if compose_down else []
     lines += [f"remove {run_dir}"]
