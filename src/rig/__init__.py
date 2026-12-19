@@ -839,9 +839,9 @@ def owns_port(pid: int, port: int) -> bool:
     return str(pid) in r.stdout.split()
 
 
-def alive(pid: int) -> bool:
+def alive(pid: int, group: bool = False) -> bool:
     try:
-        os.kill(pid, 0)
+        (os.killpg if group else os.kill)(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
@@ -852,14 +852,15 @@ def alive(pid: int) -> bool:
 KILL_WAIT = 10
 
 
-def stop(pid: int) -> None:
+def stop(pid: int, group: bool = False) -> None:
+    send = os.killpg if group else os.kill
     try:
-        os.kill(pid, signal.SIGTERM)
+        send(pid, signal.SIGTERM)
         deadline = time.monotonic() + KILL_WAIT
-        while alive(pid) and time.monotonic() < deadline:
+        while alive(pid, group) and time.monotonic() < deadline:
             time.sleep(0.1)
-        if alive(pid):
-            os.kill(pid, signal.SIGKILL)
+        if alive(pid, group):
+            send(pid, signal.SIGKILL)
     except ProcessLookupError:
         return
 
@@ -933,6 +934,29 @@ def spawn(step: Step, argv: list[str], cwd: str, env: dict[str, str], out) -> su
                                 stderr=subprocess.STDOUT, start_new_session=True)
     except OSError as e:
         raise RigError(f"step {step.name} did not start: {e}", f"fix the cmd or cwd of {step.name} in rig.toml") from e
+
+
+SETUP_PID = "setup.pid"
+
+
+def run_step(step: Step, argv: list[str], cwd: str, env: dict[str, str], log: Path) -> int:
+    """Run one step to its end. Until then run/setup.pid names its process group, so a teardown after a crash stops it."""
+    record = log.parent / SETUP_PID
+    with log.open("w") as out:
+        proc = spawn(step, argv, cwd, env, out)
+    record.write_text(f"{proc.pid} {step.name}\n", encoding="utf-8")
+    code = proc.wait()
+    record.unlink(missing_ok=True)
+    return code
+
+
+def running_setup(lane: Lane) -> tuple[int, str] | None:
+    try:
+        pid, name = (lane.run_dir / SETUP_PID).read_text(encoding="utf-8").split(maxsplit=1)
+        pgid = int(pid)
+    except (OSError, ValueError):
+        return None
+    return (pgid, name.strip()) if alive(pgid, group=True) else None
 
 
 def run_name(name: str) -> str:
@@ -1097,9 +1121,7 @@ def run_dep(step: Step, ctx: dict[str, str]) -> tuple[int, Path, list[str], str]
     run_dir = Path(ctx["run"])
     run_dir.mkdir(parents=True, exist_ok=True)
     log = run_dir / f"{step.name}.log"
-    with log.open("w") as out:
-        code = spawn(step, argv, cwd, dict(os.environ), out).wait()
-    return code, log, argv, cwd
+    return run_step(step, argv, cwd, dict(os.environ), log), log, argv, cwd
 
 
 def prepare_deps(cfg: Config, ctx: dict[str, str]) -> None:
@@ -1167,8 +1189,7 @@ def start(cfg: Config, lane: Lane, state: RunState, tctx: dict[str, str], env: d
     *setup, (app, app_argv, app_cwd) = steps
     for step, argv, cwd in setup:
         log = run_dir / f"{step.name}.log"
-        with log.open("w") as out:
-            code = spawn(step, argv, cwd, env, out).wait()
+        code = run_step(step, argv, cwd, env, log)
         if code != 0:
             raise StartFailed(f"setup step {step.name} exited {code}, last lines of {log}:\n{tail(log, 20)}",
                               "fix the step, then rig up", step.name, code, log)
@@ -1262,6 +1283,7 @@ def evidence_kept(lane: Lane, state: RunState | None) -> Path:
 
 
 class TeardownPlan(NamedTuple):
+    setup: tuple[int, str] | None
     kill: bool
     compose_down: list[str] | None
     lines: list[str]
@@ -1275,23 +1297,30 @@ def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPl
     compose_down = ([*compose_argv(cfg, "cleanup", slot), "down", "-v", "--remove-orphans"]
                     if cfg.compose_project and slot is not None else None)
     run_dir = lane.run_dir
-    lines = [f"stop pid {pid}" if kill else "no app pid" if pid is None else
+    setup = running_setup(lane)
+    lines = [f"stop setup step {setup[1]} pid {setup[0]}"] if setup else []
+    lines += [f"stop pid {pid}" if kill else "no app pid" if pid is None else
              f"skip pid {pid}: it is not running, or it does not own port {port}"]
     lines += [f"compose: {shlex.join(compose_down)}"] if compose_down else []
     lines += [f"remove {run_dir}"]
-    return TeardownPlan(kill, compose_down, lines)
+    return TeardownPlan(setup, kill, compose_down, lines)
 
 
 def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
-    kill, compose_down, lines = teardown_plan(cfg, lane, state)
+    setup, kill, compose_down, lines = teardown_plan(cfg, lane, state)
     pid = state.pid if state else None
     run_dir = lane.run_dir
-    denied = False
+    denied = []
+    if setup:
+        try:
+            stop(setup[0], group=True)
+        except PermissionError:
+            denied.append((f"setup step {setup[1]} pid", f"-{setup[0]}", setup[0]))
     if kill:
         try:
             stop(pid)
         except PermissionError:
-            denied = True
+            denied.append(("app pid", str(pid), pid))
     if compose_down:
         r = subprocess.run(compose_down, capture_output=True, text=True, env=compose_env(state.ports if state else cfg.ports))
         if r.returncode != 0:
@@ -1300,8 +1329,9 @@ def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
         move(state, None)
     shutil.rmtree(run_dir, ignore_errors=True)
     if denied:
-        raise RigError(f"no permission to stop app pid {pid}; compose is down and {run_dir} is removed",
-                       f"stop pid {pid} as its owner (sudo kill {pid}), then rig cleanup")
+        raise RigError(f"no permission to stop {' and '.join(f'{what} {n}' for what, _, n in denied)}; "
+                       f"compose is down and {run_dir} is removed",
+                       f"stop it as its owner (sudo kill -- {' '.join(arg for _, arg, _ in denied)}), then rig cleanup")
     return lines
 
 

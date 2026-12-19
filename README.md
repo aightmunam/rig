@@ -71,6 +71,7 @@ A lane is one run identity of a repo. Each worktree of a repo can have its own r
 - `max_runs` in `rig.toml` caps the lanes of a repo that are up at once. The default is `4`. It must be `1` or more.
 - When live lanes hold all slots, `up` stops with `max_runs N reached`. Run `rig cleanup --lane <name>`, or raise `max_runs`.
 - `cleanup` stops with `still starting` while `up` of that lane runs. Wait for `up`, or stop its pid.
+- After a crash of `up`, `cleanup` (and the next `up`) stops the setup step that still runs, with its whole process group.
 
 Each lane keeps its own files under `~/.cache/rig` (`RIG_CACHE_DIR`):
 

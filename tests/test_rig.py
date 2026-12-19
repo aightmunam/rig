@@ -870,6 +870,27 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         with self.assertRaises(ProcessLookupError):
             os.kill(app_pid, 0)
 
+    def test_cleanup_after_killed_rig_stops_running_setup_step(self):
+        child_file = self.tmp / "setup-child.pid"
+        script = f"sleep 300 & echo $! > '{child_file}'; wait"
+        tree = self.run_checkout(f'setup = [ {{ name = "slow", cmd = ["sh", "-c", "{script}"] }} ]\n')
+        rig = subprocess.Popen([*rig_cmd(), "up"], cwd=tree, env=self.env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(kill_quietly, rig.pid)
+        deadline = time.monotonic() + 20
+        while not child_file.is_file() or not child_file.read_text().strip():
+            self.assertLess(time.monotonic(), deadline, "setup step did not start")
+            time.sleep(0.1)
+        child = int(child_file.read_text())
+        self.addCleanup(kill_quietly, child)
+        os.kill(rig.pid, 9)
+        rig.wait()
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("stop setup step slow", r.stdout + r.stderr)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+
     def write_lane_state(self, name: str, phase: str, pid: int | None, slot: int) -> Path:
         path = self.tmp / "cache" / "demo" / "lanes" / name / "run" / "state.json"
         path.parent.mkdir(parents=True)
