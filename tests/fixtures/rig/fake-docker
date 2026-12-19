@@ -1,3 +1,6 @@
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
+if [ -n "${FAKE_DOCKER_ENV_LOG:-}" ]; then
+  { env | grep '^VERIFY_' | sort; printf -- '--\n'; } >> "$FAKE_DOCKER_ENV_LOG"
+fi
 exit 0

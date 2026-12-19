@@ -523,6 +523,131 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             state = rig.read_state(rig.Lane("demo", "main"))
         self.assertEqual((state.lane, state.slot), ("main", 0))
 
+    def slot_config(self):
+        self.demo_checkout('compose = { project = "verify-demo", file = "compose.yaml" }\n',
+                           replace={"ports = { app = 18999 }": "ports = { app = 18999, pg = 18432 }"})
+        rig = load_rig()
+        return rig, rig.load_config(self.tmp / "verify" / "demo")
+
+    def test_slot_ports_adds_stride(self):
+        rig, cfg = self.slot_config()
+        self.assertEqual(rig.slot_ports(cfg, 2), {"app": 20999, "pg": 20432})
+        self.assertEqual(rig.slot_ports(cfg, 0), {"app": 18999, "pg": 18432})
+
+    def test_slot_project_suffix(self):
+        rig, cfg = self.slot_config()
+        self.assertEqual(rig.slot_project(cfg, 0), "verify-demo")
+        self.assertEqual(rig.slot_project(cfg, 2), "verify-demo-2")
+
+    def test_lease_slot_picks_lowest_free(self):
+        rig = load_rig()
+        Lease = rig.Lease
+        self.assertEqual(rig.lease_slot([Lease("a", 0, True, "t1"), Lease("b", 2, True, "t2")], 4), (1, None))
+        self.assertIsNone(rig.lease_slot([Lease("a", 0, True, "t1")], 1))
+        self.assertEqual(rig.lease_slot([Lease("a", 0, False, "t1"), Lease("b", 1, False, "t0")], 2),
+                         (1, Lease("b", 1, False, "t0")))
+
+    def test_config_rejects_max_runs_zero(self):
+        tree = self.demo_checkout("max_runs = 0\n")
+        r = run_rig("info", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("max_runs must be at least 1", r.stderr)
+
+    def test_compose_project_placeholder(self):
+        rig, cfg = self.slot_config()
+        checkout = rig.Checkout(self.tmp / "demo", "demo", "main", "abc1234")
+        with mock.patch.dict(os.environ, self.env):
+            ctx = rig.placeholders(cfg, checkout, rig.Lane("demo", "lane-b"), slot=1)
+        self.assertEqual(ctx["compose.project"], "verify-demo-1")
+
+    def two_lanes(self, extra: str = "") -> tuple[Path, Path]:
+        tree = self.run_checkout(extra)
+        return self.make_worktree(tree, "lane-a"), self.make_worktree(tree, "lane-b")
+
+    def up_ok(self, tree: Path) -> None:
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_two_worktrees_up_at_once(self):
+        lane_a, lane_b = self.two_lanes()
+        self.up_ok(lane_a)
+        self.up_ok(lane_b)
+        for tree, port in ((lane_a, 18999), (lane_b, 19999)):
+            r = run_rig("info", "--json", "ports", cwd=tree, env=self.env)
+            self.assertEqual(json.loads(r.stdout)["ports"], {"app": port}, r.stderr)
+            r = run_rig("doctor", cwd=tree, env=self.env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_two_worktrees_up_concurrently(self):
+        lanes = self.two_lanes()
+        procs = [subprocess.Popen([*rig_cmd(), "up", "--json"], cwd=tree, env=self.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for tree in lanes]
+        outputs = [p.communicate(timeout=60) for p in procs]
+        results = [(p.returncode, out, err) for p, (out, err) in zip(procs, outputs)]
+        self.assertEqual([code for code, _, _ in results], [0, 0], results)
+        slots = {run_rig("info", "slot", cwd=tree, env=self.env).stdout.strip() for tree in lanes}
+        self.assertEqual(slots, {"0", "1"})
+
+    def test_compose_env_exports_slot_ports(self):
+        lane_a, lane_b = self.two_lanes()
+        self.up_ok(lane_a)
+        env_log = self.tmp / "docker-env.log"
+        self.env["FAKE_DOCKER_ENV_LOG"] = str(env_log)
+        self.docker_log.unlink()
+        self.up_ok(lane_b)
+        self.assertIn("VERIFY_APP_PORT=19999", env_log.read_text().splitlines())
+        lines = self.docker_log.read_text().splitlines()
+        self.assertTrue(any(line.startswith("compose -p verify-demo-1 -f") for line in lines), lines)
+
+    def test_max_runs_refuses_extra_lane(self):
+        lane_a, lane_b = self.two_lanes("max_runs = 1\n")
+        self.up_ok(lane_a)
+        r = run_rig("up", cwd=lane_b, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("max_runs 1 reached for demo (up lanes: lane-a)", r.stderr)
+
+    def test_two_lanes_keep_separate_state_files(self):
+        lane_a, lane_b = self.two_lanes()
+        self.up_ok(lane_a)
+        self.up_ok(lane_b)
+        lanes = self.tmp / "cache" / "demo" / "lanes"
+        for name in ("lane-a", "lane-b"):
+            self.assertEqual(json.loads((lanes / name / "run" / "state.json").read_text())["lane"], name)
+        self.assertFalse(self.state_file.exists())
+
+    def test_cleanup_in_one_lane_leaves_other_up(self):
+        lane_a, lane_b = self.two_lanes()
+        self.up_ok(lane_a)
+        self.up_ok(lane_b)
+        r = run_rig("cleanup", cwd=lane_a, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = run_rig("doctor", cwd=lane_b, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = self.docker_log.read_text().splitlines()
+        self.assertEqual([line for line in lines if "-p verify-demo-1" in line and "down" in line], [])
+
+    def test_db_uses_lane_slot_project(self):
+        lane_a, lane_b = self.two_lanes(self.DB)
+        self.up_ok(lane_a)
+        self.up_ok(lane_b)
+        self.docker_log.unlink()
+        r = run_rig("db", "select 1", cwd=lane_b, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = self.docker_log.read_text().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("compose -p verify-demo-1 -f"), lines[0])
+
+    def test_same_lane_other_tree_refuses(self):
+        tree = self.run_checkout()
+        first = self.make_worktree(tree, "x")
+        second = self.tmp / "wt2" / "x"
+        subprocess.run(["git", "-C", str(tree), "worktree", "add", "-q", str(second), "-b", "wt2-x"], check=True)
+        self.up_ok(first)
+        r = run_rig("up", cwd=second, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("already up in", r.stderr)
+        self.assertIn("pass --lane NAME", r.stderr)
+
     def test_up_doctor_cleanup_round_trip(self):
         tree = self.run_checkout()
         r = run_rig("up", cwd=tree, env=self.env)
