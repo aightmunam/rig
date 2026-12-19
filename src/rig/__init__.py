@@ -554,7 +554,7 @@ def deps_problems(cfg: Config, checkout: Checkout, lane: Lane) -> list[str]:
 
 
 def check(ctx: Ctx) -> Result:
-    problems = check_config(ctx.config, ctx.checkout, ctx.paths)
+    problems = check_config(ctx.config, ctx.checkout, ctx.paths) + slot_problems(ctx.config)
     if not problems and (problems := deps_problems(ctx.config, ctx.checkout, ctx.paths)) and not ctx.args.json:
         sync = shlex.join(ctx.config.deps.sync.cmd)
         raise RigError(f"dependencies of {ctx.config.repo} are not ready:\n  " + "\n  ".join(problems),
@@ -679,6 +679,45 @@ SLOT_STRIDE = 1000
 
 def slot_ports(cfg: Config, slot: int) -> dict[str, int]:
     return {k: v + slot * SLOT_STRIDE for k, v in cfg.ports.items()}
+
+
+def slot_problems(cfg: Config) -> list[str]:
+    if cfg.max_runs == 1:
+        return []
+    top = cfg.max_runs - 1
+    problems = [f"ports.{k}: port {p} of slot {top} is above 65535 (lower it, or lower max_runs)"
+                for k, p in slot_ports(cfg, top).items() if p > 65535]
+    span = max(cfg.ports.values(), default=0) - min(cfg.ports.values(), default=0)
+    if span >= SLOT_STRIDE:
+        problems.append(f"ports span {span}, must be under {SLOT_STRIDE} (slot ports step by {SLOT_STRIDE})")
+    compose = cfg.skill_dir / cfg.compose_file if cfg.compose_file else None
+    if compose and compose.is_file():
+        problems += compose_problems(cfg.compose_file, compose.read_text(encoding="utf-8"))
+    return problems
+
+
+HOST_PORT = re.compile(r"(?<![\d-])(\d{2,5}):\d+")
+PUBLISHED_PORT = re.compile(r"^\s*-?\s*published\s*:\s*[\"']?(\d+)")
+
+
+def compose_problems(name: str, text: str) -> list[str]:
+    problems, ports_indent = [], None
+    for line in text.splitlines():
+        body = line.split("#", 1)[0]
+        if not body.strip():
+            continue
+        indent = len(body) - len(body.lstrip())
+        if ports_indent is not None and (indent < ports_indent or
+                                         indent == ports_indent and not body.lstrip().startswith("-")):
+            ports_indent = None
+        if m := re.match(r"\s*ports\s*:(.*)", body):
+            ports_indent, body = indent, m.group(1)
+        hosts = (HOST_PORT.findall(body) if ports_indent is not None else []) + PUBLISHED_PORT.findall(body)
+        problems += [f"{name}: host port {p} is fixed, so a second run clashes (use ${{VERIFY_<KEY>_PORT:-{p}}})"
+                     for p in hosts]
+        if re.match(r"\s*container_name\s*:", body):
+            problems.append(f"{name}: container_name is fixed, so a second run clashes (remove it)")
+    return problems
 
 
 def slot_project(cfg: Config, slot: int) -> str:

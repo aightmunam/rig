@@ -411,6 +411,58 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertNotIn("Traceback", r.stderr)
         self.assertIn("env.X", r.stderr)
 
+    LITERAL_PORT_COMPOSE = 'services:\n  db:\n    image: postgres:16\n    ports:\n      - "127.0.0.1:18332:5432"\n'
+
+    def compose_checkout(self, max_runs: int, compose: str) -> Path:
+        tree = self.full_checkout(replace={'venv = "venv"\n': f'max_runs = {max_runs}\nvenv = "venv"\n'})
+        (self.tmp / "verify" / "demo" / "compose.yaml").write_text(compose, encoding="utf-8")
+        return tree
+
+    def test_check_rejects_max_runs_zero(self):
+        tree = self.demo_checkout("max_runs = 0\n")
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("max_runs must be at least 1", r.stderr)
+
+    def test_check_allows_literal_port_single_run(self):
+        tree = self.compose_checkout(1, self.LITERAL_PORT_COMPOSE)
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_check_rejects_port_overflow(self):
+        tree = self.demo_checkout("max_runs = 2\n", replace={"{ app = 18999 }": "{ app = 65000 }"})
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("port 66000 of slot 1 is above 65535", r.stderr)
+
+    def test_check_rejects_port_spread(self):
+        tree = self.demo_checkout("max_runs = 2\n", replace={"{ app = 18999 }": "{ app = 18999, pg = 20500 }"})
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("ports span 1501, must be under 1000", r.stderr)
+
+    def test_check_rejects_literal_compose_port(self):
+        tree = self.compose_checkout(2, self.LITERAL_PORT_COMPOSE)
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("compose.yaml: host port 18332 is fixed", r.stderr)
+
+    def test_check_rejects_container_name(self):
+        tree = self.compose_checkout(2, "services:\n  db:\n    container_name: db\n    image: postgres:16\n")
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("compose.yaml: container_name", r.stderr)
+
+    def test_check_allows_env_compose_port(self):
+        tree = self.compose_checkout(2, self.LITERAL_PORT_COMPOSE.replace("18332", "${VERIFY_DB_PORT:-18332}"))
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_up_skips_max_runs_checks(self):
+        tree = self.demo_checkout("max_runs = 2\n", replace={"{ app = 18999 }": "{ app = 18999, pg = 20500 }"})
+        r = run_rig("up", "--dry-run", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_rig_repo_expands_home(self):
         self.demo_checkout()
         env = {**self.env, "HOME": str(self.tmp), "RIG_REPO": "~/demo"}

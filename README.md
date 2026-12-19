@@ -62,6 +62,38 @@ These env vars change the defaults:
 
 `RIG_THOUGHTS_NOTIFY` is the path to one program. rig passes the alert text as its only argument.
 
+## Lanes
+
+A lane is one run identity of a repo. Each worktree of a repo can have its own run up at the same time.
+
+- The main checkout uses lane `main`. A worktree uses its dir name as the lane name.
+- Pass `--lane NAME` to any command to pick a lane yourself.
+- `max_runs` in `rig.toml` caps the lanes of a repo that are up at once. The default is `4`. It must be `1` or more.
+- When all slots are held, `up` stops with `max_runs N reached`. Run `rig cleanup --lane <name>`, or raise `max_runs`.
+
+Each lane keeps its own files under `~/.cache/rig` (`RIG_CACHE_DIR`):
+
+| Lane | Files |
+|---|---|
+| `main` | `<repo>/run`, `<repo>/evidence` |
+| other | `<repo>/lanes/<name>/run`, `<repo>/lanes/<name>/evidence`, `<repo>/lanes/<name>/start.lock` |
+
+`up` gives each lane a slot from `0` to `max_runs - 1`. Slot `S` uses port `port + S * 1000` for each key in `ports`, and the compose project `<project>-S` (slot `0` keeps `<project>`). rig passes each slot port to compose as `VERIFY_<KEY>_PORT`.
+
+When `max_runs` is more than `1`, `rig check` also reports:
+
+- A slot port above `65535`.
+- `ports` that span `1000` or more, so that two slots can share a port.
+- A fixed host port in the compose file. Write `"127.0.0.1:${VERIFY_DB_PORT:-18332}:5432"`, not `"127.0.0.1:18332:5432"`.
+- A `container_name` in the compose file.
+
+`up` does not run these checks, so slot `0` runs as before.
+
+Known limits:
+
+- `up --dry-run` shows the slot `0` project and ports in every lane.
+- A bad state file in another lane stops `up` until you run `rig cleanup --lane <name>`.
+
 ## Build
 
 ```sh
