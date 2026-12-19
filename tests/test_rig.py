@@ -572,6 +572,21 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("info", "lane", "--lane", "m2", cwd=main, env=self.env)
         self.assertEqual(r.stdout.strip(), "m2", r.stderr)
 
+    def test_worktrees_with_same_dir_name_get_distinct_lanes(self):
+        tree = self.demo_checkout()
+        first = self.make_worktree(tree, "x")
+        second = self.make_worktree(tree, "review/x")
+        lanes = [run_rig("info", "lane", cwd=t, env=self.env).stdout.strip() for t in (first, second)]
+        self.assertEqual(lanes, ["x", "x1"])
+
+    def test_lane_name_survives_worktree_move(self):
+        tree = self.demo_checkout()
+        subprocess.run(["git", "-C", str(tree), "worktree", "add", "-q", str(self.tmp / "wt" / "x"), "-b", "wt-x"], check=True)
+        moved = self.tmp / "wt" / "moved"
+        subprocess.run(["git", "-C", str(tree), "worktree", "move", str(self.tmp / "wt" / "x"), str(moved)], check=True)
+        r = run_rig("info", "lane", cwd=moved, env=self.env)
+        self.assertEqual(r.stdout.strip(), "x", r.stderr)
+
     def test_lane_name_allows_plus(self):
         tree = self.make_worktree(self.demo_checkout(), "feat+lanes")
         r = run_rig("info", "lane", cwd=tree, env=self.env)
@@ -819,16 +834,17 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout, "GET /b\n")
 
-    def test_same_lane_other_tree_refuses(self):
+    def test_worktrees_with_same_dir_name_run_at_once(self):
         tree = self.run_checkout()
         first = self.make_worktree(tree, "x")
-        second = self.tmp / "wt2" / "x"
-        subprocess.run(["git", "-C", str(tree), "worktree", "add", "-q", str(second), "-b", "wt2-x"], check=True)
+        second = self.make_worktree(tree, "review/x")
         self.up_ok(first)
-        r = run_rig("up", cwd=second, env=self.env)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("already up in", r.stderr)
-        self.assertIn("pass --lane NAME", r.stderr)
+        self.up_ok(second)
+        for t, lane in ((first, "x"), (second, "x1")):
+            r = run_rig("doctor", "--json", cwd=t, env=self.env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(Path(json.loads(r.stdout)["tree"]).resolve(), t.resolve())
+            self.assertEqual(run_rig("info", "lane", cwd=t, env=self.env).stdout.strip(), lane)
 
     def test_up_recovers_after_rig_killed_mid_start(self):
         tree = self.run_checkout()
@@ -1195,6 +1211,30 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             "mode": "default", "pid": pid, "ports": {"app": port}, "base": f"http://127.0.0.1:{port}",
             "evidence": str(self.tmp / "cache" / "demo" / "evidence" / "r1"), "started": "2026-11-05T10:00:00",
         }), encoding="utf-8")
+
+    def write_other_clone_state(self) -> Path:
+        self.write_state_file("UP", None)
+        other = self.tmp / "other-clone" / "demo"
+        state = json.loads(self.state_file.read_text())
+        self.state_file.write_text(json.dumps({**state, "tree": str(other)}), encoding="utf-8")
+        return other
+
+    def test_doctor_and_cleanup_refuse_run_of_other_clone(self):
+        tree = self.run_checkout()
+        other = self.write_other_clone_state()
+        for command in ("doctor", "cleanup", "logs"):
+            r = run_rig(command, cwd=tree, env=self.env)
+            self.assertEqual(r.returncode, 1, command + r.stdout + r.stderr)
+            self.assertIn(f"lane main of demo belongs to {other}", r.stderr, command)
+            self.assertIn(f"rig {command} --lane main", r.stderr, command)
+        self.assertTrue(self.state_file.exists())
+
+    def test_lane_flag_acts_on_run_of_other_clone(self):
+        tree = self.run_checkout()
+        self.write_other_clone_state()
+        r = run_rig("cleanup", "--lane", "main", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(self.state_file.exists())
 
     def test_cleanup_recovers_from_state_without_app_port(self):
         tree = self.run_checkout()
@@ -1961,7 +2001,7 @@ env = { ACTIVE_MODE = "{mode}", REMOVED = false }
         payload = (tree / 'payload with spaces.json').resolve()
         payload.write_text('{"message": "hello"}')
         for _ in range(2):
-            r = run_rig('publish', payload.name, '--proof', 'ev', '--json', cwd=tree,
+            r = run_rig('publish', payload.name, '--proof', 'ev', '--json', '--lane', 'main', cwd=tree,
                         env={**self.env, 'PARENT_SECRET': 'not-for-child'})
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual(json.loads(r.stdout)['output'], 'published\n')
@@ -2003,7 +2043,7 @@ env = { ACTIVE_MODE = "{mode}", REMOVED = false }
         tree = self.demo_checkout()
         for flags in ((), ('--json',)):
             with self.subTest(flags=flags):
-                r = run_rig('queues', *flags, cwd=tree, env=self.env)
+                r = run_rig('queues', *flags, '--lane', 'main', cwd=tree, env=self.env)
                 self.assertEqual(r.returncode, 1)
                 self.assertIn('queues', r.stderr)
                 if flags:
@@ -2038,7 +2078,7 @@ settle_timeout = 1
         (self.tmp / 'active').mkdir()
         self.state_file.write_text(json.dumps(state))
         for flags in ((), ('--json',)):
-            r = run_rig('queues', *flags, cwd=tree, env=self.env)
+            r = run_rig('queues', *flags, '--lane', 'main', cwd=tree, env=self.env)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             if flags:
                 self.assertEqual(json.loads(r.stdout), [
@@ -2056,7 +2096,7 @@ settle_timeout = 1
                 self.env['RIG_DOCKER'] = str(self.tmp / 'missing-docker')
             for flags in ((), ('--json',)):
                 with self.subTest(rows=rows, flags=flags):
-                    r = run_rig('queues', *flags, cwd=tree, env=self.env)
+                    r = run_rig('queues', *flags, '--lane', 'main', cwd=tree, env=self.env)
                     self.assertEqual(r.returncode, 1)
                     self.assertNotIn('Traceback', r.stderr)
                     self.assertIn('queues', r.stderr)

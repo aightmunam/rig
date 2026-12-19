@@ -72,6 +72,7 @@ class Checkout:
     branch: str
     head: str
     main: bool = True
+    worktree_id: str | None = None
 
 
 def _git(cwd: Path, *args: str) -> str | None:
@@ -90,12 +91,14 @@ def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
     common = _git(start, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if common is None:
         raise RigError(f"git found no common dir for {tree}", "run 'git rev-parse --git-common-dir' there and fix the checkout")
+    git_dir = Path(_git(start, "rev-parse", "--absolute-git-dir") or tree)
     return Checkout(
         tree=Path(tree),
         repo=Path(common).parent.name,
         branch=_git(start, "rev-parse", "--abbrev-ref", "HEAD") or "-",
         head=_git(start, "rev-parse", "--short", "HEAD") or "-",
         main=Path(tree).resolve() == Path(common).parent.resolve(),
+        worktree_id=git_dir.name if git_dir.parent.name == "worktrees" else None,
     )
 
 
@@ -976,13 +979,28 @@ def current_lane(checkout: Checkout, flag: str | None) -> str:
         return flag
     if checkout.main:
         return MAIN_LANE
+    source = checkout.worktree_id or checkout.tree.name
     try:
-        name = lane_name(checkout.tree.name)
+        name = lane_name(source)
     except argparse.ArgumentTypeError as e:
-        raise RigError(f"worktree dir {checkout.tree.name}: {e}", "pass --lane NAME") from e
+        raise RigError(f"worktree {checkout.tree} (git id {source}): {e}", "pass --lane NAME") from e
     if name == MAIN_LANE:
-        raise RigError(f"worktree dir {checkout.tree} has the name of lane {MAIN_LANE}", "pass --lane NAME")
+        raise RigError(f"worktree {checkout.tree} has git id {MAIN_LANE}, the name of the main checkout's lane",
+                       "pass --lane NAME")
     return name
+
+
+def check_owner(checkout: Checkout, lane: Lane, command: str) -> None:
+    """Refuse to act on a run that another checkout started, e.g. a second clone of the repo that also uses lane main."""
+    try:
+        state = read_state(lane)
+    except StateError:
+        return
+    if state is None or Path(state.tree).resolve() == checkout.tree.resolve():
+        return
+    raise RigError(f"lane {lane.name} of {lane.repo} belongs to {state.tree}, not to this checkout {checkout.tree}",
+                   f"to act on that run: rig {command} --lane {lane.name}. "
+                   f"To start a separate run here: rig up --lane NAME, then pass --lane NAME to each command")
 
 
 def up_args(parser: argparse.ArgumentParser) -> None:
@@ -1688,7 +1706,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", help="print machine-readable JSON")
-    common.add_argument("--lane", type=lane_name, help="the run identity (default: the worktree dir name, or main)")
+    common.add_argument("--lane", type=lane_name, help="the run identity (default: main in the main checkout, else git's worktree id, which is "
+                             "the worktree dir name with a number added when two worktrees share a dir name; "
+                             "rig info lane prints it)")
     sub = parser.add_subparsers(metavar="<command>", required=True)
     for c in COMMANDS.values():
         p = sub.add_parser(
@@ -1721,6 +1741,8 @@ def main(argv: list[str]) -> int:
         checkout = resolve_checkout(Path.cwd(), os.environ.get("RIG_REPO"))
         config = load_config(verify_root() / checkout.repo)
         lane = current_lane(checkout, args.lane)
+        if args.lane is None and args.command.name not in ("up", "check", "info"):
+            check_owner(checkout, Lane(config.repo, lane), args.command.name)
         return emit(args.command.run(Ctx(checkout, config, args, lane)), args.json)
     except (RigError, OSError) as e:
         if isinstance(e, OSError):

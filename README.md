@@ -66,7 +66,10 @@ These env vars change the defaults:
 
 A lane is one run identity of a repo. Each worktree of a repo can have its own run up at the same time.
 
-- The main checkout uses lane `main`. A worktree uses its dir name as the lane name.
+- The main checkout uses lane `main`. A worktree uses git's worktree id as the lane name. The id is the worktree dir name. When two worktrees share a dir name (`~/wt/rig/x` and `~/wt/rig/review/x`), git adds a number to the second id, so the lanes are `x` and `x1`. The id stays the same after `git worktree move`.
+- Run `rig info lane` to read the lane name. Do not guess it from the dir name.
+- Two clones of one repo (each with its own `.git`) both use lane `main`. To run both at once, pass `--lane NAME` to each `rig` command in the second clone.
+- `doctor`, `cleanup` and the other run commands stop with `lane L of R belongs to <tree>` when another checkout ran `up` for that lane. The error prints the command with `--lane` that acts on that run.
 - Pass `--lane NAME` to any command to pick a lane yourself.
 - `max_runs` in `rig.toml` caps the lanes of a repo that are up at once. The default is `4`. It must be `1` or more.
 - When live lanes hold all slots, `up` stops with `max_runs N reached`. Run `rig cleanup --lane <name>`, or raise `max_runs`.
