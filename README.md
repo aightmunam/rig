@@ -70,6 +70,7 @@ A lane is one run identity of a repo. Each worktree of a repo can have its own r
 - Pass `--lane NAME` to any command to pick a lane yourself.
 - `max_runs` in `rig.toml` caps the lanes of a repo that are up at once. The default is `4`. It must be `1` or more.
 - When live lanes hold all slots, `up` stops with `max_runs N reached`. Run `rig cleanup --lane <name>`, or raise `max_runs`.
+- `cleanup` stops with `still starting` while `up` of that lane runs. Wait for `up`, or stop its pid.
 
 Each lane keeps its own files under `~/.cache/rig` (`RIG_CACHE_DIR`):
 
@@ -86,6 +87,7 @@ When `max_runs` is more than `1`, `rig check` also reports:
 - `ports` that span `1000` or more, so that two slots can share a port.
 - A fixed host port in the compose file. Write `"127.0.0.1:${VERIFY_DB_PORT:-18332}:5432"`, not `"127.0.0.1:18332:5432"`.
 - A `container_name` in the compose file.
+- A `VERIFY_<KEY>_PORT` in the compose file that has no key in `ports`.
 
 `up` does not run these checks, so slot `0` runs as before.
 

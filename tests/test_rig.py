@@ -449,9 +449,22 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_check_reads_host_port_after_ip_prefix(self):
         rig = load_rig()
-        problems = rig.compose_problems("compose.yaml", 'services:\n  db:\n    ports:\n      - "10.0.0.12:18332:5432"\n')
+        problems = rig.compose_problems("compose.yaml", 'services:\n  db:\n    ports:\n      - "10.0.0.12:18332:5432"\n', set())
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("host port 18332 is fixed", problems[0])
+
+    def test_check_reads_ipv6_and_range_host_ports(self):
+        rig = load_rig()
+        compose = 'services:\n  db:\n    ports:\n      - "[::1]:18332:5432"\n      - "18000-18010:8000-8010"\n'
+        problems = rig.compose_problems("compose.yaml", compose, set())
+        self.assertEqual([p.split(" is fixed")[0] for p in problems],
+                         ["compose.yaml: host port 18332", "compose.yaml: host port 18000"])
+
+    def test_check_rejects_port_var_that_rig_does_not_set(self):
+        tree = self.compose_checkout(2, 'services:\n  db:\n    ports:\n      - "127.0.0.1:${VERIFY_PG_PORT:-18998}:5432"\n')
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("compose.yaml: VERIFY_PG_PORT is not set by rig (rig sets VERIFY_APP_PORT, VERIFY_DB_PORT)", r.stderr)
 
     def test_check_rejects_container_name(self):
         tree = self.compose_checkout(2, "services:\n  db:\n    container_name: db\n    image: postgres:16\n")
@@ -605,6 +618,14 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIsNone(rig.lease_slot([Lease("a", 0, True, "t1")], 1))
         self.assertEqual(rig.lease_slot([Lease("a", 0, False, "t1"), Lease("b", 1, False, "t0")], 2),
                          (1, Lease("b", 1, False, "t0")))
+
+    def test_lease_slot_counts_live_lanes_above_lowered_max_runs(self):
+        rig = load_rig()
+        Lease = rig.Lease
+        self.assertIsNone(rig.lease_slot([Lease("c", 2, True, "t1"), Lease("d", 3, True, "t2")], 2))
+        self.assertEqual(rig.lease_slot([Lease("c", 2, True, "t1"), Lease("x", 0, False, "t0")], 2), (1, None))
+        self.assertIsNone(rig.lease_slot([Lease("c", 0, True, "t1"), Lease("d", 1, True, "t1"),
+                                          Lease("x", 3, False, "t0")], 2))
 
     def test_config_rejects_max_runs_zero(self):
         tree = self.demo_checkout("max_runs = 0\n")
@@ -855,6 +876,27 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             "lane": name, "slot": slot,
         }), encoding="utf-8")
         return path
+
+    def test_main_state_file_keeps_0_2_1_keys(self):
+        tree = self.run_checkout()
+        self.up_ok(tree)
+        lane_a = self.make_worktree(tree, "lane-a")
+        self.up_ok(lane_a)
+        main = json.loads((self.tmp / "cache" / "demo" / "run" / "state.json").read_text())
+        self.assertNotIn("lane", main)
+        self.assertNotIn("slot", main)
+        named = json.loads((self.tmp / "cache" / "demo" / "lanes" / "lane-a" / "run" / "state.json").read_text())
+        self.assertEqual((named["lane"], named["slot"]), ("lane-a", 1))
+
+    def test_cleanup_refuses_while_up_is_starting(self):
+        lane_a, _ = self.two_lanes()
+        state = self.write_lane_state("lane-a", "STARTING", None, 0)
+        with (state.parent.parent / "start.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            r = run_rig("cleanup", cwd=lane_a, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("the run of demo is still starting", r.stderr)
+        self.assertTrue(state.exists())
 
     def test_up_does_not_reclaim_starting_lane(self):
         _, lane_b = self.two_lanes("max_runs = 1\n")

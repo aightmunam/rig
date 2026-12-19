@@ -660,7 +660,13 @@ def write_state(lane: Lane, state: RunState) -> None:
     path = lane.state_path
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name("state.json.tmp")
-    tmp.write_text(json.dumps({**asdict(state), "phase": state.phase.value}), encoding="utf-8")
+    data = {**asdict(state), "phase": state.phase.value}
+    # Lane main at slot 0 writes the 0.2.1 keys only, so a 0.2.1 rig can still read it.
+    if state.lane == MAIN_LANE:
+        del data["lane"]
+    if state.slot == 0:
+        del data["slot"]
+    tmp.write_text(json.dumps(data), encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -692,16 +698,19 @@ def slot_problems(cfg: Config) -> list[str]:
         problems.append(f"ports span {span}, must be under {SLOT_STRIDE} (slot ports step by {SLOT_STRIDE})")
     compose = cfg.skill_dir / cfg.compose_file if cfg.compose_file else None
     if compose and compose.is_file():
-        problems += compose_problems(cfg.compose_file, compose.read_text(encoding="utf-8"))
+        problems += compose_problems(cfg.compose_file, compose.read_text(encoding="utf-8"), set(port_vars(cfg.ports)))
     return problems
 
 
-HOST_PORT = re.compile(r"(?<![\d.:-])(?:\d{1,3}(?:\.\d{1,3}){3}:)?(\d{2,5}):\d+")
+HOST_PORT = re.compile(r"(?<![\d.:\]-])(?:\d{1,3}(?:\.\d{1,3}){3}:|\[[0-9A-Fa-f:.]*\]:)?(\d{2,5})(?:-\d{2,5})?:\d+")
 PUBLISHED_PORT = re.compile(r"^\s*-?\s*published\s*:\s*[\"']?(\d+)")
+PORT_VAR = re.compile(r"\$\{(VERIFY_\w+_PORT)\b")
 
 
-def compose_problems(name: str, text: str) -> list[str]:
-    problems, ports_indent = [], None
+def compose_problems(name: str, text: str, rig_vars: set[str]) -> list[str]:
+    problems = [f"{name}: {var} is not set by rig (rig sets {', '.join(sorted(rig_vars))})"
+                for var in dict.fromkeys(PORT_VAR.findall(text)) if var not in rig_vars]
+    ports_indent = None
     for line in text.splitlines():
         body = line.split("#", 1)[0]
         if not body.strip():
@@ -733,16 +742,22 @@ class Lease:
 
 
 def lease_slot(leases: list[Lease], max_runs: int) -> tuple[int, Lease | None] | None:
+    if sum(lease.live for lease in leases) >= max_runs:
+        return None
     held = {lease.slot for lease in leases}
     free = next((slot for slot in range(max_runs) if slot not in held), None)
     if free is not None:
         return free, None
-    dead = sorted((lease for lease in leases if not lease.live), key=lambda lease: lease.started)
+    dead = sorted((lease for lease in leases if not lease.live and lease.slot < max_runs), key=lambda lease: lease.started)
     return (dead[0].slot, dead[0]) if dead else None
 
 
+def port_vars(ports: dict[str, int]) -> dict[str, str]:
+    return {f"VERIFY_{re.sub(r'[^A-Za-z0-9]', '_', k).upper()}_PORT": str(v) for k, v in ports.items()}
+
+
 def compose_env(ports: dict[str, int]) -> dict[str, str]:
-    return {**os.environ, **{f"VERIFY_{re.sub(r'[^A-Za-z0-9]', '_', k).upper()}_PORT": str(v) for k, v in ports.items()}}
+    return {**os.environ, **port_vars(ports)}
 
 
 def compose_argv(cfg: Config, what: str, slot: int = 0) -> list[str]:
@@ -1295,6 +1310,10 @@ def cleanup(ctx: Ctx) -> Result:
         state = read_state(lane)
     except StateError:
         state = None
+    if starting_elsewhere(lane):
+        pid = state.rig_pid if state else "?"
+        raise RigError(f"the run of {cfg.repo} is still starting (rig up pid {pid})",
+                       "wait for rig up to finish, or stop that pid, then rig cleanup")
     if ctx.args.dry_run:
         lines = teardown_plan(cfg, lane, state).lines
         return Result(0, {"commands": lines}, "\n".join(lines))
