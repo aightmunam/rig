@@ -447,6 +447,12 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("compose.yaml: host port 18332 is fixed", r.stderr)
 
+    def test_check_reads_host_port_after_ip_prefix(self):
+        rig = load_rig()
+        problems = rig.compose_problems("compose.yaml", 'services:\n  db:\n    ports:\n      - "10.0.0.12:18332:5432"\n')
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("host port 18332 is fixed", problems[0])
+
     def test_check_rejects_container_name(self):
         tree = self.compose_checkout(2, "services:\n  db:\n    container_name: db\n    image: postgres:16\n")
         r = run_rig("check", cwd=tree, env=self.env)

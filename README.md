@@ -69,13 +69,13 @@ A lane is one run identity of a repo. Each worktree of a repo can have its own r
 - The main checkout uses lane `main`. A worktree uses its dir name as the lane name.
 - Pass `--lane NAME` to any command to pick a lane yourself.
 - `max_runs` in `rig.toml` caps the lanes of a repo that are up at once. The default is `4`. It must be `1` or more.
-- When all slots are held, `up` stops with `max_runs N reached`. Run `rig cleanup --lane <name>`, or raise `max_runs`.
+- When live lanes hold all slots, `up` stops with `max_runs N reached`. Run `rig cleanup --lane <name>`, or raise `max_runs`.
 
 Each lane keeps its own files under `~/.cache/rig` (`RIG_CACHE_DIR`):
 
 | Lane | Files |
 |---|---|
-| `main` | `<repo>/run`, `<repo>/evidence` |
+| `main` | `<repo>/run`, `<repo>/evidence`, `<repo>/start.lock` |
 | other | `<repo>/lanes/<name>/run`, `<repo>/lanes/<name>/evidence`, `<repo>/lanes/<name>/start.lock` |
 
 `up` gives each lane a slot from `0` to `max_runs - 1`. Slot `S` uses port `port + S * 1000` for each key in `ports`, and the compose project `<project>-S` (slot `0` keeps `<project>`). rig passes each slot port to compose as `VERIFY_<KEY>_PORT`.

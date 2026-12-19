@@ -696,7 +696,7 @@ def slot_problems(cfg: Config) -> list[str]:
     return problems
 
 
-HOST_PORT = re.compile(r"(?<![\d-])(\d{2,5}):\d+")
+HOST_PORT = re.compile(r"(?<![\d.:-])(?:\d{1,3}(?:\.\d{1,3}){3}:)?(\d{2,5}):\d+")
 PUBLISHED_PORT = re.compile(r"^\s*-?\s*published\s*:\s*[\"']?(\d+)")
 
 
