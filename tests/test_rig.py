@@ -1,6 +1,7 @@
 """Tests for the rig CLI (stdlib unittest only)."""
 import argparse
 import contextlib
+import fcntl
 import http.server
 import importlib.machinery
 import importlib.util
@@ -659,6 +660,111 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("already up in", r.stderr)
         self.assertIn("pass --lane NAME", r.stderr)
+
+    def test_up_recovers_after_rig_killed_mid_start(self):
+        tree = self.run_checkout()
+        self.write_state_file("STARTING", None)
+        state = json.loads(self.state_file.read_text())
+        self.state_file.write_text(json.dumps({**state, "rig_pid": os.getpid()}), encoding="utf-8")
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("ready pid="), r.stdout)
+
+    def test_up_treats_reused_pid_as_dead(self):
+        tree = self.run_checkout()
+        self.write_state_file("UP", os.getpid())
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("previous run: recovering app that exited", r.stderr)
+
+    def test_up_after_killed_rig_stops_orphan_app(self):
+        tree = self.run_checkout(replace={'contains = "Directory listing", timeout = 10':
+                                          'contains = "never", timeout = 30'})
+        rig = subprocess.Popen([*rig_cmd(), "up"], cwd=tree, env=self.env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(kill_quietly, rig.pid)
+        deadline = time.monotonic() + 20
+        app_pid = None
+        while app_pid is None and time.monotonic() < deadline:
+            time.sleep(0.1)
+            with contextlib.suppress(OSError, ValueError):
+                pid = json.loads(self.state_file.read_text())["pid"]
+                app_pid = pid if type(pid) is int else None
+        self.assertIsNotNone(app_pid)
+        self.addCleanup(kill_quietly, app_pid)
+        os.kill(rig.pid, 9)
+        rig.wait()
+        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
+        rig_toml.write_text(rig_toml.read_text().replace("timeout = 30", "timeout = 2"), encoding="utf-8")
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertIn("previous run: recovering interrupted startup", r.stderr)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(app_pid, 0)
+
+    def write_lane_state(self, name: str, phase: str, pid: int | None, slot: int) -> Path:
+        path = self.tmp / "cache" / "demo" / "lanes" / name / "run" / "state.json"
+        path.parent.mkdir(parents=True)
+        port = 18999 + slot * 1000
+        path.write_text(json.dumps({
+            "phase": phase, "repo": "demo", "tree": str(self.tmp / "wt" / name), "branch": f"wt-{name}",
+            "head": "abc1234", "mode": "default", "pid": pid, "ports": {"app": port},
+            "base": f"http://127.0.0.1:{port}", "started": "2026-11-05T10:00:00",
+            "evidence": str(self.tmp / "cache" / "demo" / "lanes" / name / "evidence" / "r1"),
+            "lane": name, "slot": slot,
+        }), encoding="utf-8")
+        return path
+
+    def test_up_does_not_reclaim_starting_lane(self):
+        _, lane_b = self.two_lanes("max_runs = 1\n")
+        state = self.write_lane_state("lane-a", "STARTING", None, 0)
+        with (state.parent.parent / "start.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            r = run_rig("up", cwd=lane_b, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("max_runs 1 reached", r.stderr)
+        self.assertTrue(state.exists())
+
+    def test_up_downs_leftover_project(self):
+        tree = self.run_checkout()
+        self.env["FAKE_DOCKER_PS"] = "abc123"
+        self.up_ok(tree)
+        lines = self.docker_log.read_text().splitlines()
+        down = f"compose -p verify-demo -f {self.tmp / 'verify' / 'demo' / 'compose.yaml'} down -v --remove-orphans"
+        self.assertIn(down, lines)
+        up = next(i for i, line in enumerate(lines) if " up -d " in f"{line} ")
+        self.assertLess(lines.index(down), up, lines)
+
+    def test_up_skips_down_when_no_leftover(self):
+        tree = self.run_checkout()
+        self.env.pop("FAKE_DOCKER_PS", None)
+        self.up_ok(tree)
+        lines = self.docker_log.read_text().splitlines()
+        self.assertEqual([line for line in lines if "down -v" in line], [])
+
+    def test_up_reclaims_dead_lane_when_full(self):
+        _, lane_b = self.two_lanes("max_runs = 1\n")
+        state = self.write_lane_state("lane-a", "UP", 99999, 0)
+        self.up_ok(lane_b)
+        r = run_rig("info", "slot", cwd=lane_b, env=self.env)
+        self.assertEqual(r.stdout.strip(), "0", r.stderr)
+        self.assertFalse(state.exists())
+        kept = [d for d in (state.parent.parent / "evidence").iterdir() if (d / "run").is_dir()]
+        self.assertEqual(len(kept), 1, kept)
+
+    def test_max_runs_lists_only_live_lanes(self):
+        lane_a, lane_b = self.two_lanes("max_runs = 2\n")
+        self.up_ok(lane_a)
+        self.write_lane_state("lane-c", "UP", 99999, 1)
+        self.up_ok(lane_b)
+        r = run_rig("info", "slot", cwd=lane_b, env=self.env)
+        self.assertEqual(r.stdout.strip(), "1", r.stderr)
+        r = run_rig("cleanup", cwd=lane_b, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
+        rig_toml.write_text(rig_toml.read_text().replace("max_runs = 2", "max_runs = 1"), encoding="utf-8")
+        r = run_rig("up", cwd=lane_b, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("max_runs 1 reached for demo (up lanes: lane-a)", r.stderr)
 
     def test_up_doctor_cleanup_round_trip(self):
         tree = self.run_checkout()

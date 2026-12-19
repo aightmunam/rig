@@ -7,6 +7,7 @@ Add --json to any command for machine-readable output.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import importlib.util
 import http.client
@@ -27,7 +28,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 
 class RigError(Exception):
@@ -905,42 +906,101 @@ def up(ctx: Ctx) -> Result:
 
     root = cache_root() / cfg.repo
     root.mkdir(parents=True, exist_ok=True)
-    with (root / "up.lock").open("a") as lock:
-        # Hold the lock from the state read to the STARTING write, so a parallel up sees STARTING.
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        state = read_state(lane)
-        if state is not None:
-            if not is_dead(state):
-                raise already_up(state, checkout.tree)
-            recover(cfg, lane, state)
-        leases = [Lease(other.name, s.slot, True, s.started) for other, s in lane_states(cfg.repo)]
-        leased = lease_slot(leases, cfg.max_runs)
-        if leased is None:
-            raise max_runs_reached(cfg, leases)
-        slot, _ = leased
-        ports = slot_ports(cfg, slot)
-        base_ctx = placeholders(cfg, checkout, lane, venv=cfg.deps is None, slot=slot)
-        for name, port in ports.items():
-            owner = port_owner(port)
-            if owner:
-                raise RigError(
-                    f"port {port} is in use:\n{owner}",
-                    f"stop that process or change ports.{name} in rig.toml (a leftover rig run: rig cleanup)",
-                )
-        move(None, Phase.STARTING)
-        state = RunState(
-            phase=Phase.STARTING, repo=cfg.repo, tree=str(checkout.tree), branch=checkout.branch, head=checkout.head,
-            mode=mode.name, pid=None, ports=ports, base=base_ctx["base"], evidence=str(evidence),
-            started=datetime.now().isoformat(timespec="seconds"), rig_pid=os.getpid(), lane=lane.name, slot=slot,
-        )
-        write_state(lane, state)
+    with contextlib.ExitStack() as held:
+        with (root / "up.lock").open("a") as lock:
+            # Hold the lock from the state read to the STARTING write, so a parallel up sees STARTING.
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            held.enter_context(start_lease(lane, checkout.tree))
+            state, base_ctx = claim(cfg, checkout, lane, mode, evidence)
+        try:
+            prepare_deps(cfg, base_ctx)
+            tctx, env, compose_up, steps = launch(cfg, checkout, mode, evidence, None, lane, state.slot)
+            return start(cfg, lane, state, tctx, env, compose_up, steps, evidence, run)
+        except (RigError, OSError) as e:
+            record_failure(lane, e)
+            raise
+
+
+@contextlib.contextmanager
+def start_lease(lane: Lane, tree: Path) -> Iterator[None]:
+    lane.root.mkdir(parents=True, exist_ok=True)
+    with lane.start_lock.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            state = read_state(lane)
+            if state is None:
+                raise RigError(f"another rig up of lane {lane.name} is starting", "wait for it to finish") from None
+            raise already_up(state, tree) from None
+        yield
+
+
+def starting_elsewhere(lane: Lane) -> bool:
+    if not lane.start_lock.is_file():
+        return False
+    with lane.start_lock.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def is_live(lane: Lane, state: RunState) -> bool:
+    if state.phase is Phase.STARTING:
+        return starting_elsewhere(lane)
+    if state.phase is Phase.UP:
+        return state.pid is not None and alive(state.pid) and owns_port(state.pid, state.ports["app"])
+    return False
+
+
+def down_leftover(cfg: Config, slot: int) -> None:
+    if cfg.compose_project is None:
+        return
+    compose, env = compose_argv(cfg, "up", slot), compose_env(slot_ports(cfg, slot))
     try:
-        prepare_deps(cfg, base_ctx)
-        tctx, env, compose_up, steps = launch(cfg, checkout, mode, evidence, None, lane, slot)
-        return start(cfg, lane, state, tctx, env, compose_up, steps, evidence, run)
-    except (RigError, OSError) as e:
-        record_failure(lane, e)
-        raise
+        r = subprocess.run([*compose, "ps", "-a", "-q"], capture_output=True, text=True, env=env)
+    except OSError:
+        return
+    if r.stdout.strip():
+        subprocess.run([*compose, "down", "-v", "--remove-orphans"], capture_output=True, text=True, env=env)
+
+
+def claim(cfg: Config, checkout: Checkout, lane: Lane, mode: Mode, evidence: Path) -> tuple[RunState, dict[str, str]]:
+    state = read_state(lane)
+    if state is not None:
+        if state.phase is not Phase.STARTING and is_live(lane, state):
+            raise already_up(state, checkout.tree)
+        recover(cfg, lane, state)
+    others = {other.name: (other, s) for other, s in lane_states(cfg.repo)}
+    leases = [Lease(name, s.slot, True, s.started) for name, (_, s) in others.items()]
+    leased = lease_slot(leases, cfg.max_runs)
+    if leased is None:
+        leases = [Lease(name, s.slot, is_live(other, s), s.started) for name, (other, s) in others.items()]
+        leased = lease_slot(leases, cfg.max_runs)
+    if leased is None:
+        raise max_runs_reached(cfg, leases)
+    slot, dead = leased
+    if dead is not None:
+        reclaim(cfg, *others[dead.lane])
+    ports = slot_ports(cfg, slot)
+    down_leftover(cfg, slot)
+    base_ctx = placeholders(cfg, checkout, lane, venv=cfg.deps is None, slot=slot)
+    for name, port in ports.items():
+        owner = port_owner(port)
+        if owner:
+            raise RigError(
+                f"port {port} is in use:\n{owner}",
+                f"stop that process or change ports.{name} in rig.toml (a leftover rig run: rig cleanup)",
+            )
+    move(None, Phase.STARTING)
+    state = RunState(
+        phase=Phase.STARTING, repo=cfg.repo, tree=str(checkout.tree), branch=checkout.branch, head=checkout.head,
+        mode=mode.name, pid=None, ports=ports, base=base_ctx["base"], evidence=str(evidence),
+        started=datetime.now().isoformat(timespec="seconds"), rig_pid=os.getpid(), lane=lane.name, slot=slot,
+    )
+    write_state(lane, state)
+    return state, base_ctx
 
 
 def launch(cfg: Config, checkout: Checkout, mode: Mode, evidence: Path, ctx: dict[str, str] | None,
@@ -983,14 +1043,6 @@ def prepare_deps(cfg: Config, ctx: dict[str, str]) -> None:
     print("dependencies: synced", file=sys.stderr)
 
 
-def is_dead(state: RunState) -> bool:
-    if state.phase is Phase.FAILED:
-        return True
-    if state.phase is Phase.STARTING:
-        return state.rig_pid is not None and not alive(state.rig_pid)
-    return state.pid is None or not alive(state.pid)
-
-
 def recover(cfg: Config, lane: Lane, state: RunState) -> None:
     why = {Phase.FAILED: "failed startup", Phase.STARTING: "interrupted startup", Phase.UP: "app that exited"}
     print(f"previous run: recovering {why[state.phase]}", file=sys.stderr)
@@ -999,6 +1051,11 @@ def recover(cfg: Config, lane: Lane, state: RunState) -> None:
                     ignore=shutil.ignore_patterns("state.json*"))
     tear_down(cfg, lane, state)
     print(f"previous run: logs kept at {kept}", file=sys.stderr)
+
+
+def reclaim(cfg: Config, lane: Lane, state: RunState) -> None:
+    print(f"max_runs {cfg.max_runs} reached: reclaiming slot {state.slot} from dead lane {lane.name}", file=sys.stderr)
+    recover(cfg, lane, state)
 
 
 def record_failure(lane: Lane, e: RigError | OSError) -> None:
@@ -1085,8 +1142,8 @@ def doctor(ctx: Ctx) -> Result:
     current = read_state(lane)
     if current is not None and current.phase is Phase.FAILED:
         raise failed_start(current)
-    if current is not None and current.phase is Phase.STARTING and current.rig_pid is not None:
-        if not alive(current.rig_pid):
+    if current is not None and current.phase is Phase.STARTING:
+        if not is_live(lane, current):
             raise RigError(f"the start of {current.repo} was interrupted: rig up pid {current.rig_pid} is gone\n"
                            f"log: {lane.run_dir}", "rig up (it recovers the interrupted run)")
         raise RigError(f"the run of {current.repo} is still starting (rig up pid {current.rig_pid})",

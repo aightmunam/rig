@@ -3,4 +3,7 @@ printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
 if [ -n "${FAKE_DOCKER_ENV_LOG:-}" ]; then
   { env | grep '^VERIFY_' | sort; printf -- '--\n'; } >> "$FAKE_DOCKER_ENV_LOG"
 fi
+if [[ " $* " == *" ps -a -q "* && -n "${FAKE_DOCKER_PS:-}" ]]; then
+  printf '%s\n' "$FAKE_DOCKER_PS"
+fi
 exit 0
