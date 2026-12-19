@@ -28,7 +28,7 @@ from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable, Iterator, NamedTuple
 
 
 class RigError(Exception):
@@ -834,10 +834,20 @@ def already_up(state: RunState, tree: Path) -> RigError:
                     f"(pid {state.pid}, port {state.ports['app']}, mode {state.mode})", fix)
 
 
-def lane_states(repo: str) -> list[tuple[Lane, RunState]]:
+def repo_lanes(repo: str) -> list[Lane]:
     names = [MAIN_LANE, *sorted(p.name for p in (cache_root() / repo / "lanes").glob("*") if p.is_dir())]
-    lanes = [Lane(repo, name) for name in names]
-    return [(lane, state) for lane in lanes if (state := read_state(lane)) is not None]
+    return [Lane(repo, name) for name in names]
+
+
+def lane_states(repo: str) -> list[tuple[Lane, RunState]]:
+    return [(lane, state) for lane in repo_lanes(repo) if (state := read_state(lane)) is not None]
+
+
+def stateless_slot(lane: Lane) -> int | None:
+    others = (read_state(other) for other in repo_lanes(lane.repo) if other != lane)
+    if lane.name != MAIN_LANE or any(s is not None and s.slot == 0 for s in others):
+        return None
+    return 0
 
 
 def max_runs_reached(cfg: Config, leases: list[Lease]) -> RigError:
@@ -1118,13 +1128,24 @@ def start(cfg: Config, lane: Lane, state: RunState, tctx: dict[str, str], env: d
     return Result(0, data, "ready " + " ".join(f"{k}={v}" for k, v in data.items()))
 
 
-def require_up(lane: Lane) -> RunState:
+def require_up(ctx: Ctx) -> RunState:
+    lane = ctx.paths
     state = read_state(lane)
     if state is None:
-        raise RigError(f"no run of {lane.repo} is up", "rig up")
+        names = [other.name for other, s in lane_states(lane.repo) if other != lane and is_live(other, s)]
+        if not names:
+            raise RigError(f"no run of {lane.repo} is up", "rig up")
+        raise RigError(f"no run of {lane.repo} is up in lane {lane.name} (up lanes: {', '.join(names)})",
+                       "rig up, or " + ", or ".join(f"pass --lane {name}" for name in names))
     if state.phase is not Phase.UP:
         raise RigError(f"the run of {lane.repo} is {state.phase.value}, not UP", "rig cleanup, then rig up")
     return state
+
+
+def lane_slot(ctx: Ctx) -> int:
+    current = read_state(ctx.paths)
+    slot = current.slot if current else stateless_slot(ctx.paths)
+    return require_up(ctx).slot if slot is None else slot
 
 
 def failed_start(state: RunState) -> RigError:
@@ -1147,7 +1168,7 @@ def doctor(ctx: Ctx) -> Result:
                            f"log: {lane.run_dir}", "rig up (it recovers the interrupted run)")
         raise RigError(f"the run of {current.repo} is still starting (rig up pid {current.rig_pid})",
                        "wait for rig up to finish")
-    state = require_up(lane)
+    state = require_up(ctx)
     port = state.ports["app"]
     if state.pid is None or not alive(state.pid):
         raise RigError(f"app pid {state.pid} is not running", "read run/app.log, then rig cleanup and rig up")
@@ -1169,18 +1190,25 @@ def evidence_kept(lane: Lane, state: RunState | None) -> Path:
     return latest.resolve() if latest.exists() else latest.parent
 
 
-def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> tuple[bool, list[str] | None, list[str]]:
+class TeardownPlan(NamedTuple):
+    kill: bool
+    compose_down: list[str] | None
+    lines: list[str]
+
+
+def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPlan:
     pid = state.pid if state else None
     port = (state.ports if state else cfg.ports)["app"]
     kill = pid is not None and alive(pid) and (state.phase is not Phase.UP or owns_port(pid, port))
-    compose_down = ([*compose_argv(cfg, "cleanup", state.slot if state else 0), "down", "-v", "--remove-orphans"]
-                    if cfg.compose_project else None)
+    slot = state.slot if state else stateless_slot(lane)
+    compose_down = ([*compose_argv(cfg, "cleanup", slot), "down", "-v", "--remove-orphans"]
+                    if cfg.compose_project and slot is not None else None)
     run_dir = lane.run_dir
     lines = [f"stop pid {pid}" if kill else "no app pid" if pid is None else
              f"skip pid {pid}: it is not running, or it does not own port {port}"]
     lines += [f"compose: {shlex.join(compose_down)}"] if compose_down else []
     lines += [f"remove {run_dir}"]
-    return kill, compose_down, lines
+    return TeardownPlan(kill, compose_down, lines)
 
 
 def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
@@ -1213,10 +1241,10 @@ def cleanup(ctx: Ctx) -> Result:
     except StateError:
         state = None
     if ctx.args.dry_run:
-        lines = teardown_plan(cfg, lane, state)[2]
+        lines = teardown_plan(cfg, lane, state).lines
         return Result(0, {"commands": lines}, "\n".join(lines))
     lines = tear_down(cfg, lane, state)
-    ports = state.ports if state else cfg.ports
+    ports = state.ports if state else cfg.ports if stateless_slot(lane) == 0 else {}
     busy = [f"port {p} is still in use:\n{owner}" for p in ports.values() if (owner := port_owner(p))]
     kept = evidence_kept(lane, state)
     text = [*lines, *busy, f"evidence kept at {kept}"]
@@ -1239,6 +1267,8 @@ def info(ctx: Ctx) -> Result:
         "mode": state.mode if state else None, "base": state.base if state else None,
         "ports": state.ports if state else cfg.ports, "slot": state.slot if state else None,
         "run": str(lane.run_dir), "evidence": str(evidence_kept(lane, state)),
+        "lanes": [{"lane": other.name, "slot": s.slot, "phase": s.phase.value.lower(), "tree": s.tree}
+                  for other, s in lane_states(cfg.repo)],
     }
     field = ctx.args.field
     if field is None:
@@ -1289,13 +1319,12 @@ def db(ctx: Ctx) -> Result:
     cfg, sql, proof = ctx.config, ctx.args.sql, ctx.args.proof
     if cfg.db is None:
         raise RigError("rig.toml has no db step", "add db = { name, cmd } to rig.toml; cmd is the args after compose")
-    current = read_state(ctx.paths)
-    slot = current.slot if current else 0
+    slot = lane_slot(ctx)
     tctx = placeholders(cfg, ctx.checkout, ctx.paths, slot=slot)
     argv = [*compose_argv(cfg, "db", slot), *(expand(t, tctx) for t in cfg.db.cmd), sql]
     if ctx.args.dry_run:
         return Result(0, {"commands": [shlex.join(argv)]}, shlex.join(argv))
-    state = require_up(ctx.paths) if proof else None
+    state = require_up(ctx) if proof else None
     try:
         r = subprocess.run(argv, capture_output=True, text=True, env=compose_env(slot_ports(cfg, slot)))
     except OSError as e:
@@ -1337,7 +1366,7 @@ def header_block(headers: list[tuple[str, str]]) -> str:
 
 def call(ctx: Ctx) -> Result:
     cfg, args = ctx.config, ctx.args
-    state = require_up(ctx.paths)
+    state = require_up(ctx)
     if args.dry_run:
         command = f"{args.method.upper()} {state.base}{args.path}"
         return Result(0, {"commands": [command]}, command)
@@ -1362,7 +1391,7 @@ OPENAPI_METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "
 
 def routes(ctx: Ctx) -> Result:
     cfg = ctx.config
-    tctx = placeholders(cfg, ctx.checkout, ctx.paths)
+    tctx = placeholders(cfg, ctx.checkout, ctx.paths, slot=lane_slot(ctx))
     url = tctx["base"] + expand(cfg.openapi, tctx)
     status, _, body = send(urllib.request.Request(url, headers=call_headers(cfg, tctx)))
     try:
@@ -1395,7 +1424,7 @@ def publish(ctx: Ctx) -> Result:
     cfg, args = ctx.config, ctx.args
     if cfg.publish is None:
         raise RigError("publish: rig.toml has no publish step", "add publish = { name, cmd } to rig.toml")
-    state = require_up(ctx.paths)
+    state = require_up(ctx)
     tctx = run_ctx(cfg, state)
     payload = Path(args.file).expanduser().resolve()
     argv = [*(expand(t, tctx) for t in cfg.publish.cmd), str(payload)]
@@ -1434,10 +1463,11 @@ def parse_queues(out: str) -> list[dict]:
     return rows
 
 
-def read_queues(cfg: Config, lane: Lane, deadline: float | None = None) -> list[dict]:
+def read_queues(ctx: Ctx, deadline: float | None = None) -> list[dict]:
+    cfg = ctx.config
     if cfg.queues is None:
         raise RigError("rig.toml has no queues step", "add queues = { name, cmd } to rig.toml; cmd is the args after compose")
-    state = require_up(lane)
+    state = require_up(ctx)
     tctx = run_ctx(cfg, state, deadline=deadline)
     argv = [*compose_argv(cfg, "queues", state.slot), *(expand(t, tctx) for t in cfg.queues.cmd)]
     timeout = None if deadline is None else deadline - time.monotonic()
@@ -1457,7 +1487,7 @@ def read_queues(cfg: Config, lane: Lane, deadline: float | None = None) -> list[
 
 
 def queues(ctx: Ctx) -> Result:
-    rows = read_queues(ctx.config, ctx.paths)
+    rows = read_queues(ctx)
     text = "\n".join(f"{q['name']}\t{q['ready']}\t{q['unacked']}\t{q['consumers']}" for q in rows)
     return Result(0, rows, text)
 
@@ -1475,7 +1505,7 @@ def wait_settle(ctx: Ctx) -> Result:
         if remaining <= 0:
             break
         try:
-            rows = read_queues(cfg, ctx.paths, deadline=deadline)
+            rows = read_queues(ctx, deadline=deadline)
         except subprocess.TimeoutExpired as e:
             raise RigError(f"queues did not settle after {timeout}s: {', '.join(cfg.settle_queues)} (queue poll timed out)",
                            "rig logs --grep error") from e

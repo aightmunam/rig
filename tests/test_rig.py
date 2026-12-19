@@ -650,6 +650,77 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(len(lines), 1, lines)
         self.assertTrue(lines[0].startswith("compose -p verify-demo-1 -f"), lines[0])
 
+    def test_info_lists_lanes(self):
+        lane_a, lane_b = self.two_lanes()
+        self.up_ok(lane_a)
+        self.up_ok(lane_b)
+        r = run_rig("info", "--json", "lanes", cwd=self.tmp / "demo", env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["lanes"], [
+            {"lane": "lane-a", "slot": 0, "phase": "up", "tree": str(lane_a.resolve())},
+            {"lane": "lane-b", "slot": 1, "phase": "up", "tree": str(lane_b.resolve())},
+        ])
+
+    def test_require_up_names_up_lanes(self):
+        lane_a, _ = self.two_lanes()
+        self.up_ok(lane_a)
+        r = run_rig("doctor", cwd=self.tmp / "demo", env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("no run of demo is up", r.stderr)
+        self.assertIn("up lanes: lane-a", r.stderr)
+        self.assertIn("--lane lane-a", r.stderr)
+
+    def test_require_up_text_unchanged_single_lane(self):
+        tree = self.run_checkout()
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stderr, "error: no run of demo is up\nfix: rig up\n")
+
+    def test_cleanup_named_lane_without_state_runs_no_down(self):
+        lane_x = self.make_worktree(self.run_checkout(), "lane-x")
+        r = run_rig("cleanup", cwd=lane_x, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = self.docker_log.read_text().splitlines() if self.docker_log.exists() else []
+        self.assertEqual(len(lines), 0, lines)
+
+    def test_cleanup_main_skips_slot_held_by_other_lane(self):
+        lane_a, _ = self.two_lanes()
+        self.up_ok(lane_a)
+        self.docker_log.unlink()
+        run_rig("cleanup", cwd=self.tmp / "demo", env=self.env)
+        r = run_rig("doctor", cwd=lane_a, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = self.docker_log.read_text().splitlines() if self.docker_log.exists() else []
+        self.assertEqual([line for line in lines if " down " in line], [])
+
+    def test_cleanup_main_ignores_port_of_slot_held_by_other_lane(self):
+        lane_a, _ = self.two_lanes()
+        self.up_ok(lane_a)
+        r = run_rig("cleanup", cwd=self.tmp / "demo", env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("port 18999", r.stdout + r.stderr)
+
+    def test_db_in_named_lane_without_state_refuses(self):
+        lane_a, lane_b = self.two_lanes(self.DB)
+        self.up_ok(lane_a)
+        self.docker_log.unlink()
+        r = run_rig("db", "select 1", cwd=lane_b, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("up lanes: lane-a", r.stderr)
+        lines = self.docker_log.read_text().splitlines() if self.docker_log.exists() else []
+        self.assertEqual(len(lines), 0, lines)
+
+    def test_routes_uses_slot_held_by_its_lane(self):
+        lane_a, lane_b = self.two_lanes()
+        self.up_ok(lane_a)
+        self.up_ok(lane_b)
+        run_b = self.tmp / "cache" / "demo" / "lanes" / "lane-b" / "run"
+        (run_b / "openapi.json").write_text(json.dumps(
+            {"openapi": "3.1.0", "paths": {"/b": {"get": {}}}}), encoding="utf-8")
+        r = run_rig("routes", cwd=lane_b, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "GET /b\n")
+
     def test_same_lane_other_tree_refuses(self):
         tree = self.run_checkout()
         first = self.make_worktree(tree, "x")
