@@ -721,7 +721,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             fcntl.flock(lock, fcntl.LOCK_EX)
             r = run_rig("up", cwd=lane_b, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("max_runs 1 reached", r.stderr)
+        self.assertIn("max_runs 1 reached for demo (up lanes: lane-a)", r.stderr)
         self.assertTrue(state.exists())
 
     def test_up_downs_leftover_project(self):

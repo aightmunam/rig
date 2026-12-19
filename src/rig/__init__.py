@@ -908,7 +908,6 @@ def up(ctx: Ctx) -> Result:
     root.mkdir(parents=True, exist_ok=True)
     with contextlib.ExitStack() as held:
         with (root / "up.lock").open("a") as lock:
-            # Hold the lock from the state read to the STARTING write, so a parallel up sees STARTING.
             fcntl.flock(lock, fcntl.LOCK_EX)
             held.enter_context(start_lease(lane, checkout.tree))
             state, base_ctx = claim(cfg, checkout, lane, mode, evidence)
@@ -1054,7 +1053,7 @@ def recover(cfg: Config, lane: Lane, state: RunState) -> None:
 
 
 def reclaim(cfg: Config, lane: Lane, state: RunState) -> None:
-    print(f"max_runs {cfg.max_runs} reached: reclaiming slot {state.slot} from dead lane {lane.name}", file=sys.stderr)
+    print(f"reclaiming slot {state.slot} from dead lane {lane.name}", file=sys.stderr)
     recover(cfg, lane, state)
 
 
@@ -1144,7 +1143,7 @@ def doctor(ctx: Ctx) -> Result:
         raise failed_start(current)
     if current is not None and current.phase is Phase.STARTING:
         if not is_live(lane, current):
-            raise RigError(f"the start of {current.repo} was interrupted: rig up pid {current.rig_pid} is gone\n"
+            raise RigError(f"the start of {current.repo} was interrupted: rig up pid {current.rig_pid} no longer holds {lane.start_lock}\n"
                            f"log: {lane.run_dir}", "rig up (it recovers the interrupted run)")
         raise RigError(f"the run of {current.repo} is still starting (rig up pid {current.rig_pid})",
                        "wait for rig up to finish")
