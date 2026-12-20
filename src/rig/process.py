@@ -20,6 +20,8 @@ def run_bounded(argv: list[str], what: str, timeout: float, fix: str, **kwargs) 
 
 
 OUTPUT_TAIL = 2000
+LOG_TAIL_LINES = 20
+APP_LOG_TAIL_LINES = 30
 
 
 def exit_text(what: str, r: subprocess.CompletedProcess[str]) -> str:

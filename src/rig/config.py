@@ -30,6 +30,11 @@ def docker_bin() -> str:
     return os.environ.get("RIG_DOCKER", "docker")
 
 
+MAX_RUNS_DEFAULT = 4
+SETTLE_TIMEOUT_DEFAULT = 10
+MAX_PORT = 65535
+
+
 @dataclass(frozen=True)
 class Step:
     name: str
@@ -76,7 +81,7 @@ class Config:
     settle_timeout: int
     call_header_cmd: tuple[str, ...] | None
     deps: Deps | None = None
-    max_runs: int = 4
+    max_runs: int = MAX_RUNS_DEFAULT
 
 
 def _need(value: object, kind: type | tuple[type, ...], key: str, what: str) -> object:
@@ -253,10 +258,10 @@ def _config(skill_dir: Path, data: dict) -> Config:
         publish=optional_step["publish"],
         queues=optional_step["queues"],
         settle_queues=_str_list(t.get("settle_queues", []), "settle_queues"),
-        settle_timeout=_need(t.get("settle_timeout", 10), int, "settle_timeout", "an integer"),
+        settle_timeout=_need(t.get("settle_timeout", SETTLE_TIMEOUT_DEFAULT), int, "settle_timeout", "an integer"),
         call_header_cmd=_str_list(call["header_cmd"], "call.header_cmd") if "header_cmd" in call else None,
         deps=_deps(t["deps"]) if "deps" in t else None,
-        max_runs=_max_runs(t.get("max_runs", 4)),
+        max_runs=_max_runs(t.get("max_runs", MAX_RUNS_DEFAULT)),
     )
 
 

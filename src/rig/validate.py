@@ -8,7 +8,7 @@ from dataclasses import fields
 from pathlib import Path
 
 from rig.checkout import Checkout
-from rig.config import CmdProbe, Config, Mode, Step, UrlProbe, expand
+from rig.config import MAX_PORT, CmdProbe, Config, Mode, Step, UrlProbe, expand
 from rig.context import placeholders, port_vars
 from rig.errors import ConfigError, RigError
 from rig.lanes import Lane, SLOT_STRIDE, slot_ports
@@ -152,8 +152,8 @@ def slot_problems(cfg: Config) -> list[str]:
     if cfg.max_runs == 1:
         return []
     top = cfg.max_runs - 1
-    problems = [f"ports.{k}: port {p} of slot {top} is above 65535 (lower it, or lower max_runs)"
-                for k, p in slot_ports(cfg, top).items() if p > 65535]
+    problems = [f"ports.{k}: port {p} of slot {top} is above {MAX_PORT} (lower it, or lower max_runs)"
+                for k, p in slot_ports(cfg, top).items() if p > MAX_PORT]
     span = max(cfg.ports.values(), default=0) - min(cfg.ports.values(), default=0)
     if span >= SLOT_STRIDE:
         problems.append(f"ports span {span}, must be under {SLOT_STRIDE} (slot ports step by {SLOT_STRIDE})")

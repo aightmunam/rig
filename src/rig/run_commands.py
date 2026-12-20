@@ -40,7 +40,7 @@ from rig.lanes import (
     write_state,
 )
 from rig.probes import PROBE_TIMEOUT, call_headers, failing_probes, not_ready
-from rig.process import APP_PID, alive, exit_text, owns_port, port_owner, record_process, run_bounded, run_step, spawn, tail
+from rig.process import APP_LOG_TAIL_LINES, APP_PID, LOG_TAIL_LINES, alive, exit_text, owns_port, port_owner, record_process, run_bounded, run_step, spawn, tail
 from rig.teardown import COMPOSE_TIMEOUT, evidence_kept, recover, tear_down, teardown_plan
 from rig.validate import check_config, deps_problems, invalid
 
@@ -178,12 +178,12 @@ def prepare_deps(cfg: Config, ctx: dict[str, str]) -> None:
     code, log, _, _ = run_dep(cfg.deps.sync, ctx)
     if code != 0:
         raise StartFailed(f"dependency sync in {cwd} exited {code}: {shlex.join(sync_argv)}\n"
-                          f"last lines of {log}:\n{tail(log, 20)}",
+                          f"last lines of {log}:\n{tail(log, LOG_TAIL_LINES)}",
                           "fix the lock file or deps.sync in rig.toml, then rig up", "deps.sync", code, log)
     code, log, _, _ = run_dep(cfg.deps.check, ctx)
     if code != 0:
         raise StartFailed(f"dependencies in {cwd} still fail after sync: {shlex.join(check_argv)} exited {code}\n"
-                          f"last lines of {log}:\n{tail(log, 20)}",
+                          f"last lines of {log}:\n{tail(log, LOG_TAIL_LINES)}",
                           "fix the dependency or deps.check in rig.toml, then rig up", "deps.check", code, log)
     print("dependencies: synced", file=sys.stderr)
 
@@ -223,7 +223,7 @@ def start(cfg: Config, lane: Lane, state: RunState, tctx: dict[str, str], env: d
         log = run_dir / f"{step.name}.log"
         code = run_step(step, argv, cwd, env, log)
         if code != 0:
-            raise StartFailed(f"setup step {step.name} exited {code}, last lines of {log}:\n{tail(log, 20)}",
+            raise StartFailed(f"setup step {step.name} exited {code}, last lines of {log}:\n{tail(log, LOG_TAIL_LINES)}",
                               "fix the step, then rig up", step.name, code, log)
     app_log = run_dir / "app.log"
     with app_log.open("w") as out:
@@ -236,10 +236,10 @@ def start(cfg: Config, lane: Lane, state: RunState, tctx: dict[str, str], env: d
     while failing := not_ready(cfg, state, tctx, headers, deadline):
         if proc.poll() is not None:
             raise StartFailed(f"app exited {proc.returncode} during startup, last lines of {app_log}:\n"
-                              f"{tail(app_log, 30)}\nready probes failing: {failing}",
+                              f"{tail(app_log, APP_LOG_TAIL_LINES)}\nready probes failing: {failing}",
                               "fix the app start, then rig up", app.name, proc.returncode, app_log)
         if time.monotonic() >= deadline:
-            raise StartFailed(f"app not ready after {cfg.ready_timeout}s, failing: {failing}\n{tail(app_log, 30)}",
+            raise StartFailed(f"app not ready after {cfg.ready_timeout}s, failing: {failing}\n{tail(app_log, APP_LOG_TAIL_LINES)}",
                               "read the app log, then rig up", app.name, None, app_log)
         time.sleep(1)
     port = state.ports["app"]
