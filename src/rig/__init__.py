@@ -780,7 +780,11 @@ def compose_env(ports: dict[str, int]) -> dict[str, str]:
 def compose_argv(cfg: Config, what: str, slot: int = 0) -> list[str]:
     if cfg.compose_project is None:
         raise RigError(f"{what} needs compose, and rig.toml has none", "add compose to rig.toml: compose = { project, file }")
-    return compose_cmd(slot_project(cfg, slot), str(cfg.skill_dir / cfg.compose_file))
+    return compose_cmd(slot_project(cfg, slot), compose_path(cfg))
+
+
+def compose_path(cfg: Config) -> str:
+    return str(cfg.skill_dir / cfg.compose_file)
 
 
 def compose_cmd(project: str, file: str) -> list[str]:
@@ -1188,7 +1192,7 @@ def claim(cfg: Config, checkout: Checkout, lane: Lane, mode: Mode, evidence: Pat
         mode=mode.name, pid=None, ports=ports, base=base_ctx["base"], evidence=str(evidence),
         started=datetime.now().isoformat(timespec="seconds"), rig_pid=os.getpid(), lane=lane.name, slot=slot,
         compose_project=slot_project(cfg, slot) if cfg.compose_project else None,
-        compose_file=str(cfg.skill_dir / cfg.compose_file) if cfg.compose_project else None,
+        compose_file=compose_path(cfg) if cfg.compose_project else None,
     )
     write_state(lane, state)
     return state, base_ctx
