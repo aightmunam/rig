@@ -114,10 +114,11 @@ class SyncState:
 
 
 class SyncFailed(Exception):
-    def __init__(self, step: Step, error: str):
+    def __init__(self, step: Step, error: str, conflicts: list[str] | None = None):
         super().__init__(f"{step.value}: {error}")
         self.step = step
         self.error = error
+        self.conflicts = conflicts or []
 
 
 @dataclass(frozen=True)
@@ -329,10 +330,7 @@ def acquire(lock, wait: float) -> bool:
 
 
 def sync(s: Settings, message: str | None) -> SyncState:
-    s.log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    log_stat = s.log_dir.stat()
-    if log_stat.st_uid == os.getuid() and stat.S_IMODE(log_stat.st_mode) != 0o700:
-        s.log_dir.chmod(0o700)
+    private_log_dir(s)
     if not (s.repo / ".git").is_dir():
         return record(s, read_state(s), SyncState(
             time=now(), ok=False, exit_code=1, step=Step.LOCK.value,
@@ -354,15 +352,23 @@ def sync(s: Settings, message: str | None) -> SyncState:
             committed = commit_all(s, message)
             fetch(s.repo)
             conflicts += merge(s, f"origin/{branch}")
-            push_with_retry(s, branch, conflicts)
+            conflicts += push_with_retry(s, branch)
             new = SyncState(time=now(), ok=True, exit_code=0, step=None, error=None,
                             head=out(git(s.repo, "rev-parse", "HEAD", step=Step.PUSH)),
                             pushed=out(git(s.repo, "rev-parse", f"origin/{branch}", step=Step.PUSH)),
                             committed=committed, conflicts=conflicts, alerted=False)
         except (SyncFailed, OSError) as e:
-            step, error = (e.step, e.error) if isinstance(e, SyncFailed) else (Step.RECOVER, str(e))
-            new = failed(step, error, s, committed, conflicts)
+            step, error, copies = ((e.step, e.error, e.conflicts) if isinstance(e, SyncFailed)
+                                   else (Step.RECOVER, str(e), []))
+            new = failed(step, error, s, committed, conflicts + copies)
         return record(s, prev, new)
+
+
+def private_log_dir(s: Settings) -> None:
+    s.log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    log_stat = s.log_dir.stat()
+    if log_stat.st_uid == os.getuid() and stat.S_IMODE(log_stat.st_mode) != 0o700:
+        s.log_dir.chmod(0o700)
 
 
 def clear_stale_index_lock(repo: Path) -> None:
@@ -395,16 +401,21 @@ def commit_all(s: Settings, message: str | None) -> bool:
     return bool(staged)
 
 
-def push_with_retry(s: Settings, branch: str, conflicts: list[str]) -> None:
+def push_with_retry(s: Settings, branch: str) -> list[str]:
     upstream = f"origin/{branch}"
     ahead = int(out(git(s.repo, "rev-list", "--count", f"{upstream}..HEAD", step=Step.PUSH)))
     first = push(s.repo, branch, check=False) if ahead else None
-    if first and first.returncode:
-        fetch(s.repo)
-        if is_ancestor(s.repo, upstream):
-            raise SyncFailed(Step.PUSH, stderr_tail(first))
-        conflicts += merge(s, upstream)
+    if not (first and first.returncode):
+        return []
+    fetch(s.repo)
+    if is_ancestor(s.repo, upstream):
+        raise SyncFailed(Step.PUSH, stderr_tail(first))
+    copies = merge(s, upstream)
+    try:
         push(s.repo, branch, check=True)
+    except SyncFailed as e:
+        raise SyncFailed(e.step, e.error, copies) from None
+    return copies
 
 
 def failed(step: Step, error: str, s: Settings, committed: bool, conflicts: list[str]) -> SyncState:

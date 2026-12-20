@@ -2245,9 +2245,31 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
     def test_templates_reaches_every_template_field(self):
         self.full_checkout()
-        found = [t for _, t in validate.templates(config.load_config(self.tmp / "verify" / "demo"))]
-        for template in ("http://127.0.0.1:{port.app}", "{base}/ht", "{venv}/bin/python", "{skill}/broker.py"):
-            self.assertIn(template, found)
+        self.assertEqual(validate.templates(config.load_config(self.tmp / "verify" / "demo")), [
+            ("base_url", "http://127.0.0.1:{port.app}"),
+            ("compose.file", "{skill}/compose.yaml"),
+            ("env.PYTHONPATH", "{tree}"),
+            ("env.DATABASE_URL", "postgresql://u:p@localhost:{port.db}/x"),
+            ("setup[0].cwd", "{tree}"), ("setup[0].cmd[0]", "{venv}/bin/python"),
+            ("setup[0].cmd[1]", "-c"), ("setup[0].cmd[2]", "pass"),
+            ("app.cwd", "{run}"), ("app.cmd[0]", "python3"), ("app.cmd[1]", "-m"), ("app.cmd[2]", "http.server"),
+            ("app.cmd[3]", "--bind"), ("app.cmd[4]", "127.0.0.1"), ("app.cmd[5]", "{port.app}"),
+            ("ready[0].url", "{base}/ht"),
+            ("doctor[0].url", "{base}/openapi.json"),
+            ("doctor[1].cmd[0]", "exec"), ("doctor[1].cmd[1]", "-T"), ("doctor[1].cmd[2]", "db"),
+            ("doctor[1].cmd[3]", "true"),
+            ("modes.real.env.AUDIENCES", '["http://127.0.0.1:{port.app}"]'),
+            ("modes.fake.app.cwd", "{run}"), ("modes.fake.app.cmd[0]", "{venv}/bin/python"),
+            ("modes.fake.app.cmd[1]", "{skill}/broker.py"),
+            ("openapi", "/openapi.json"),
+            ("db.cwd", "{run}"), ("db.cmd[0]", "exec"), ("db.cmd[1]", "-T"), ("db.cmd[2]", "db"),
+            ("db.cmd[3]", "psql"), ("db.cmd[4]", "-c"),
+            ("publish.cwd", "{run}"), ("publish.cmd[0]", "{venv}/bin/python"),
+            ("publish.cmd[1]", "{skill}/broker.py"), ("publish.cmd[2]", "publish"),
+            ("queues.cwd", "{run}"), ("queues.cmd[0]", "exec"), ("queues.cmd[1]", "-T"), ("queues.cmd[2]", "db"),
+            ("queues.cmd[3]", "true"),
+            ("call.header_cmd[0]", "{skill}/broker.py"), ("call.header_cmd[1]", "{mode}"),
+        ])
 
     def test_every_probe_kind_has_a_body(self):
         self.assertEqual(set(config.PROBE_KINDS.values()), set(probes.BODIES))
