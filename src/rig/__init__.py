@@ -1363,7 +1363,7 @@ def evidence_kept(lane: Lane, state: RunState | None) -> Path:
 
 class TeardownPlan(NamedTuple):
     setup: tuple[int, str] | None
-    kill: bool
+    kill: int | None
     compose_down: list[str] | None
     lines: list[str]
 
@@ -1372,6 +1372,8 @@ def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPl
     pid = state.pid if state else None
     port = (state.ports if state else cfg.ports)["app"]
     record = recorded_process(lane.run_dir / APP_PID)
+    if state is not None and pid is None and record is not None and is_recorded(record):
+        pid = record["pid"]
     reused = pid is not None and record is not None and record["pid"] == pid and alive(pid) and not is_recorded(record)
     kill = pid is not None and alive(pid) and not reused and (state.phase is not Phase.UP or owns_port(pid, port))
     slot = state.slot if state else stateless_slot(lane)
@@ -1390,12 +1392,11 @@ def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPl
              f"skip pid {pid}: it is not running, or it does not own port {port}"]
     lines += [f"compose: {shlex.join(compose_down)}"] if compose_down else []
     lines += [f"remove {run_dir}"]
-    return TeardownPlan(setup, kill, compose_down, lines)
+    return TeardownPlan(setup, pid if kill else None, compose_down, lines)
 
 
 def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
-    setup, kill, compose_down, lines = teardown_plan(cfg, lane, state)
-    pid = state.pid if state else None
+    setup, pid, compose_down, lines = teardown_plan(cfg, lane, state)
     run_dir = lane.run_dir
     denied = []
     if setup:
@@ -1403,7 +1404,7 @@ def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
             stop(setup[0], group=True)
         except PermissionError:
             denied.append((f"setup step {setup[1]} pid", f"-{setup[0]}", setup[0]))
-    if kill:
+    if pid is not None:
         group = leads_group(pid)
         try:
             stop(pid, group=group)

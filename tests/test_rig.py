@@ -968,6 +968,22 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         with self.assertRaises(ProcessLookupError):
             os.kill(child, 0)
 
+    def test_cleanup_stops_app_from_pid_record_when_state_has_no_pid(self):
+        tree = self.run_checkout()
+        pid = self.detached_server(18999)
+        self.write_state_file("FAILED", None)
+        load_rig().record_process(self.state_file.parent / "app.pid", pid, "app")
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        self.fail(f"server pid {pid} still runs after cleanup: {r.stdout}")
+
     def write_lane_state(self, name: str, phase: str, pid: int | None, slot: int) -> Path:
         path = self.tmp / "cache" / "demo" / "lanes" / name / "run" / "state.json"
         path.parent.mkdir(parents=True)
