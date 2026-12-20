@@ -494,10 +494,11 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("check", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-    def test_up_skips_max_runs_checks(self):
+    def test_up_runs_max_runs_checks(self):
         tree = self.demo_checkout("max_runs = 2\n", replace={"{ app = 18999 }": "{ app = 18999, pg = 20500 }"})
         r = run_rig("up", "--dry-run", cwd=tree, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("ports span 1501, must be under 1000", r.stderr)
 
     def test_rig_repo_expands_home(self):
         self.demo_checkout()
