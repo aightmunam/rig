@@ -1092,6 +1092,13 @@ def up(ctx: Ctx) -> Result:
             raise
 
 
+def readable_state(lane: Lane) -> RunState | None:
+    try:
+        return read_state(lane)
+    except StateError:
+        return None
+
+
 @contextlib.contextmanager
 def hold_lane(lane: Lane, busy: Callable[[RunState | None], RigError]) -> Iterator[None]:
     lane.root.mkdir(parents=True, exist_ok=True)
@@ -1099,7 +1106,7 @@ def hold_lane(lane: Lane, busy: Callable[[RunState | None], RigError]) -> Iterat
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise busy(read_state(lane)) from None
+            raise busy(readable_state(lane)) from None
         yield
 
 
@@ -1430,14 +1437,13 @@ def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
 
 def cleanup(ctx: Ctx) -> Result:
     cfg, lane = ctx.config, ctx.paths
-    try:
-        state = read_state(lane)
-    except StateError:
-        state = None
-    busy = RigError(f"the run of {cfg.repo} is still starting (rig up pid {state.rig_pid if state else '?'})",
-                    "wait for rig up to finish, or stop that pid, then rig cleanup")
-    with hold_lane(lane, lambda _: busy):
-        return clean_lane(ctx, state)
+
+    def busy(state: RunState | None) -> RigError:
+        return RigError(f"the run of {cfg.repo} is still starting (rig up pid {state.rig_pid if state else '?'})",
+                        "wait for rig up to finish, or stop that pid, then rig cleanup")
+
+    with hold_lane(lane, busy):
+        return clean_lane(ctx, readable_state(lane))
 
 
 def clean_lane(ctx: Ctx, state: RunState | None) -> Result:

@@ -648,6 +648,28 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("-p verify-demo-old", self.docker_log.read_text())
 
+    def test_cleanup_reads_state_that_up_wrote_before_the_lock(self):
+        tree = self.run_checkout()
+        self.write_state_file("FAILED", None)
+        state = {**json.loads(self.state_file.read_text()), "compose_project": "verify-demo-raced",
+                 "compose_file": str(self.tmp / "verify" / "demo" / "compose.yaml")}
+        self.state_file.unlink()
+        launcher = (
+            'import fcntl, json, runpy, sys\nfrom pathlib import Path\nfrom unittest import mock\n'
+            f'sys.path.insert(0, {str(ROOT / "src")!r})\n'
+            'sys.argv[0] = "rig"\n'
+            'real = fcntl.flock\n'
+            'def flock(f, op):\n'
+            '    if op & fcntl.LOCK_EX:\n'
+            f'        Path({str(self.state_file)!r}).write_text({json.dumps(state)!r}, encoding="utf-8")\n'
+            '    return real(f, op)\n'
+            'with mock.patch.object(fcntl, "flock", flock):\n'
+            '    runpy.run_module("rig", run_name="__main__")\n')
+        r = subprocess.run([sys.executable, "-c", launcher, "cleanup", "--dry-run"], cwd=tree,
+                           env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("-p verify-demo-raced", r.stdout)
+
     def slot_config(self):
         self.demo_checkout('compose = { project = "verify-demo", file = "compose.yaml" }\n',
                            replace={"ports = { app = 18999 }": "ports = { app = 18999, pg = 18432 }"})
@@ -1025,6 +1047,16 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("the run of demo is still starting", r.stderr)
         self.assertTrue(state.exists())
+
+    def test_cleanup_refuses_while_up_is_starting_with_bad_state(self):
+        lane_a, _ = self.two_lanes()
+        state = self.write_lane_state("lane-a", "STARTING", None, 0)
+        state.write_text("{not json", encoding="utf-8")
+        with (state.parent.parent / "start.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            r = run_rig("cleanup", cwd=lane_a, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("the run of demo is still starting (rig up pid ?)", r.stderr)
 
     def test_up_refuses_while_cleanup_holds_lane(self):
         tree = self.run_checkout()
