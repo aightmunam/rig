@@ -627,6 +627,25 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             state = rig.read_state(rig.Lane("demo", "main"))
         self.assertEqual((state.lane, state.slot), ("main", 0))
 
+    def test_read_state_defaults_compose_fields_for_old_files(self):
+        self.write_state_file("UP", 99999)
+        rig = load_rig()
+        with mock.patch.dict(os.environ, self.env):
+            state = rig.read_state(rig.Lane("demo", "main"))
+        self.assertIsNone(state.compose_project)
+
+    def test_cleanup_uses_compose_project_from_state(self):
+        tree = self.run_checkout()
+        self.env["FAKE_DOCKER_PS"] = "abc123"
+        self.write_state_file("FAILED", None)
+        state = json.loads(self.state_file.read_text())
+        old_file = str(self.tmp / "verify" / "demo" / "compose.yaml")
+        self.state_file.write_text(json.dumps({**state, "compose_project": "verify-demo-old", "compose_file": old_file}),
+                                   encoding="utf-8")
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("-p verify-demo-old", self.docker_log.read_text())
+
     def slot_config(self):
         self.demo_checkout('compose = { project = "verify-demo", file = "compose.yaml" }\n',
                            replace={"ports = { app = 18999 }": "ports = { app = 18999, pg = 18432 }"})

@@ -608,6 +608,8 @@ class RunState:
     rig_pid: int | None = None
     lane: str = MAIN_LANE
     slot: int = 0
+    compose_project: str | None = None
+    compose_file: str | None = None
 
 
 def phase_name(phase: Phase | None) -> str:
@@ -674,6 +676,9 @@ def write_state(lane: Lane, state: RunState) -> None:
         del data["lane"]
     if state.slot == 0:
         del data["slot"]
+    for key in ("compose_project", "compose_file"):
+        if data[key] is None:
+            del data[key]
     tmp.write_text(json.dumps(data), encoding="utf-8")
     os.replace(tmp, path)
 
@@ -1168,6 +1173,8 @@ def claim(cfg: Config, checkout: Checkout, lane: Lane, mode: Mode, evidence: Pat
         phase=Phase.STARTING, repo=cfg.repo, tree=str(checkout.tree), branch=checkout.branch, head=checkout.head,
         mode=mode.name, pid=None, ports=ports, base=base_ctx["base"], evidence=str(evidence),
         started=datetime.now().isoformat(timespec="seconds"), rig_pid=os.getpid(), lane=lane.name, slot=slot,
+        compose_project=slot_project(cfg, slot) if cfg.compose_project else None,
+        compose_file=str(cfg.skill_dir / cfg.compose_file) if cfg.compose_project else None,
     )
     write_state(lane, state)
     return state, base_ctx
@@ -1368,8 +1375,13 @@ def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPl
     reused = pid is not None and record is not None and record["pid"] == pid and alive(pid) and not is_recorded(record)
     kill = pid is not None and alive(pid) and not reused and (state.phase is not Phase.UP or owns_port(pid, port))
     slot = state.slot if state else stateless_slot(lane)
-    compose_down = ([*compose_argv(cfg, "cleanup", slot), "down", "-v", "--remove-orphans"]
-                    if cfg.compose_project and slot is not None else None)
+    if state and state.compose_project and state.compose_file:
+        compose = [docker_bin(), "compose", "-p", state.compose_project, "-f", state.compose_file]
+    elif cfg.compose_project and slot is not None:
+        compose = compose_argv(cfg, "cleanup", slot)
+    else:
+        compose = None
+    compose_down = [*compose, "down", "-v", "--remove-orphans"] if compose else None
     run_dir = lane.run_dir
     setup = running_setup(lane)
     lines = [f"stop setup step {setup[1]} pid {setup[0]}"] if setup else []
