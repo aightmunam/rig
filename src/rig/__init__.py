@@ -1568,6 +1568,13 @@ def parsed(body: str) -> object:
         return body
 
 
+SECRET_HEADER = re.compile(r"auth|token|key|secret|cookie", re.I)
+
+
+def mask_headers(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    return [(k, "<masked>" if SECRET_HEADER.search(k) else v) for k, v in pairs]
+
+
 def header_block(headers: list[tuple[str, str]]) -> str:
     return "".join(f"{k}: {v}\n" for k, v in headers)
 
@@ -1584,14 +1591,11 @@ def call(ctx: Ctx) -> Result:
     request = urllib.request.Request(state.base + args.path, data=data, headers=headers, method=args.method.upper())
     status, response_headers, raw = send(request)
     body = raw.decode("utf-8", "replace")
-    proof_headers = {
-        k: "<masked>" if k.lower() in {"authorization", "proxy-authorization", "cookie"} else v
-        for k, v in headers.items()
-    }
-    append_proof(state, args.proof, f"--- {request.method} {args.path}\nREQUEST HEADERS:\n{header_block(list(proof_headers.items()))}"
+    masked = mask_headers(response_headers)
+    append_proof(state, args.proof, f"--- {request.method} {args.path}\nREQUEST HEADERS:\n{header_block(mask_headers(list(headers.items())))}"
                  f"REQUEST BODY:\n{args.body or ''}\nSTATUS: {status}\n"
-                 f"RESPONSE HEADERS:\n{header_block(response_headers)}RESPONSE BODY:\n{body}")
-    return Result(0, {"status": status, "headers": dict(response_headers), "body": parsed(body)}, body)
+                 f"RESPONSE HEADERS:\n{header_block(masked)}RESPONSE BODY:\n{body}")
+    return Result(0, {"status": status, "headers": dict(masked), "body": parsed(body)}, body)
 
 
 OPENAPI_METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
@@ -1762,7 +1766,8 @@ COMMANDS: dict[str, Command] = {
                 "rig routes --grep items", False, routes, routes_args),
         Command("db", Group.INSPECT, "Run SQL in the scratch database service. Reads and writes.",
                 "rig db 'select 1' --proof seed", True, db, db_args),
-        Command("call", Group.INTERACT, "Send an HTTP request to the running app and record it as proof.",
+        Command("call", Group.INTERACT, "Send an HTTP request to the running app and record it as proof. "
+                "Secret-named headers are masked; bodies are stored in clear.",
                 "rig call items POST /items '{\"name\": \"a\"}' -H 'X-Trace: 1'", True, call, call_args),
         Command("publish", Group.INTERACT, "Publish one message to the scratch broker.",
                 "rig publish payload.json --proof ev", True, publish, publish_args),

@@ -1815,6 +1815,18 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                 request_headers = self.proof(name).split("REQUEST HEADERS:\n", 1)[1].split("REQUEST BODY:\n", 1)[0]
                 self.assertCountEqual(request_headers.splitlines(), proof_headers)
 
+    def test_call_masks_headers_by_name_pattern(self):
+        tree = self.recording_checkout("")
+        self.up_r1(tree)
+        r = run_rig("call", "pattern", "GET", "/", "-H", "X-Api-Key: k-secret", "-H", "X-Auth-Token: t-secret",
+                    cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        proof = self.proof("pattern")
+        self.assertIn("X-Api-Key: <masked>", proof)
+        self.assertIn("X-Auth-Token: <masked>", proof)
+        self.assertNotIn("k-secret", proof)
+        self.assertNotIn("t-secret", proof)
+
     def test_call_masks_secret_headers_in_proof(self):
         tree = self.recording_checkout(
             'call = { header_cmd = ["python3", "-c", '
@@ -2172,8 +2184,8 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
                 r = run_rig('call', name, 'GET', f'/{status}', '--json', cwd=tree, env=self.env)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 cookies = [line for line in self.proof(name).splitlines() if line.startswith('Set-Cookie:')]
-                self.assertEqual(cookies, ['Set-Cookie: first=1', 'Set-Cookie: second=2'])
-                self.assertEqual(json.loads(r.stdout)['headers']['Set-Cookie'], 'second=2')
+                self.assertEqual(cookies, ['Set-Cookie: <masked>', 'Set-Cookie: <masked>'])
+                self.assertEqual(json.loads(r.stdout)['headers']['Set-Cookie'], '<masked>')
 
     def test_parse_queues_reads_rows(self):
         rig = load_rig()
