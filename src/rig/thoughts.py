@@ -348,49 +348,68 @@ def sync(s: Settings, message: str | None) -> SyncState:
         prev = read_state(s)
         committed, conflicts = False, []
         try:
-            repo = s.repo
-            git_dir = repo / ".git"
-            index_lock = git_dir / "index.lock"
-            try:
-                if time.time() - index_lock.stat().st_mtime > STALE_INDEX_LOCK:
-                    index_lock.unlink()
-            except FileNotFoundError:
-                pass
-            merging = (git_dir / "MERGE_HEAD").exists()
-            rebasing = (git_dir / "rebase-merge").exists() or (git_dir / "rebase-apply").exists()
-            if merging or rebasing:
-                conflicts += save_changes(s)
-            if merging:
-                git(repo, "reset", "-q", "--hard", "HEAD", step=Step.RECOVER)
-            if rebasing:
-                git(repo, "rebase", "--abort", step=Step.RECOVER)
-            branch = out(git(repo, "symbolic-ref", "--short", "HEAD", step=Step.RECOVER))
-            upstream = f"origin/{branch}"
-            git(repo, "add", "-A", step=Step.COMMIT)
-            staged = [p for p in git(repo, "diff", "--cached", "--name-only", "-z", step=Step.COMMIT).stdout.decode().split("\0") if p]
-            if staged:
-                git(repo, "commit", "-q", "-m", message or default_message(staged), step=Step.COMMIT)
-                committed = True
-            fetch(repo)
-            conflicts += merge(s, upstream)
-            ahead = int(out(git(repo, "rev-list", "--count", f"{upstream}..HEAD", step=Step.PUSH)))
-            first = push(repo, branch, check=False) if ahead else None
-            if first and first.returncode:
-                fetch(repo)
-                if is_ancestor(repo, upstream):
-                    raise SyncFailed(Step.PUSH, stderr_tail(first))
-                conflicts += merge(s, upstream)
-                push(repo, branch, check=True)
+            clear_stale_index_lock(s.repo)
+            conflicts += recover_interrupted(s)
+            branch = out(git(s.repo, "symbolic-ref", "--short", "HEAD", step=Step.RECOVER))
+            committed = commit_all(s, message)
+            fetch(s.repo)
+            conflicts += merge(s, f"origin/{branch}")
+            push_with_retry(s, branch, conflicts)
             new = SyncState(time=now(), ok=True, exit_code=0, step=None, error=None,
-                            head=out(git(repo, "rev-parse", "HEAD", step=Step.PUSH)),
-                            pushed=out(git(repo, "rev-parse", upstream, step=Step.PUSH)),
+                            head=out(git(s.repo, "rev-parse", "HEAD", step=Step.PUSH)),
+                            pushed=out(git(s.repo, "rev-parse", f"origin/{branch}", step=Step.PUSH)),
                             committed=committed, conflicts=conflicts, alerted=False)
         except (SyncFailed, OSError) as e:
             step, error = (e.step, e.error) if isinstance(e, SyncFailed) else (Step.RECOVER, str(e))
-            new = SyncState(time=now(), ok=False, exit_code=1, step=step.value, error=error,
-                            head=head_or_none(s.repo), pushed=None,
-                            committed=committed, conflicts=conflicts, alerted=False)
+            new = failed(step, error, s, committed, conflicts)
         return record(s, prev, new)
+
+
+def clear_stale_index_lock(repo: Path) -> None:
+    index_lock = repo / ".git" / "index.lock"
+    try:
+        if time.time() - index_lock.stat().st_mtime > STALE_INDEX_LOCK:
+            index_lock.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def recover_interrupted(s: Settings) -> list[str]:
+    git_dir = s.repo / ".git"
+    merging = (git_dir / "MERGE_HEAD").exists()
+    rebasing = (git_dir / "rebase-merge").exists() or (git_dir / "rebase-apply").exists()
+    copies = save_changes(s) if merging or rebasing else []
+    if merging:
+        git(s.repo, "reset", "-q", "--hard", "HEAD", step=Step.RECOVER)
+    if rebasing:
+        git(s.repo, "rebase", "--abort", step=Step.RECOVER)
+    return copies
+
+
+def commit_all(s: Settings, message: str | None) -> bool:
+    git(s.repo, "add", "-A", step=Step.COMMIT)
+    names = git(s.repo, "diff", "--cached", "--name-only", "-z", step=Step.COMMIT).stdout.decode().split("\0")
+    staged = [p for p in names if p]
+    if staged:
+        git(s.repo, "commit", "-q", "-m", message or default_message(staged), step=Step.COMMIT)
+    return bool(staged)
+
+
+def push_with_retry(s: Settings, branch: str, conflicts: list[str]) -> None:
+    upstream = f"origin/{branch}"
+    ahead = int(out(git(s.repo, "rev-list", "--count", f"{upstream}..HEAD", step=Step.PUSH)))
+    first = push(s.repo, branch, check=False) if ahead else None
+    if first and first.returncode:
+        fetch(s.repo)
+        if is_ancestor(s.repo, upstream):
+            raise SyncFailed(Step.PUSH, stderr_tail(first))
+        conflicts += merge(s, upstream)
+        push(s.repo, branch, check=True)
+
+
+def failed(step: Step, error: str, s: Settings, committed: bool, conflicts: list[str]) -> SyncState:
+    return SyncState(time=now(), ok=False, exit_code=1, step=step.value, error=error, head=head_or_none(s.repo),
+                     pushed=None, committed=committed, conflicts=conflicts, alerted=False)
 
 
 def save_changes(s: Settings) -> list[str]:
