@@ -34,15 +34,15 @@ COMMANDS: dict[str, Command] = {
     c.name: c
     for c in (
         Command("up", Group.HEALTH, "Start the scratch services and the app, then wait until it is ready.",
-                "rig up --mode real --run login", True, up, up_args),
+                "rig up --mode real --run login", True, up, up_args, owner_check=False),
         Command("doctor", Group.HEALTH, "Check that the running app answers its doctor probes.",
                 "rig doctor", False, doctor),
         Command("cleanup", Group.HEALTH, "Stop the app and the scratch services. Keep the evidence.",
                 "rig cleanup", True, cleanup),
         Command("check", Group.HEALTH, "Validate rig.toml: keys, placeholders and local hosts only.",
-                "rig check", False, check),
+                "rig check", False, check, owner_check=False),
         Command("info", Group.INSPECT, "Show the checkout, the run state, the ports and the evidence dir.",
-                "rig info evidence", False, info, info_args),
+                "rig info evidence", False, info, info_args, owner_check=False),
         Command("routes", Group.INSPECT, "List the HTTP routes from the OpenAPI document.",
                 "rig routes --grep items", False, routes, routes_args),
         Command("db", Group.INSPECT, "Run SQL in the scratch database service. Reads and writes.",
@@ -102,7 +102,8 @@ def run_thoughts(argv: list[str]) -> int:
     return thoughts.main(argv)
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["thoughts"]:
         return run_thoughts(argv[1:])
     args = build_parser().parse_args(argv)
@@ -112,7 +113,7 @@ def main(argv: list[str]) -> int:
         lane = current_lane(checkout, args.lane)
         if args.command.name not in ("check", "info"):
             private_dir(cache_root() / checkout.repo)
-        if args.lane is None and args.command.name not in ("up", "check", "info"):
+        if args.lane is None and args.command.owner_check:
             check_owner(checkout, Lane(config.repo, lane), args.command.name)
         return emit(args.command.run(Ctx(checkout, config, args, lane)), args.json)
     except (RigError, OSError) as e:

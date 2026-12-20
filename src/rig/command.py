@@ -57,6 +57,7 @@ class Command:
     destructive: bool
     run: Callable[[Ctx], Result]
     add_args: Callable[[argparse.ArgumentParser], None] = no_args
+    owner_check: bool = True
 
 
 def check_owner(checkout: Checkout, lane: Lane, command: str) -> None:
