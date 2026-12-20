@@ -2221,6 +2221,12 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         self.assertIn("demo step exited 3", caught.exception.msg)
         self.assertLessEqual(len(caught.exception.msg.split(":\n", 1)[1]), 2000)
 
+    def test_templates_reaches_every_template_field(self):
+        self.full_checkout()
+        found = [t for _, t in validate.templates(config.load_config(self.tmp / "verify" / "demo"))]
+        for template in ("http://127.0.0.1:{port.app}", "{base}/ht", "{venv}/bin/python", "{skill}/broker.py"):
+            self.assertIn(template, found)
+
     def test_every_probe_kind_has_a_body(self):
         self.assertEqual(set(config.PROBE_KINDS.values()), set(probes.BODIES))
         self.assertEqual(sorted(config.PROBE_KINDS), ["cmd", "url"])

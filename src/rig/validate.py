@@ -4,10 +4,11 @@ import re
 import shlex
 import subprocess
 import urllib.parse
+from dataclasses import fields
 from pathlib import Path
 
 from rig.checkout import Checkout
-from rig.config import CmdProbe, Config, Step, UrlProbe, expand
+from rig.config import CmdProbe, Config, Mode, Step, UrlProbe, expand
 from rig.context import placeholders, port_vars
 from rig.errors import ConfigError, RigError
 from rig.lanes import Lane, SLOT_STRIDE, slot_ports
@@ -22,24 +23,32 @@ def _probe_templates(probe: UrlProbe | CmdProbe, key: str) -> list[tuple[str, st
     return [(f"{key}.{k}", t) for k, t in probe.templates()]
 
 
+NOT_TEMPLATES = {"repo", "skill_dir", "venv", "ports", "compose_project", "compose_services", "ready_timeout",
+                 "default_mode", "settle_queues", "settle_timeout", "deps", "max_runs"}
+TOML_KEYS = {"compose_file": "compose.file", "call_header_cmd": "call.header_cmd"}
+
+
+def _walk(key: str, value: object) -> list[tuple[str, str]]:
+    if isinstance(value, str):
+        return [(key, value)]
+    if isinstance(value, Step):
+        return _step_templates(value, key)
+    if isinstance(value, (UrlProbe, CmdProbe)):
+        return _probe_templates(value, key)
+    if isinstance(value, Mode):
+        return _walk(f"{key}.env", value.env) + _walk(f"{key}.app", value.app)
+    if isinstance(value, dict):
+        return [t for k, v in value.items() for t in _walk(f"{key}.{k}", v)]
+    if isinstance(value, tuple):
+        return [t for i, v in enumerate(value) for t in _walk(f"{key}[{i}]", v)]
+    return []
+
+
 def templates(cfg: Config) -> list[tuple[str, str]]:
-    steps = [
-        *((f"setup[{i}]", s) for i, s in enumerate(cfg.setup)),
-        ("app", cfg.app),
-        *((f"modes.{m.name}.app", m.app) for m in cfg.modes.values() if m.app),
-        *((k, s) for k, s in (("db", cfg.db), ("publish", cfg.publish), ("queues", cfg.queues)) if s),
-    ]
-    probes = [*((f"ready[{i}]", p) for i, p in enumerate(cfg.ready)), *((f"doctor[{i}]", p) for i, p in enumerate(cfg.doctor))]
-    return [
-        ("base_url", cfg.base_url),
-        ("openapi", cfg.openapi),
-        *([("compose.file", "{skill}/" + cfg.compose_file)] if cfg.compose_file else []),
-        *((f"env.{k}", v) for k, v in cfg.env.items()),
-        *((f"modes.{m.name}.env.{k}", v) for m in cfg.modes.values() for k, v in m.env.items() if v is not None),
-        *(t for k, s in steps for t in _step_templates(s, k)),
-        *(t for k, p in probes for t in _probe_templates(p, k)),
-        *((f"call.header_cmd[{i}]", t) for i, t in enumerate(cfg.call_header_cmd or ())),
-    ]
+    values = {f.name: getattr(cfg, f.name) for f in fields(cfg) if f.name not in NOT_TEMPLATES}
+    if cfg.compose_file:
+        values["compose_file"] = "{skill}/" + cfg.compose_file
+    return [t for name, value in values.items() for t in _walk(TOML_KEYS.get(name, name), value)]
 
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
