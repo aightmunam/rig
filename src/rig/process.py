@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import time
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from rig.config import Step
@@ -107,21 +108,31 @@ def process_started(pid: int) -> str | None:
     return " ".join(r.stdout.split()) or None if r.returncode == 0 else None
 
 
+@dataclass(frozen=True)
+class PidRecord:
+    pid: int
+    name: str
+    started: str | None
+
+
 def record_process(path: Path, pid: int, name: str) -> None:
-    path.write_text(json.dumps({"pid": pid, "name": name, "started": process_started(pid)}), encoding="utf-8")
+    path.write_text(json.dumps(asdict(PidRecord(pid, name, process_started(pid)))), encoding="utf-8")
 
 
-def recorded_process(path: Path) -> dict | None:
+def recorded_process(path: Path) -> PidRecord | None:
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return record if isinstance(record, dict) and type(record.get("pid")) is int else None
+    if not isinstance(record, dict) or type(record.get("pid")) is not int:
+        return None
+    started = record.get("started")
+    return PidRecord(record["pid"], str(record.get("name", "?")), None if started is None else str(started))
 
 
-def is_recorded(record: dict) -> bool:
+def is_recorded(record: PidRecord) -> bool:
     """True when the recorded pid still runs the process that rig started, not a later process with the same pid."""
-    return record.get("started") is None or process_started(record["pid"]) == " ".join(str(record["started"]).split())
+    return record.started is None or process_started(record.pid) == " ".join(record.started.split())
 
 
 def run_step(step: Step, argv: list[str], cwd: str, env: dict[str, str], log: Path) -> int:

@@ -30,6 +30,14 @@ MOVES: dict[Phase | None, set[Phase | None]] = {
 
 
 @dataclass(frozen=True)
+class Failure:
+    step: str | None
+    exit_code: int | None
+    error: str
+    log: str | None
+
+
+@dataclass(frozen=True)
 class RunState:
     phase: Phase
     repo: str
@@ -42,7 +50,7 @@ class RunState:
     base: str
     evidence: str
     started: str
-    failure: dict | None = None
+    failure: Failure | None = None
     rig_pid: int | None = None
     lane: str = MAIN_LANE
     slot: int = 0
@@ -93,7 +101,9 @@ def read_state(lane: Lane) -> RunState | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        state = RunState(**{**data, "phase": Phase(data["phase"])})
+        failure = data.get("failure")
+        state = RunState(**{**data, "phase": Phase(data["phase"]),
+                            "failure": None if failure is None else Failure(**failure)})
         if not (state.pid is None or type(state.pid) is int):
             raise TypeError(f"pid {state.pid!r} is not an integer")
         if not (isinstance(state.ports, dict) and type(state.ports.get("app")) is int):
@@ -197,9 +207,9 @@ def max_runs_reached(cfg: Config, leases: list[Lease]) -> RigError:
 
 def running_setup(lane: Lane) -> tuple[int, str] | None:
     record = recorded_process(lane.run_dir / SETUP_PID)
-    if record is None or not alive(record["pid"], group=True) or not is_recorded(record):
+    if record is None or not alive(record.pid, group=True) or not is_recorded(record):
         return None
-    return record["pid"], str(record.get("name", "?"))
+    return record.pid, record.name
 
 
 def readable_state(lane: Lane) -> RunState | None:

@@ -10,7 +10,7 @@ from typing import Callable
 from rig.checkout import Checkout, MAIN_LANE
 from rig.config import Config
 from rig.errors import RigError, StateError
-from rig.lanes import Lane, Phase, RunState, is_live, read_state, readable_lane_states, stateless_slot
+from rig.lanes import Failure, Lane, Phase, RunState, is_live, read_state, readable_lane_states, stateless_slot
 
 
 @dataclass
@@ -93,9 +93,9 @@ def lane_slot(ctx: Ctx) -> int:
 
 
 def failed_start(state: RunState) -> RigError:
-    f = state.failure or {}
-    where = f"step {f['step']}" if f.get("step") else "startup"
-    code = f" (exit {f['exit_code']})" if f.get("exit_code") is not None else ""
-    log = f"\nlog: {f['log']}" if f.get("log") else ""
-    return RigError(f"the run of {state.repo} FAILED at {where}{code}:\n{f.get('error', 'no cause recorded')}{log}",
+    f = state.failure or Failure(None, None, "no cause recorded", None)
+    where = f"step {f.step}" if f.step else "startup"
+    code = f" (exit {f.exit_code})" if f.exit_code is not None else ""
+    log = f"\nlog: {f.log}" if f.log else ""
+    return RigError(f"the run of {state.repo} FAILED at {where}{code}:\n{f.error}{log}",
                     "fix the cause, then rig up (it recovers the failed run)")

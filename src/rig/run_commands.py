@@ -17,6 +17,7 @@ from rig.config import Config, Mode, Step, cache_root, expand
 from rig.context import app_env, compose_argv, compose_env, compose_path, pick_mode, placeholders, run_ctx
 from rig.errors import RigError, StartFailed
 from rig.lanes import (
+    Failure,
     Lane,
     Lease,
     Phase,
@@ -197,8 +198,7 @@ def record_failure(lane: Lane, e: RigError | OSError) -> None:
     if state is None or state.phase is not Phase.STARTING:
         return
     step, code, log = (e.step, e.exit_code, e.log) if isinstance(e, StartFailed) else (None, None, None)
-    failure = {"step": step, "exit_code": code, "error": e.msg if isinstance(e, RigError) else str(e),
-               "log": str(log) if log else None}
+    failure = Failure(step, code, e.msg if isinstance(e, RigError) else str(e), str(log) if log else None)
     move(state, Phase.FAILED)
     write_state(lane, replace(state, phase=Phase.FAILED, failure=failure))
 

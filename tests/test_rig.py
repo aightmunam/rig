@@ -625,6 +625,20 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             state = lanes.read_state(lanes.Lane("demo", "main"))
         self.assertIsNone(state.compose_project)
 
+    def test_read_state_reads_failure_record(self):
+        self.write_state_file("FAILED", None)
+        state = json.loads(self.state_file.read_text())
+        failure = {"step": "compose up", "exit_code": 1, "error": "x", "log": None}
+        self.state_file.write_text(json.dumps({**state, "failure": failure}), encoding="utf-8")
+        with mock.patch.dict(os.environ, self.env):
+            state = lanes.read_state(lanes.Lane("demo", "main"))
+        self.assertEqual(state.failure.step, "compose up")
+
+    def test_recorded_process_reads_pid_record(self):
+        path = self.tmp / "app.pid"
+        process.record_process(path, os.getpid(), "app")
+        self.assertEqual(process.recorded_process(path).name, "app")
+
     def test_cleanup_uses_compose_project_from_state(self):
         tree = self.run_checkout()
         self.env["FAKE_DOCKER_PS"] = "abc123"

@@ -45,8 +45,8 @@ def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPl
     port = (state.ports if state else cfg.ports)["app"]
     record = recorded_process(lane.run_dir / APP_PID)
     if state is not None and pid is None and record is not None and is_recorded(record):
-        pid = record["pid"]
-    reused = pid is not None and record is not None and record["pid"] == pid and alive(pid) and not is_recorded(record)
+        pid = record.pid
+    reused = pid is not None and record is not None and record.pid == pid and alive(pid) and not is_recorded(record)
     kill = pid is not None and alive(pid) and not reused and (state.phase is not Phase.UP or owns_port(pid, port))
     slot = state.slot if state else stateless_slot(lane)
     if state and state.compose_project and state.compose_file:
@@ -60,7 +60,7 @@ def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPl
     setup = running_setup(lane)
     lines = [f"stop setup step {setup[1]} pid {setup[0]}"] if setup else []
     lines += [f"stop pid {pid}" if kill else "no app pid" if pid is None else
-              f"skip pid {pid}: another process has this pid now (rig started its app at {record['started']})" if reused else
+              f"skip pid {pid}: another process has this pid now (rig started its app at {record.started})" if reused else
              f"skip pid {pid}: it is not running, or it does not own port {port}"]
     lines += [f"compose: {shlex.join(compose_down)}"] if compose_down else []
     lines += [f"remove {run_dir}"]
