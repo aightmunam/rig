@@ -674,7 +674,7 @@ def write_state(lane: Lane, state: RunState) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name("state.json.tmp")
     data = {**asdict(state), "phase": state.phase.value}
-    # Lane main at slot 0 writes the 0.2.1 keys only, so a 0.2.1 rig can still read it.
+    # Lane main at slot 0 drops lane and slot, so a 0.2.1 rig can read a state with no compose project.
     if state.lane == MAIN_LANE:
         del data["lane"]
     if state.slot == 0:
