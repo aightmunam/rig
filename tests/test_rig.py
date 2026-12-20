@@ -1422,6 +1422,33 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(r.stdout)["port"], 18998)
 
+    def test_doctor_fails_when_app_pid_is_dead(self):
+        tree = self.run_checkout()
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        self.write_state_file("UP", gone.pid)
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("is not running", r.stderr)
+
+    def test_doctor_fails_when_port_owner_is_not_app_pid(self):
+        tree = self.run_checkout()
+        sleeper = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
+        self.detached_server(18999)
+        self.write_state_file("UP", sleeper.pid)
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("port 18999 is not owned by app pid", r.stderr)
+
+    def test_doctor_fails_when_a_doctor_probe_fails(self):
+        tree = self.run_checkout(replace={'contains = "Directory listing" } ]': 'contains = "never" } ]'})
+        self.write_state_file("UP", self.detached_server(18999))
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("doctor probes failed", r.stderr)
+
     def test_doctor_reports_bad_status_line_as_failing_probe(self):
         tree = self.run_checkout()
         server = socket.create_server(("127.0.0.1", 0))
