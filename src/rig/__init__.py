@@ -60,6 +60,10 @@ def cache_root() -> Path:
 MAIN_LANE = "main"
 
 
+COMPOSE_TIMEOUT = 600
+PROBE_TIMEOUT = 5
+
+
 def docker_bin() -> str:
     return os.environ.get("RIG_DOCKER", "docker")
 
@@ -771,11 +775,18 @@ def compose_argv(cfg: Config, what: str, slot: int = 0) -> list[str]:
     return [docker_bin(), "compose", "-p", slot_project(cfg, slot), "-f", str(cfg.skill_dir / cfg.compose_file)]
 
 
-def call_headers(cfg: Config, ctx: dict[str, str]) -> dict[str, str]:
+def run_bounded(argv: list[str], what: str, timeout: float, fix: str, **kwargs) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, **kwargs)
+    except subprocess.TimeoutExpired:
+        raise RigError(f"{what} timed out after {timeout:g} s", fix) from None
+
+
+def call_headers(cfg: Config, ctx: dict[str, str], timeout: float) -> dict[str, str]:
     if cfg.call_header_cmd is None:
         return {}
     argv = [expand(t, ctx) for t in cfg.call_header_cmd]
-    r = subprocess.run(argv, capture_output=True, text=True)
+    r = run_bounded(argv, "call.header_cmd", timeout, f"run {shlex.join(argv)} and fix it")
     if r.returncode != 0:
         raise RigError(f"call.header_cmd exited {r.returncode}: {r.stderr.strip()}", f"run {shlex.join(argv)} and fix it")
     return header_lines(r.stdout.splitlines())
@@ -796,7 +807,7 @@ def probe_body(cfg: Config, state: RunState, probe: Probe, ctx: dict[str, str], 
     if probe.url is not None:
         request = urllib.request.Request(expand(probe.url, ctx), headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=5) as response:
+            with urllib.request.urlopen(request, timeout=PROBE_TIMEOUT) as response:
                 return response.read().decode("utf-8", "replace")
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             return f"<{e}>"
@@ -810,14 +821,14 @@ def probe_body(cfg: Config, state: RunState, probe: Probe, ctx: dict[str, str], 
 
 
 def failing_probes(cfg: Config, state: RunState, probes: tuple[Probe, ...], ctx: dict[str, str],
-                   deadline: float | None = None) -> dict[str, str]:
-    headers = call_headers(cfg, ctx)
+                   headers: dict[str, str], deadline: float | None = None) -> dict[str, str]:
     bodies = {p.name: probe_body(cfg, state, p, ctx, headers, deadline) for p in probes}
     return {p.name: bodies[p.name][:200] for p in probes if p.contains not in bodies[p.name]}
 
 
-def not_ready(cfg: Config, state: RunState, ctx: dict[str, str], deadline: float) -> dict[str, str]:
-    failing = failing_probes(cfg, state, cfg.ready, ctx, deadline)
+def not_ready(cfg: Config, state: RunState, ctx: dict[str, str], headers: dict[str, str],
+              deadline: float) -> dict[str, str]:
+    failing = failing_probes(cfg, state, cfg.ready, ctx, headers, deadline)
     port = state.ports["app"]
     if port_owner(port) is None:
         failing[f"port {port}"] = "nothing listens"
@@ -1116,12 +1127,13 @@ def down_leftover(cfg: Config, slot: int) -> None:
     if cfg.compose_project is None:
         return
     compose, env = compose_argv(cfg, "up", slot), compose_env(slot_ports(cfg, slot))
+    fix = f"check docker, then run {shlex.join(compose)} down"
     try:
-        r = subprocess.run([*compose, "ps", "-a", "-q"], capture_output=True, text=True, env=env)
+        r = run_bounded([*compose, "ps", "-a", "-q"], "compose ps", COMPOSE_TIMEOUT, fix, env=env)
     except OSError:
         return
     if r.stdout.strip():
-        subprocess.run([*compose, "down", "-v", "--remove-orphans"], capture_output=True, text=True, env=env)
+        run_bounded([*compose, "down", "-v", "--remove-orphans"], "compose down", COMPOSE_TIMEOUT, fix, env=env)
 
 
 def claim(cfg: Config, checkout: Checkout, lane: Lane, mode: Mode, evidence: Path) -> tuple[RunState, dict[str, str]]:
@@ -1165,7 +1177,8 @@ def launch(cfg: Config, checkout: Checkout, mode: Mode, evidence: Path, ctx: dic
            lane: Lane, slot: int) -> tuple:
     tctx = {**(ctx or placeholders(cfg, checkout, lane, slot=slot)), "mode": mode.name, "evidence": str(evidence)}
     env = app_env(cfg, mode, tctx)
-    compose_up = [*compose_argv(cfg, "up", slot), "up", "-d", "--wait", *cfg.compose_services] if cfg.compose_project else None
+    compose_up = [*compose_argv(cfg, "up", slot), "up", "-d", "--wait", "--wait-timeout", str(cfg.ready_timeout),
+                  *cfg.compose_services] if cfg.compose_project else None
     steps = [(s, [expand(t, tctx) for t in s.cmd], expand(s.cwd, tctx)) for s in (*cfg.setup, mode.app or cfg.app)]
     return tctx, env, compose_up, steps
 
@@ -1228,7 +1241,8 @@ def record_failure(lane: Lane, e: RigError | OSError) -> None:
 def start(cfg: Config, lane: Lane, state: RunState, tctx: dict[str, str], env: dict[str, str], compose_up: list[str] | None,
           steps: list, evidence: Path, run: str) -> Result:
     if compose_up:
-        r = subprocess.run(compose_up, capture_output=True, text=True, env=compose_env(state.ports))
+        r = run_bounded(compose_up, "compose up", COMPOSE_TIMEOUT, "check docker and the compose services, then rig up",
+                        env=compose_env(state.ports))
         if r.returncode != 0:
             raise StartFailed(f"compose up exited {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}", "fix it, then rig up",
                               "compose", r.returncode)
@@ -1253,8 +1267,9 @@ def start(cfg: Config, lane: Lane, state: RunState, tctx: dict[str, str], env: d
     record_process(run_dir / APP_PID, proc.pid, app.name)
     state = replace(state, pid=proc.pid)
     write_state(lane, state)
+    headers = call_headers(cfg, tctx, cfg.ready_timeout)
     deadline = time.monotonic() + cfg.ready_timeout
-    while failing := not_ready(cfg, state, tctx, deadline):
+    while failing := not_ready(cfg, state, tctx, headers, deadline):
         if proc.poll() is not None:
             raise StartFailed(f"app exited {proc.returncode} during startup, last lines of {app_log}:\n"
                               f"{tail(app_log, 30)}\nready probes failing: {failing}",
@@ -1321,7 +1336,9 @@ def doctor(ctx: Ctx) -> Result:
         raise RigError(f"app pid {state.pid} is not running", "read run/app.log, then rig cleanup and rig up")
     if not owns_port(state.pid, port):
         raise RigError(f"port {port} is not owned by app pid {state.pid}:\n{port_owner(port)}", "rig cleanup, then rig up")
-    failing = failing_probes(cfg, state, cfg.doctor, run_ctx(cfg, state))
+    dctx = run_ctx(cfg, state)
+    failing = failing_probes(cfg, state, cfg.doctor, dctx, call_headers(cfg, dctx, PROBE_TIMEOUT),
+                             time.monotonic() + PROBE_TIMEOUT)
     if failing:
         raise RigError(f"doctor probes failed: {failing}", "read run/app.log")
     data = {"pid": state.pid, "port": port, "tree": state.tree, "branch": state.branch, "head": state.head,
@@ -1381,7 +1398,8 @@ def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
         except PermissionError:
             denied.append(("app pid", f"-{pid}" if group else str(pid), pid))
     if compose_down:
-        r = subprocess.run(compose_down, capture_output=True, text=True, env=compose_env(state.ports if state else cfg.ports))
+        r = run_bounded(compose_down, "compose down", COMPOSE_TIMEOUT, "check docker, then rig cleanup",
+                        env=compose_env(state.ports if state else cfg.ports))
         if r.returncode != 0:
             raise RigError(f"compose down exited {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}", "fix it, then rig cleanup")
     if state is not None:
@@ -1539,7 +1557,7 @@ def call(ctx: Ctx) -> Result:
         command = f"{args.method.upper()} {state.base}{args.path}"
         return Result(0, {"commands": [command]}, command)
     json_type = {"Content-Type": "application/json"} if args.body is not None else {}
-    headers = header_dict([*json_type.items(), *call_headers(cfg, run_ctx(cfg, state)).items(), *args.header])
+    headers = header_dict([*json_type.items(), *call_headers(cfg, run_ctx(cfg, state), HTTP_TIMEOUT).items(), *args.header])
     data = args.body.encode() if args.body is not None else None
     request = urllib.request.Request(state.base + args.path, data=data, headers=headers, method=args.method.upper())
     status, response_headers, raw = send(request)
@@ -1561,7 +1579,7 @@ def routes(ctx: Ctx) -> Result:
     cfg = ctx.config
     tctx = placeholders(cfg, ctx.checkout, ctx.paths, slot=lane_slot(ctx))
     url = tctx["base"] + expand(cfg.openapi, tctx)
-    status, _, body = send(urllib.request.Request(url, headers=call_headers(cfg, tctx)))
+    status, _, body = send(urllib.request.Request(url, headers=call_headers(cfg, tctx, HTTP_TIMEOUT)))
     try:
         paths = json.loads(body)["paths"] if status == 200 else None
     except (ValueError, KeyError, TypeError):

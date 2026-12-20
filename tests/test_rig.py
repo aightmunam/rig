@@ -1141,6 +1141,63 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertLess(elapsed, 5, r.stderr)
         self.assertEqual(json.loads(self.state_file.read_text())["phase"], "FAILED")
 
+    def test_up_bounds_a_hanging_header_cmd(self):
+        tree = self.run_checkout('call = { header_cmd = ["sleep", "30"] }\n',
+                                 replace={"timeout = 10": "timeout = 1"})
+        start = time.monotonic()
+        r = run_rig("up", cwd=tree, env=self.env)
+        elapsed = time.monotonic() - start
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("call.header_cmd timed out", r.stderr)
+        self.assertLess(elapsed, 5, r.stderr)
+
+    def hanging_docker(self, arg: str) -> dict[str, str]:
+        docker = self.tmp / "hang-docker"
+        docker.write_text(f'#!/bin/sh\ncase " $* " in *" {arg} "*) sleep 30;; esac\nexit 0\n', encoding="utf-8")
+        docker.chmod(0o755)
+        return {**self.env, "RIG_DOCKER": str(docker)}
+
+    def run_with_compose_timeout(self, tree: Path, env: dict[str, str], *args: str) -> subprocess.CompletedProcess:
+        launcher = (
+            'import runpy, sys\nfrom unittest import mock\n'
+            f'sys.path.insert(0, {str(ROOT / "src")!r})\n'
+            'sys.argv[0] = "rig"\n'
+            'import rig\n'
+            'with mock.patch.object(rig, "COMPOSE_TIMEOUT", 1):\n'
+            '    runpy.run_module("rig", run_name="__main__")\n')
+        return subprocess.run([sys.executable, "-c", launcher, *args], cwd=tree, env=env, capture_output=True, text=True)
+
+    def test_up_bounds_a_hanging_compose_up(self):
+        tree = self.run_checkout()
+        start = time.monotonic()
+        r = self.run_with_compose_timeout(tree, self.hanging_docker("up"), "up")
+        elapsed = time.monotonic() - start
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("compose up timed out after 1 s", r.stderr)
+        self.assertLess(elapsed, 5, r.stderr)
+
+    def test_cleanup_bounds_a_hanging_compose_down(self):
+        tree = self.run_checkout()
+        start = time.monotonic()
+        r = self.run_with_compose_timeout(tree, self.hanging_docker("down"), "cleanup")
+        elapsed = time.monotonic() - start
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("compose down timed out after 1 s", r.stderr)
+        self.assertLess(elapsed, 5, r.stderr)
+
+    def test_doctor_bounds_a_hanging_cmd_probe(self):
+        tree = self.run_checkout(replace={
+            'doctor = [ { name = "listing", url = "{base}/", contains = "Directory listing" } ]':
+            'doctor = [ { name = "hang", cmd = ["exec", "-T", "db", "probe"], contains = "OK" } ]',
+        })
+        self.write_state_file("UP", self.detached_server(18999))
+        start = time.monotonic()
+        r = run_rig("doctor", cwd=tree, env=self.hanging_docker("exec"))
+        elapsed = time.monotonic() - start
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("doctor probes failed", r.stderr)
+        self.assertLess(elapsed, 10, r.stderr)
+
     def test_up_refuses_ready_when_app_pid_does_not_own_the_port(self):
         # "; true" keeps sh from exec-ing the server, so a child of the app pid owns the port.
         tree = self.run_checkout()
