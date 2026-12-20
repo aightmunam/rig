@@ -1223,7 +1223,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("up", cwd=tree, env=self.env)
         elapsed = time.monotonic() - start
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("call.header_cmd timed out", r.stderr)
+        self.assertIn("call.header_cmd timed out after 1 s", r.stderr)
         self.assertLess(elapsed, 5, r.stderr)
 
     def hanging_docker(self, arg: str) -> dict[str, str]:

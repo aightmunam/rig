@@ -791,7 +791,7 @@ def run_bounded(argv: list[str], what: str, timeout: float, fix: str, **kwargs) 
     try:
         return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, **kwargs)
     except subprocess.TimeoutExpired:
-        raise RigError(f"{what} timed out after {timeout:g} s", fix) from None
+        raise RigError(f"{what} timed out after {round(timeout, 1):g} s", fix) from None
 
 
 def call_headers(cfg: Config, ctx: dict[str, str], timeout: float) -> dict[str, str]:
@@ -1288,8 +1288,8 @@ def start(cfg: Config, lane: Lane, state: RunState, tctx: dict[str, str], env: d
     record_process(run_dir / APP_PID, proc.pid, app.name)
     state = replace(state, pid=proc.pid)
     write_state(lane, state)
-    headers = call_headers(cfg, tctx, cfg.ready_timeout)
     deadline = time.monotonic() + cfg.ready_timeout
+    headers = call_headers(cfg, tctx, deadline - time.monotonic())
     while failing := not_ready(cfg, state, tctx, headers, deadline):
         if proc.poll() is not None:
             raise StartFailed(f"app exited {proc.returncode} during startup, last lines of {app_log}:\n"
