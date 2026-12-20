@@ -27,7 +27,6 @@ Keep this isolation in each new test. A test must not touch `~/.agents/verify`, 
 | `tests/test_rig.py` | Tests for the modules of `src/rig/` except `thoughts.py`. |
 | `tests/test_thoughts.py` | Tests for `src/rig/thoughts.py`. |
 | `tests/fixtures/rig/` | The `demo` config and the `fake-docker` script. |
-| `tools/split_modules.py` | The one-time script that split `__init__.py` into the modules below. |
 | `docs/` | Long reference pages. The README links to each page. |
 
 The modules of `src/rig/`, in import order:
@@ -46,7 +45,7 @@ The modules of `src/rig/`, in import order:
 12. `drive_commands.py`: `db`, `call`, `routes`, `publish`, `queues`, `wait-settle` and `logs`.
 13. `cli.py`: `COMMANDS`, `build_parser`, `main` and `cli`.
 
-A module imports only from modules earlier in this list. `python3 tools/split_modules.py --check` exits 1 on an import of a later module.
+A module imports only from modules earlier in this list.
 
 The config of each repo is `~/.agents/verify/<repo>/rig.toml`, outside this repo.
 
