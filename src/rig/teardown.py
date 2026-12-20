@@ -10,7 +10,7 @@ from rig.config import Config
 from rig.context import compose_argv, compose_cmd, compose_env
 from rig.errors import RigError
 from rig.lanes import Lane, Phase, RunState, move, running_setup, stateless_slot
-from rig.process import APP_PID, alive, exit_text, is_recorded, leads_group, owns_port, recorded_process, run_bounded, stop
+from rig.process import APP_PID, PidRecord, alive, exit_text, is_recorded, leads_group, owns_port, recorded_process, run_bounded, stop
 
 
 COMPOSE_TIMEOUT = 600
@@ -59,12 +59,20 @@ def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPl
     run_dir = lane.run_dir
     setup = running_setup(lane)
     lines = [f"stop setup step {setup[1]} pid {setup[0]}"] if setup else []
-    lines += [f"stop pid {pid}" if kill else "no app pid" if pid is None else
-              f"skip pid {pid}: another process has this pid now (rig started its app at {record.started})" if reused else
-             f"skip pid {pid}: it is not running, or it does not own port {port}"]
+    lines += [pid_line(pid, kill, reused, record, port)]
     lines += [f"compose: {shlex.join(compose_down)}"] if compose_down else []
     lines += [f"remove {run_dir}"]
     return TeardownPlan(setup, pid if kill else None, compose_down, lines)
+
+
+def pid_line(pid: int | None, kill: bool, reused: bool, record: PidRecord | None, port: int) -> str:
+    if kill:
+        return f"stop pid {pid}"
+    if pid is None:
+        return "no app pid"
+    if reused:
+        return f"skip pid {pid}: another process has this pid now (rig started its app at {record.started})"
+    return f"skip pid {pid}: it is not running, or it does not own port {port}"
 
 
 def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
