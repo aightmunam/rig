@@ -17,6 +17,7 @@
           src = ./.;
           build-system = [ pkgs.python3Packages.setuptools ];
           doCheck = false;
+          meta.license = pkgs.lib.licenses.mit;
           dontWrapPythonPrograms = true;
           postFixup = ''
             buildPythonPath "$out $pythonPath"
