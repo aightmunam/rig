@@ -5,9 +5,10 @@ import contextlib
 import fcntl
 import os
 import shlex
+import subprocess
 import sys
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -72,14 +73,9 @@ def up(ctx: Ctx) -> Result:
     lane = ctx.paths
     evidence = lane.evidence_dir / run
     if ctx.args.dry_run:
-        base_ctx = placeholders(cfg, checkout, lane, venv=cfg.deps is None)
-        tctx, env, compose_up, steps = launch(cfg, checkout, mode, evidence, base_ctx, lane, 0)
-        lines = [f"{s.name}: cd {shlex.quote(expand(s.cwd, base_ctx))} && {shlex.join(expand(t, base_ctx) for t in s.cmd)}"
-                 for s in ((cfg.deps.check, cfg.deps.sync) if cfg.deps else ())]
-        lines += ([f"compose: {shlex.join(compose_up)}"] if compose_up else []) + [
-            f"{s.name}: cd {shlex.quote(cwd)} && {shlex.join(argv)}" for s, argv, cwd in steps
-        ]
-        return Result(0, {"commands": lines}, "\n".join(lines))
+        state = RunState(Phase.STARTING, cfg.repo, str(checkout.tree), checkout.branch, checkout.head, mode.name, None,
+                         slot_ports(cfg, 0), "", str(evidence), "")
+        return up_dry_run(cfg, launch(cfg, checkout, lane, state, prepared=False))
 
     root = cache_root() / cfg.repo
     root.mkdir(parents=True, exist_ok=True)
@@ -90,8 +86,7 @@ def up(ctx: Ctx) -> Result:
             state, base_ctx = claim(cfg, checkout, lane, mode, evidence)
         try:
             prepare_deps(cfg, base_ctx)
-            tctx, env, compose_up, steps = launch(cfg, checkout, mode, evidence, None, lane, state.slot)
-            return start(cfg, lane, state, tctx, env, compose_up, steps, evidence, run)
+            return start(cfg, lane, state, launch(cfg, checkout, lane, state), run)
         except (RigError, OSError) as e:
             record_failure(lane, e)
             raise
@@ -149,14 +144,35 @@ def claim(cfg: Config, checkout: Checkout, lane: Lane, mode: Mode, evidence: Pat
     return state, base_ctx
 
 
-def launch(cfg: Config, checkout: Checkout, mode: Mode, evidence: Path, ctx: dict[str, str] | None,
-           lane: Lane, slot: int) -> tuple:
-    tctx = {**(ctx or placeholders(cfg, checkout, lane, slot=slot)), "mode": mode.name, "evidence": str(evidence)}
-    env = app_env(cfg, mode, tctx)
-    compose_up = [*compose_argv(cfg, "up", slot), "up", "-d", "--wait", "--wait-timeout", str(cfg.ready_timeout),
+@dataclass(frozen=True)
+class LaunchPlan:
+    base: dict[str, str]
+    subs: dict[str, str]
+    env: dict[str, str]
+    compose_up: list[str] | None
+    setup: list[tuple[Step, list[str], str]]
+    app: tuple[Step, list[str], str]
+
+    def lines(self) -> list[str]:
+        return ([f"compose: {shlex.join(self.compose_up)}"] if self.compose_up else []) + [
+            f"{s.name}: cd {shlex.quote(cwd)} && {shlex.join(argv)}" for s, argv, cwd in (*self.setup, self.app)
+        ]
+
+
+def launch(cfg: Config, checkout: Checkout, lane: Lane, state: RunState, prepared: bool = True) -> LaunchPlan:
+    mode = cfg.modes[state.mode]
+    base = placeholders(cfg, checkout, lane, venv=prepared or cfg.deps is None, slot=state.slot)
+    subs = {**base, "mode": mode.name, "evidence": state.evidence}
+    compose_up = [*compose_argv(cfg, "up", state.slot), "up", "-d", "--wait", "--wait-timeout", str(cfg.ready_timeout),
                   *cfg.compose_services] if cfg.compose_project else None
-    steps = [(s, [expand(t, tctx) for t in s.cmd], expand(s.cwd, tctx)) for s in (*cfg.setup, mode.app or cfg.app)]
-    return tctx, env, compose_up, steps
+    *setup, app = [(s, [expand(t, subs) for t in s.cmd], expand(s.cwd, subs)) for s in (*cfg.setup, mode.app or cfg.app)]
+    return LaunchPlan(base, subs, app_env(cfg, mode, subs), compose_up, setup, app)
+
+
+def up_dry_run(cfg: Config, plan: LaunchPlan) -> Result:
+    lines = [f"{s.name}: cd {shlex.quote(expand(s.cwd, plan.base))} && {shlex.join(expand(t, plan.base) for t in s.cmd)}"
+             for s in ((cfg.deps.check, cfg.deps.sync) if cfg.deps else ())] + plan.lines()
+    return Result(0, {"commands": lines}, "\n".join(lines))
 
 
 def run_dep(step: Step, ctx: dict[str, str]) -> tuple[int, Path, list[str], str]:
@@ -203,37 +219,62 @@ def record_failure(lane: Lane, e: RigError | OSError) -> None:
     write_state(lane, replace(state, phase=Phase.FAILED, failure=failure))
 
 
-def start(cfg: Config, lane: Lane, state: RunState, tctx: dict[str, str], env: dict[str, str], compose_up: list[str] | None,
-          steps: list, evidence: Path, run: str) -> Result:
-    if compose_up:
-        r = run_bounded(compose_up, "compose up", COMPOSE_TIMEOUT, "check docker and the compose services, then rig up",
-                        env=compose_env(state.ports))
-        if r.returncode != 0:
-            raise StartFailed(exit_text("compose up", r), "fix it, then rig up", "compose", r.returncode)
-    run_dir = Path(tctx["run"])
+def start(cfg: Config, lane: Lane, state: RunState, plan: LaunchPlan, run: str) -> Result:
+    start_compose(plan, state)
+    run_dir = Path(plan.subs["run"])
     run_dir.mkdir(parents=True, exist_ok=True)
+    link_latest(Path(state.evidence), run)
+    run_setup(plan, run_dir)
+    proc, state = spawn_app(plan, lane, state)
+    wait_ready(cfg, state, proc, plan)
+    state = mark_up(lane, state)
+    data = {"pid": proc.pid, "base": state.base, "mode": state.mode, "evidence": state.evidence}
+    return Result(0, data, "ready " + " ".join(f"{k}={v}" for k, v in data.items()))
+
+
+def start_compose(plan: LaunchPlan, state: RunState) -> None:
+    if not plan.compose_up:
+        return
+    r = run_bounded(plan.compose_up, "compose up", COMPOSE_TIMEOUT, "check docker and the compose services, then rig up",
+                    env=compose_env(state.ports))
+    if r.returncode != 0:
+        raise StartFailed(exit_text("compose up", r), "fix it, then rig up", "compose", r.returncode)
+
+
+def link_latest(evidence: Path, run: str) -> None:
     evidence.mkdir(parents=True, exist_ok=True)
     latest = evidence.parent / "latest"
     latest_tmp = evidence.parent / "latest.tmp"
     latest_tmp.unlink(missing_ok=True)
     latest_tmp.symlink_to(run)
     os.replace(latest_tmp, latest)
-    *setup, (app, app_argv, app_cwd) = steps
-    for step, argv, cwd in setup:
+
+
+def run_setup(plan: LaunchPlan, run_dir: Path) -> None:
+    for step, argv, cwd in plan.setup:
         log = run_dir / f"{step.name}.log"
-        code = run_step(step, argv, cwd, env, log)
+        code = run_step(step, argv, cwd, plan.env, log)
         if code != 0:
             raise StartFailed(f"setup step {step.name} exited {code}, last lines of {log}:\n{tail(log, LOG_TAIL_LINES)}",
                               "fix the step, then rig up", step.name, code, log)
-    app_log = run_dir / "app.log"
-    with app_log.open("w") as out:
-        proc = spawn(app, app_argv, app_cwd, env, out)
+
+
+def spawn_app(plan: LaunchPlan, lane: Lane, state: RunState) -> tuple[subprocess.Popen, RunState]:
+    app, argv, cwd = plan.app
+    run_dir = Path(plan.subs["run"])
+    with (run_dir / "app.log").open("w") as out:
+        proc = spawn(app, argv, cwd, plan.env, out)
     record_process(run_dir / APP_PID, proc.pid, app.name)
     state = replace(state, pid=proc.pid)
     write_state(lane, state)
+    return proc, state
+
+
+def wait_ready(cfg: Config, state: RunState, proc: subprocess.Popen, plan: LaunchPlan) -> None:
+    app, app_log = plan.app[0], Path(plan.subs["run"]) / "app.log"
     deadline = time.monotonic() + cfg.ready_timeout
-    headers = call_headers(cfg, tctx, deadline - time.monotonic())
-    while failing := not_ready(cfg, state, tctx, headers, deadline):
+    headers = call_headers(cfg, plan.subs, deadline - time.monotonic())
+    while failing := not_ready(cfg, state, plan.subs, headers, deadline):
         if proc.poll() is not None:
             raise StartFailed(f"app exited {proc.returncode} during startup, last lines of {app_log}:\n"
                               f"{tail(app_log, APP_LOG_TAIL_LINES)}\nready probes failing: {failing}",
@@ -247,11 +288,13 @@ def start(cfg: Config, lane: Lane, state: RunState, tctx: dict[str, str], env: d
         raise StartFailed(f"port {port} is ready, but app pid {proc.pid} does not own it:\n{port_owner(port)}",
                           f"make the app cmd of {app.name} run the server itself (no wrapper, or exec), "
                           "then stop the process above and rig cleanup", app.name, None, app_log)
+
+
+def mark_up(lane: Lane, state: RunState) -> RunState:
     move(state, Phase.UP)
     state = replace(state, phase=Phase.UP)
     write_state(lane, state)
-    data = {"pid": proc.pid, "base": state.base, "mode": state.mode, "evidence": str(evidence)}
-    return Result(0, data, "ready " + " ".join(f"{k}={v}" for k, v in data.items()))
+    return state
 
 
 def doctor(ctx: Ctx) -> Result:

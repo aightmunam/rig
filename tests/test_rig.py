@@ -2143,6 +2143,19 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         self.assertFalse(self.state_file.exists())
         self.assertEqual(self.docker_log.read_text() if self.docker_log.exists() else "", "")
 
+    def test_launch_plan_lines_match_dry_run(self):
+        tree = self.run_checkout()
+        r = run_rig("up", "--dry-run", "--json", "--run", "r1", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cfg = config.load_config(self.tmp / "verify" / "demo")
+        with mock.patch.dict(os.environ, self.env):
+            lane = lanes.Lane("demo", "main")
+            state = lanes.RunState(lanes.Phase.STARTING, "demo", str(tree), "main", "abc1234", cfg.default_mode, None,
+                                   lanes.slot_ports(cfg, 0), "", str(lane.evidence_dir / "r1"), "")
+            plan = run_commands.launch(cfg, checkout.resolve_checkout(tree, None), lane, state)
+        self.assertEqual(plan.lines(), json.loads(r.stdout)["commands"])
+        self.assertTrue(plan.lines()[0].startswith("compose:"))
+
     def test_up_names_step_that_does_not_start(self):
         tree = self.run_checkout('setup = [ { name = "gone", cmd = ["/nonexistent/bin/tool"] } ]\n')
         r = run_rig("up", cwd=tree, env=self.env)
