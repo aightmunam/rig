@@ -9,6 +9,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from rig.checkout import run_name
@@ -195,21 +196,29 @@ def publish(ctx: Ctx) -> Result:
     return Result(0, {"output": r.stdout}, r.stdout.rstrip("\n"))
 
 
-def parse_queues(out: str) -> list[dict]:
+@dataclass(frozen=True)
+class QueueRow:
+    name: str
+    ready: int
+    unacked: int
+    consumers: int
+
+
+def parse_queues(text: str) -> list[QueueRow]:
     rows = []
-    for line in out.splitlines():
+    for line in text.splitlines():
         if not line.strip() or line == "name\tmessages_ready\tmessages_unacknowledged\tconsumers":
             continue
         try:
             name, ready, unacked, consumers = line.split("\t")
-            rows.append({"name": name, "ready": int(ready), "unacked": int(unacked), "consumers": int(consumers)})
+            rows.append(QueueRow(name, int(ready), int(unacked), int(consumers)))
         except ValueError as e:
             raise RigError(f"queues output has an invalid row: {line!r}",
                            "check queues.cmd returns name, messages_ready, messages_unacknowledged, consumers as tab-separated fields") from e
     return rows
 
 
-def read_queues(ctx: Ctx, deadline: float | None = None) -> list[dict]:
+def read_queues(ctx: Ctx, deadline: float | None = None) -> list[QueueRow]:
     cfg = ctx.config
     if cfg.queues is None:
         raise RigError("rig.toml has no queues step", "add queues = { name, cmd } to rig.toml; cmd is the args after compose")
@@ -232,8 +241,8 @@ def read_queues(ctx: Ctx, deadline: float | None = None) -> list[dict]:
 
 def queues(ctx: Ctx) -> Result:
     rows = read_queues(ctx)
-    text = "\n".join(f"{q['name']}\t{q['ready']}\t{q['unacked']}\t{q['consumers']}" for q in rows)
-    return Result(0, rows, text)
+    text = "\n".join(f"{q.name}\t{q.ready}\t{q.unacked}\t{q.consumers}" for q in rows)
+    return Result(0, [asdict(q) for q in rows], text)
 
 
 def wait_settle(ctx: Ctx) -> Result:
@@ -253,16 +262,16 @@ def wait_settle(ctx: Ctx) -> Result:
         except subprocess.TimeoutExpired as e:
             raise RigError(f"queues did not settle after {timeout}s: {', '.join(cfg.settle_queues)} (queue poll timed out)",
                            "rig logs --grep error") from e
-        by_name = {q["name"]: q for q in rows}
+        by_name = {q.name: q for q in rows}
         unsettled = [name for name in cfg.settle_queues
-                     if name not in by_name or by_name[name]["ready"] != 0 or by_name[name]["unacked"] != 0]
+                     if name not in by_name or by_name[name].ready != 0 or by_name[name].unacked != 0]
         if time.monotonic() >= deadline:
             break
         if not unsettled:
-            return Result(0, {"settled": True, "queues": rows}, "settled " + ", ".join(cfg.settle_queues))
+            return Result(0, {"settled": True, "queues": [asdict(q) for q in rows]}, "settled " + ", ".join(cfg.settle_queues))
         time.sleep(min(0.5, max(0, deadline - time.monotonic())))
     details = ", ".join(
-        f"{name} (ready={by_name[name]['ready']}, unacked={by_name[name]['unacked']})"
+        f"{name} (ready={by_name[name].ready}, unacked={by_name[name].unacked})"
         if name in by_name else f"{name} (missing)" for name in (unsettled or cfg.settle_queues)
     )
     raise RigError(f"queues did not settle after {timeout}s: {details}", "rig logs --grep error")

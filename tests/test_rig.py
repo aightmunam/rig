@@ -2222,12 +2222,11 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         self.assertLessEqual(len(caught.exception.msg.split(":\n", 1)[1]), 2000)
 
     def test_parse_queues_reads_rows(self):
-        self.assertEqual(drive_commands.parse_queues('a\t0\t1\t1\n'),
-                         [{'name': 'a', 'ready': 0, 'unacked': 1, 'consumers': 1}])
+        QueueRow = drive_commands.QueueRow
+        self.assertEqual(drive_commands.parse_queues('a\t0\t1\t1\n'), [QueueRow('a', 0, 1, 1)])
         self.assertEqual(drive_commands.parse_queues('name\tmessages_ready\tmessages_unacknowledged\tconsumers\n'
                                                     'a\t0\t1\t1\n\nb\t3\t0\t2\n'),
-                         [{'name': 'a', 'ready': 0, 'unacked': 1, 'consumers': 1},
-                          {'name': 'b', 'ready': 3, 'unacked': 0, 'consumers': 2}])
+                         [QueueRow('a', 0, 1, 1), QueueRow('b', 3, 0, 2)])
 
     def test_publish_dry_run_runs_nothing(self):
         tree = self.demo_checkout('publish = { name = "marker", cmd = ["touch", "{tree}/published"] }\n')
