@@ -67,6 +67,17 @@ Pick one of these ways to install it:
 
 Do not use `pkgs.rig` from nixpkgs. It is a different tool with the same name.
 
+## Defaults
+
+Set these env vars to change where rig reads and writes:
+
+- `RIG_VERIFY_DIR`: the dir of the per-repo `rig.toml` recipes. The default is `~/.agents/verify`.
+- `RIG_CACHE_DIR`: the dir of run state, logs and evidence. The default is `~/.cache/rig`.
+- `RIG_THOUGHTS_REPO`: the notes repo of `rig thoughts`. The default is `~/thoughts`.
+- `RIG_THOUGHTS_LOG_DIR`: the log dir of `rig thoughts`. The default is `~/Library/Logs/rig`.
+
+rig puts placeholder values into a command as they are, so a `["sh", "-c", "..."]` recipe must quote `{tree}` and other paths itself.
+
 ## Build
 
 ```sh
