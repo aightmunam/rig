@@ -227,11 +227,20 @@ TOP_KEYS = {
 DEFAULT_MODE = "default"
 
 
-def _config(skill_dir: Path, data: dict) -> Config:
-    t = _table(data, "rig.toml", TOP_KEYS)
+def _compose(t: dict) -> tuple[str | None, str | None, tuple[str, ...]]:
     compose = _table(t.get("compose", {}), "compose", {"project", "file", "services"})
     if compose and not {"project", "file"} <= set(compose):
         raise ConfigError("rig.toml: compose needs project and file", "add compose.project and compose.file")
+    return (
+        _need(compose["project"], str, "compose.project", "a string") if compose else None,
+        _need(compose["file"], str, "compose.file", "a string") if compose else None,
+        _str_list(compose.get("services", []), "compose.services"),
+    )
+
+
+def _config(skill_dir: Path, data: dict) -> Config:
+    t = _table(data, "rig.toml", TOP_KEYS)
+    compose_project, compose_file, compose_services = _compose(t)
     modes = {k: _mode(k, v) for k, v in _need(t.get("modes", {}), dict, "modes", "a table of mode tables").items()}
     call = _table(t.get("call", {}), "call", {"header_cmd"})
     optional_step = {k: _step(t[k], k) if k in t else None for k in ("db", "publish", "queues")}
@@ -242,9 +251,9 @@ def _config(skill_dir: Path, data: dict) -> Config:
         venv=_need(t["venv"], str, "venv", "a string") if "venv" in t else None,
         ports=_ports(_get(t, "ports", "ports")),
         base_url=_need(t.get("base_url", "http://127.0.0.1:{port.app}"), str, "base_url", "a string"),
-        compose_project=_need(compose["project"], str, "compose.project", "a string") if compose else None,
-        compose_file=_need(compose["file"], str, "compose.file", "a string") if compose else None,
-        compose_services=_str_list(compose.get("services", []), "compose.services"),
+        compose_project=compose_project,
+        compose_file=compose_file,
+        compose_services=compose_services,
         env=_env(t.get("env", {}), "env"),
         setup=tuple(_step(v, f"setup[{i}]") for i, v in enumerate(_list(t.get("setup", []), "setup"))),
         app=_step(_get(t, "app", "app"), "app"),

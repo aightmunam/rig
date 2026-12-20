@@ -91,38 +91,54 @@ def libpq_extra_hosts(text: str) -> list[str]:
 
 def check_config(cfg: Config, checkout: Checkout, lane: Lane, prepared: bool = True) -> list[str]:
     try:
-        ctx = placeholders(cfg, checkout, lane, venv=prepared or cfg.deps is None)
+        subs = placeholders(cfg, checkout, lane, venv=prepared or cfg.deps is None)
     except ConfigError as e:
         return [f"{e.msg} ({e.fix})"]
+    return (port_clashes(cfg) + cross_key_problems(cfg) + deps_template_problems(cfg, subs)
+            + template_problems(cfg, subs) + slot_problems(cfg))
+
+
+def port_clashes(cfg: Config) -> list[str]:
+    ports = list(cfg.ports.values())
+    return [f"ports: {port} is used by {', '.join(k for k, v in cfg.ports.items() if v == port)}"
+            for port in sorted({v for v in ports if ports.count(v) > 1})]
+
+
+def cross_key_problems(cfg: Config) -> list[str]:
     problems = []
-    problems += [
-        f"ports: {port} is used by {', '.join(k for k, v in cfg.ports.items() if v == port)}"
-        for port in sorted({v for v in cfg.ports.values() if list(cfg.ports.values()).count(v) > 1})
-    ]
     if cfg.settle_queues and cfg.queues is None:
         problems.append(f"settle_queues: {', '.join(cfg.settle_queues)} needs a queues step to read them")
     if cfg.default_mode not in cfg.modes:
         problems.append(f"default_mode: {cfg.default_mode} is not in modes ({', '.join(cfg.modes)})")
-    problems += [f"{kind}[{i}]: {problem}"
-                 for kind, probes in (("ready", cfg.ready), ("doctor", cfg.doctor))
-                 for i, p in enumerate(probes) for problem in p.problems(cfg)]
-    deps_ctx = {k: v for k, v in ctx.items() if k != "venv"}
+    return problems + [f"{kind}[{i}]: {problem}"
+                       for kind, probes in (("ready", cfg.ready), ("doctor", cfg.doctor))
+                       for i, p in enumerate(probes) for problem in p.problems(cfg)]
+
+
+def deps_template_problems(cfg: Config, subs: dict[str, str]) -> list[str]:
+    deps_subs = {k: v for k, v in subs.items() if k != "venv"}
+    problems = []
     for step in (cfg.deps.check, cfg.deps.sync) if cfg.deps else ():
         for template in (*step.cmd, step.cwd):
             try:
-                expand(template, deps_ctx)
+                expand(template, deps_subs)
             except ConfigError as e:
                 problems.append(f"{step.name}: {e.msg} (deps run before the venv exists)")
+    return problems
+
+
+def template_problems(cfg: Config, subs: dict[str, str]) -> list[str]:
+    problems = []
     for key, template in templates(cfg):
         try:
-            text = expand(template, ctx)
+            text = expand(template, subs)
         except ConfigError as e:
             problems.append(f"{key}: {e.msg}")
             continue
         problems += [f"{key}: {p}" for p in url_problems(text)]
         if "{skill}" in template and not Path(text).exists():
             problems.append(f"{key}: {text} does not exist in the skill dir")
-    return problems + slot_problems(cfg)
+    return problems
 
 
 def invalid(config: Config, problems: list[str]) -> RigError:
