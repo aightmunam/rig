@@ -7,7 +7,7 @@ import time
 import urllib.error
 import urllib.request
 
-from rig.config import Config, Probe, expand
+from rig.config import CmdProbe, Config, UrlProbe, expand
 from rig.context import compose_argv, compose_env
 from rig.errors import RigError
 from rig.lanes import RunState
@@ -37,16 +37,19 @@ def header_lines(lines: list[str]) -> dict[str, str]:
     return header_dict([(k.strip(), v.strip()) for k, v in pairs])
 
 
-def probe_body(cfg: Config, state: RunState, probe: Probe, ctx: dict[str, str], headers: dict[str, str],
-               deadline: float | None = None) -> str:
-    if probe.url is not None:
-        request = urllib.request.Request(expand(probe.url, ctx), headers=headers)
-        try:
-            with urllib.request.urlopen(request, timeout=PROBE_TIMEOUT) as response:
-                return response.read().decode("utf-8", "replace")
-        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
-            return f"<{e}>"
-    argv = [*compose_argv(cfg, f"probe {probe.name}", state.slot), *(expand(t, ctx) for t in probe.cmd)]
+def url_body(probe: UrlProbe, subs: dict[str, str], cfg: Config, deadline: float | None,
+             state: RunState, headers: dict[str, str]) -> str:
+    request = urllib.request.Request(expand(probe.url, subs), headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=PROBE_TIMEOUT) as response:
+            return response.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        return f"<{e}>"
+
+
+def cmd_body(probe: CmdProbe, subs: dict[str, str], cfg: Config, deadline: float | None,
+             state: RunState, headers: dict[str, str]) -> str:
+    argv = [*compose_argv(cfg, f"probe {probe.name}", state.slot), *(expand(t, subs) for t in probe.cmd)]
     # At least 1 s, so the last probe before the deadline still reports a real body.
     timeout = None if deadline is None else max(1.0, deadline - time.monotonic())
     try:
@@ -55,9 +58,17 @@ def probe_body(cfg: Config, state: RunState, probe: Probe, ctx: dict[str, str], 
         return f"<probe timed out after {timeout:.0f}s>"
 
 
-def failing_probes(cfg: Config, state: RunState, probes: tuple[Probe, ...], ctx: dict[str, str],
+BODIES = {UrlProbe: url_body, CmdProbe: cmd_body}
+
+
+def probe_body(probe: UrlProbe | CmdProbe, subs: dict[str, str], cfg: Config, deadline: float | None,
+               state: RunState, headers: dict[str, str]) -> str:
+    return BODIES[type(probe)](probe, subs, cfg, deadline, state, headers)
+
+
+def failing_probes(cfg: Config, state: RunState, probes: tuple[UrlProbe | CmdProbe, ...], ctx: dict[str, str],
                    headers: dict[str, str], deadline: float | None = None) -> dict[str, str]:
-    bodies = {p.name: probe_body(cfg, state, p, ctx, headers, deadline) for p in probes}
+    bodies = {p.name: probe_body(p, ctx, cfg, deadline, state, headers) for p in probes}
     return {p.name: bodies[p.name][:200] for p in probes if p.contains not in bodies[p.name]}
 
 

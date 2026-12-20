@@ -7,7 +7,7 @@ import urllib.parse
 from pathlib import Path
 
 from rig.checkout import Checkout
-from rig.config import Config, Probe, Step, expand
+from rig.config import CmdProbe, Config, Step, UrlProbe, expand
 from rig.context import placeholders, port_vars
 from rig.errors import ConfigError, RigError
 from rig.lanes import Lane, SLOT_STRIDE, slot_ports
@@ -18,9 +18,8 @@ def _step_templates(step: Step, key: str) -> list[tuple[str, str]]:
     return [(f"{key}.cwd", step.cwd), *((f"{key}.cmd[{i}]", t) for i, t in enumerate(step.cmd))]
 
 
-def _probe_templates(probe: Probe, key: str) -> list[tuple[str, str]]:
-    url = [(f"{key}.url", probe.url)] if probe.url is not None else []
-    return url + [(f"{key}.cmd[{i}]", t) for i, t in enumerate(probe.cmd or ())]
+def _probe_templates(probe: UrlProbe | CmdProbe, key: str) -> list[tuple[str, str]]:
+    return [(f"{key}.{k}", t) for k, t in probe.templates()]
 
 
 def templates(cfg: Config) -> list[tuple[str, str]]:
@@ -95,10 +94,9 @@ def check_config(cfg: Config, checkout: Checkout, lane: Lane, prepared: bool = T
         problems.append(f"settle_queues: {', '.join(cfg.settle_queues)} needs a queues step to read them")
     if cfg.default_mode not in cfg.modes:
         problems.append(f"default_mode: {cfg.default_mode} is not in modes ({', '.join(cfg.modes)})")
-    if cfg.compose_project is None:
-        problems += [f"{kind}[{i}]: probe {p.name} has a cmd, which needs compose, and rig.toml has none"
-                     for kind, probes in (("ready", cfg.ready), ("doctor", cfg.doctor))
-                     for i, p in enumerate(probes) if p.cmd is not None]
+    problems += [f"{kind}[{i}]: {problem}"
+                 for kind, probes in (("ready", cfg.ready), ("doctor", cfg.doctor))
+                 for i, p in enumerate(probes) for problem in p.problems(cfg)]
     deps_ctx = {k: v for k, v in ctx.items() if k != "venv"}
     for step in (cfg.deps.check, cfg.deps.sync) if cfg.deps else ():
         for template in (*step.cmd, step.cwd):

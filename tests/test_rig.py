@@ -25,7 +25,7 @@ FIXTURES = HERE / "fixtures" / "rig"
 DEMO = FIXTURES / "demo"
 FAKE_DOCKER = FIXTURES / "fake-docker"
 sys.path.insert(0, str(ROOT / "src"))
-from rig import checkout, command, config, context, drive_commands, errors, lanes, process, run_commands, validate
+from rig import checkout, command, config, context, drive_commands, errors, lanes, probes, process, run_commands, validate
 from rig.cli import COMMANDS
 
 GROUPS = {
@@ -2220,6 +2220,10 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
             process.run_checked(["sh", "-c", "printf '%3000s' x; exit 3"], "demo step", "fix it")
         self.assertIn("demo step exited 3", caught.exception.msg)
         self.assertLessEqual(len(caught.exception.msg.split(":\n", 1)[1]), 2000)
+
+    def test_every_probe_kind_has_a_body(self):
+        self.assertEqual(set(config.PROBE_KINDS.values()), set(probes.BODIES))
+        self.assertEqual(sorted(config.PROBE_KINDS), ["cmd", "url"])
 
     def test_parse_queues_reads_rows(self):
         QueueRow = drive_commands.QueueRow

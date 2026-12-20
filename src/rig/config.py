@@ -38,14 +38,6 @@ class Step:
 
 
 @dataclass(frozen=True)
-class Probe:
-    name: str
-    url: str | None
-    cmd: tuple[str, ...] | None
-    contains: str
-
-
-@dataclass(frozen=True)
 class Deps:
     check: Step
     sync: Step
@@ -71,9 +63,9 @@ class Config:
     env: dict[str, str]
     setup: tuple[Step, ...]
     app: Step
-    ready: tuple[Probe, ...]
+    ready: tuple[UrlProbe | CmdProbe, ...]
     ready_timeout: int
-    doctor: tuple[Probe, ...]
+    doctor: tuple[UrlProbe | CmdProbe, ...]
     modes: dict[str, Mode]
     default_mode: str
     openapi: str
@@ -127,22 +119,52 @@ def _step(value: object, key: str) -> Step:
 PROBE_KEYS = {"name", "url", "cmd", "contains"}
 
 
-def _probe(value: object, key: str, keys: set[str] = PROBE_KEYS) -> Probe:
-    t = _table(value, key, keys)
+@dataclass(frozen=True)
+class UrlProbe:
+    name: str
+    url: str
+    contains: str
+
+    def templates(self) -> list[tuple[str, str]]:
+        return [("url", self.url)]
+
+    def problems(self, cfg: Config) -> list[str]:
+        return []
+
+
+@dataclass(frozen=True)
+class CmdProbe:
+    name: str
+    cmd: tuple[str, ...]
+    contains: str
+
+    def templates(self) -> list[tuple[str, str]]:
+        return [(f"cmd[{i}]", t) for i, t in enumerate(self.cmd)]
+
+    def problems(self, cfg: Config) -> list[str]:
+        if cfg.compose_project is None:
+            return [f"probe {self.name} has a cmd, which needs compose, and rig.toml has none"]
+        return []
+
+
+PROBE_KINDS = {"url": UrlProbe, "cmd": CmdProbe}
+
+
+def _probe(value: object, where: str, keys: set[str] = PROBE_KEYS) -> UrlProbe | CmdProbe:
+    t = _table(value, where, keys)
     if ("url" in t) == ("cmd" in t):
-        raise ConfigError(f"rig.toml: {key} needs exactly one of url and cmd", f"keep url or cmd in {key}, not both")
-    return Probe(
-        name=_need(_get(t, "name", f"{key}.name"), str, f"{key}.name", "a string"),
-        url=_need(t["url"], str, f"{key}.url", "a string") if "url" in t else None,
-        cmd=_str_list(t["cmd"], f"{key}.cmd") if "cmd" in t else None,
-        contains=_need(_get(t, "contains", f"{key}.contains"), str, f"{key}.contains", "a string"),
-    )
+        raise ConfigError(f"rig.toml: {where} needs exactly one of url and cmd", f"keep url or cmd in {where}, not both")
+    name = _need(_get(t, "name", f"{where}.name"), str, f"{where}.name", "a string")
+    kind = "url" if "url" in t else "cmd"
+    target = _need(t["url"], str, f"{where}.url", "a string") if kind == "url" else _str_list(t["cmd"], f"{where}.cmd")
+    contains = _need(_get(t, "contains", f"{where}.contains"), str, f"{where}.contains", "a string")
+    return PROBE_KINDS[kind](name, target, contains)
 
 
 READY_TIMEOUT = 60
 
 
-def _ready(value: object) -> tuple[tuple[Probe, ...], int]:
+def _ready(value: object) -> tuple[tuple[UrlProbe | CmdProbe, ...], int]:
     if isinstance(_need(value, (dict, list), "ready", "a table or an array of tables"), list):
         return tuple(_probe(v, f"ready[{i}]") for i, v in enumerate(value)), READY_TIMEOUT
     probe = _probe(value, "ready", PROBE_KEYS | {"timeout"})
