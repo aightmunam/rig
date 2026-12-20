@@ -248,6 +248,8 @@ def _deps(value: object) -> Deps:
 
 def _ports(value: object) -> dict[str, int]:
     t = _need(value, dict, "ports", "a table of name = port")
+    if "app" not in t:
+        raise ConfigError("rig.toml: ports.app is missing", "add app = <port> to [ports]")
     return {k: _need(v, int, f"ports.{k}", "an integer") for k, v in t.items()}
 
 

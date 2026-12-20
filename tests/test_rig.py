@@ -154,6 +154,12 @@ class RigTest(unittest.TestCase):
         (skill / "rig.toml").write_text(text + extra, encoding="utf-8")
         return make_checkout(self.tmp, "demo")
 
+    def test_check_requires_ports_app(self):
+        tree = self.demo_checkout(replace={"{ app = 18999 }": "{ api = 18999 }", "{port.app}": "{port.api}"})
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("rig.toml: ports.app is missing", r.stderr)
+
     def test_check_names_bad_ports_type(self):
         tree = self.demo_checkout(replace={"ports = { app = 18999 }": "ports = 5"})
         r = run_rig("check", cwd=tree, env=self.env)
