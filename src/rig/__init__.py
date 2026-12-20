@@ -479,7 +479,7 @@ def check_config(cfg: Config, checkout: Checkout, lane: Lane, prepared: bool = T
         problems += [f"{key}: {p}" for p in url_problems(text)]
         if "{skill}" in template and not Path(text).exists():
             problems.append(f"{key}: {text} does not exist in the skill dir")
-    return problems
+    return problems + slot_problems(cfg)
 
 
 @dataclass
@@ -558,7 +558,7 @@ def deps_problems(cfg: Config, checkout: Checkout, lane: Lane) -> list[str]:
 
 
 def check(ctx: Ctx) -> Result:
-    problems = check_config(ctx.config, ctx.checkout, ctx.paths) + slot_problems(ctx.config)
+    problems = check_config(ctx.config, ctx.checkout, ctx.paths)
     if not problems and (problems := deps_problems(ctx.config, ctx.checkout, ctx.paths)) and not ctx.args.json:
         sync = shlex.join(ctx.config.deps.sync.cmd)
         raise RigError(f"dependencies of {ctx.config.repo} are not ready:\n  " + "\n  ".join(problems),

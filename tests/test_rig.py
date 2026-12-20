@@ -1384,6 +1384,15 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("doctor probes failed", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
 
+    def test_up_rejects_slot_port_above_65535(self):
+        tree = self.run_checkout()
+        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
+        rig_toml.write_text(rig_toml.read_text().replace("{ app = 18999 }", "{ app = 65000 }"), encoding="utf-8")
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("above 65535", r.stderr)
+        self.assertFalse(self.state_file.exists())
+
     def test_info_reports_ports_from_state(self):
         tree = self.run_checkout()
         self.write_state_file("UP", None, port=18998)
