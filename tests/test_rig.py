@@ -22,7 +22,6 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-SRC = ROOT / "src" / "rig" / "__init__.py"
 FIXTURES = HERE / "fixtures" / "rig"
 DEMO = FIXTURES / "demo"
 FAKE_DOCKER = FIXTURES / "fake-docker"
@@ -67,6 +66,11 @@ def run_rig(*args, cwd, env) -> subprocess.CompletedProcess:
 
 def load_rig() -> ModuleType:
     return importlib.import_module("rig")
+
+
+def tracked_files() -> list[Path]:
+    out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    return [ROOT / name for name in out.split("\0") if name]
 
 
 def kill_quietly(pid: int) -> None:
@@ -2356,23 +2360,25 @@ settle_timeout = 1
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout, '\n')
 
+    def test_tracked_files_hold_no_host_name(self):
+        host = socket.gethostname().split(".")[0]
+        if len(host) < 4:
+            self.skipTest("host name too short to scan for")
+        for path in tracked_files():
+            with self.subTest(path=str(path.relative_to(ROOT))):
+                lines = path.read_text(encoding="utf-8").splitlines()
+                self.assertEqual([n for n, line in enumerate(lines, 1) if host in line], [])
+
     def test_rig_has_no_repo_names(self):
         verify = Path.home() / ".agents" / "verify"
         if not verify.is_dir():
             self.skipTest("no ~/.agents/verify")
         # rig's own verify skill is named rig, and rig may name itself.
         names = [p.name for p in verify.iterdir() if p.is_dir() and not p.name.startswith(".") and p.name != "rig"]
-        paths = [
-            SRC,
-            HERE / "test_rig.py",
-            *(p for p in FIXTURES.rglob("*") if p.is_file()),
-        ]
-        for path in paths:
-            if not path.exists():
-                continue
+        for path in tracked_files():
             text = path.read_text(encoding="utf-8")
             for name in names:
-                with self.subTest(path=path.name, name=name):
+                with self.subTest(path=str(path.relative_to(ROOT)), name=name):
                     self.assertNotIn(name, text)
 
 

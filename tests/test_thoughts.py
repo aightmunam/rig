@@ -833,8 +833,8 @@ class PureTest(unittest.TestCase):
 
     def test_conflict_name(self):
         self.assertEqual(
-            self.t.conflict_name("repos/x/shared/plan.md", "MONDO-1078", "abc1234"),
-            "repos/x/shared/plan.md.MONDO-1078-abc1234.conflict",
+            self.t.conflict_name("repos/x/shared/plan.md", "testhost", "abc1234"),
+            "repos/x/shared/plan.md.testhost-abc1234.conflict",
         )
 
     def state(self, ok: bool, alerted: bool):
@@ -856,7 +856,7 @@ class PureTest(unittest.TestCase):
 
     def test_link_targets_are_absolute(self):
         s = self.t.Settings(
-            repo=Path("/h/thoughts"), user="munam", host="testhost",
+            repo=Path("/h/thoughts"), user="alice", host="testhost",
             log_dir=Path("/h/logs"), lock_wait=300.0, notify=["notify"],
         )
         self.assertEqual(
@@ -864,15 +864,15 @@ class PureTest(unittest.TestCase):
             {
                 "shared": Path("/h/thoughts/repos/rig/shared"),
                 "global": Path("/h/thoughts/global"),
-                "munam": Path("/h/thoughts/repos/rig/munam"),
+                "alice": Path("/h/thoughts/repos/rig/alice"),
             },
         )
 
     def test_settings_from_env_defaults(self):
-        s = self.t.settings_from_env({"HOME": "/h", "USER": "munam", "RIG_THOUGHTS_HOST": "testhost"})
+        s = self.t.settings_from_env({"HOME": "/h", "USER": "alice", "RIG_THOUGHTS_HOST": "testhost"})
         self.assertEqual(
             (s.repo, s.user, s.host, s.log_dir, s.lock_wait),
-            (Path("/h/thoughts"), "munam", "testhost", Path("/h/Library/Logs/rig"), 300.0),
+            (Path("/h/thoughts"), "alice", "testhost", Path("/h/Library/Logs/rig"), 300.0),
         )
 
     def test_settings_from_env_empty_override_uses_default(self):
