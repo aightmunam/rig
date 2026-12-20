@@ -101,6 +101,8 @@ def read_state(lane: Lane) -> RunState | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise TypeError(f"{type(data).__name__} is not a JSON object")
         failure = data.get("failure")
         state = RunState(**{**data, "phase": Phase(data["phase"]),
                             "failure": None if failure is None else Failure(**failure)})

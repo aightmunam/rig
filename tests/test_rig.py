@@ -634,6 +634,15 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             state = lanes.read_state(lanes.Lane("demo", "main"))
         self.assertEqual(state.failure.step, "compose up")
 
+    def test_state_that_is_not_an_object_is_a_state_error(self):
+        tree = self.demo_checkout()
+        self.write_state_file("UP", None)
+        self.state_file.write_text("[]", encoding="utf-8")
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("is not a run state", r.stderr)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
     def test_recorded_process_reads_pid_record(self):
         path = self.tmp / "app.pid"
         process.record_process(path, os.getpid(), "app")
