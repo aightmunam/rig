@@ -17,7 +17,12 @@
           src = ./.;
           build-system = [ pkgs.python3Packages.setuptools ];
           doCheck = false;
-          meta.license = pkgs.lib.licenses.mit;
+          meta = {
+            description = "Personal dev toolbox: app verify runs and the thoughts notes repo.";
+            homepage = "https://github.com/aightmunam/rig";
+            license = pkgs.lib.licenses.mit;
+            mainProgram = "rig";
+          };
           dontWrapPythonPrograms = true;
           postFixup = ''
             buildPythonPath "$out $pythonPath"

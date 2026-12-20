@@ -7,9 +7,22 @@ name = "rig"
 version = "0.3.0"
 description = "Personal dev toolbox: app verify runs and the thoughts notes repo."
 requires-python = ">=3.11"
+readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "Munam Mubashir" }]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: POSIX",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/aightmunam/rig"
+Issues = "https://github.com/aightmunam/rig/issues"
 
 [project.scripts]
 rig = "rig:cli"
