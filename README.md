@@ -56,14 +56,23 @@ Known limits:
 - `up --dry-run` shows the slot `0` project and ports in every lane.
 - A bad state file in another lane stops `up` until you run `rig cleanup --lane <name>`.
 
+## Install
+
+rig needs Python 3.11 or newer and only the standard library.
+Pick one of these ways to install it:
+
+- With Nix: `nix profile install github:aightmunam/rig/v0.3.0`.
+- With pipx: `pipx install git+https://github.com/aightmunam/rig@v0.3.0`.
+- With Home Manager: add the flake input `rig.url = "github:aightmunam/rig/v0.3.0";`, then add `inputs.rig.packages.${system}.default` to `home.packages`.
+
+Do not use `pkgs.rig` from nixpkgs. It is a different tool with the same name.
+
 ## Build
 
 ```sh
 nix build
 ./result/bin/rig --help
 ```
-
-rig needs Python 3.11 or newer and only the standard library.
 
 ## Test
 
@@ -76,15 +85,3 @@ To run the suite against a built rig, set `RIG_BIN`:
 ```sh
 RIG_BIN=$PWD/result/bin/rig python3 -m unittest discover -s tests -t . -v
 ```
-
-## Install from dotfiles
-
-Add the flake input to `home-manager/flake.nix`:
-
-```nix
-rig.url = "git+ssh://git@github.com/aightmunam/rig?ref=refs/tags/v0.1.0";
-```
-
-Then add `inputs.rig.packages.${system}.default` to `home.packages`.
-Do not use `pkgs.rig`: nixpkgs has a different tool with that name.
-Nix fetches this private repo over SSH, so load your GitHub SSH key first.
