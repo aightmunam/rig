@@ -869,6 +869,13 @@ def stop(pid: int, group: bool = False) -> None:
         return
 
 
+def leads_group(pid: int) -> bool:
+    try:
+        return os.getpgid(pid) == pid
+    except ProcessLookupError:
+        return False
+
+
 def tail(path: Path, n: int) -> str:
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else []
     return "\n".join(lines[-n:])
@@ -1368,10 +1375,11 @@ def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
         except PermissionError:
             denied.append((f"setup step {setup[1]} pid", f"-{setup[0]}", setup[0]))
     if kill:
+        group = leads_group(pid)
         try:
-            stop(pid)
+            stop(pid, group=group)
         except PermissionError:
-            denied.append(("app pid", str(pid), pid))
+            denied.append(("app pid", f"-{pid}" if group else str(pid), pid))
     if compose_down:
         r = subprocess.run(compose_down, capture_output=True, text=True, env=compose_env(state.ports if state else cfg.ports))
         if r.returncode != 0:

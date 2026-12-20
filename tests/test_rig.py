@@ -930,6 +930,25 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn(f"skip pid {other.pid}: another process has this pid now", r.stdout)
         self.assertIsNone(other.poll())
 
+    def test_cleanup_stops_app_process_group(self):
+        tree = self.run_checkout()
+        child_file = self.tmp / "child.pid"
+        app = subprocess.Popen(["sh", "-c", f"sleep 300 & echo $! > '{child_file}'; wait"], start_new_session=True)
+        self.addCleanup(kill_quietly, app.pid)
+        threading.Thread(target=app.wait, daemon=True).start()
+        deadline = time.monotonic() + 10
+        while not child_file.is_file() or not child_file.read_text().strip():
+            self.assertLess(time.monotonic(), deadline, "the app did not start its child")
+            time.sleep(0.05)
+        child = int(child_file.read_text())
+        self.addCleanup(kill_quietly, child)
+        self.write_state_file("FAILED", app.pid)
+        load_rig().record_process(self.state_file.parent / "app.pid", app.pid, "app")
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(child, 0)
+
     def write_lane_state(self, name: str, phase: str, pid: int | None, slot: int) -> Path:
         path = self.tmp / "cache" / "demo" / "lanes" / name / "run" / "state.json"
         path.parent.mkdir(parents=True)
