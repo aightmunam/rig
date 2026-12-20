@@ -780,7 +780,11 @@ def compose_env(ports: dict[str, int]) -> dict[str, str]:
 def compose_argv(cfg: Config, what: str, slot: int = 0) -> list[str]:
     if cfg.compose_project is None:
         raise RigError(f"{what} needs compose, and rig.toml has none", "add compose to rig.toml: compose = { project, file }")
-    return [docker_bin(), "compose", "-p", slot_project(cfg, slot), "-f", str(cfg.skill_dir / cfg.compose_file)]
+    return compose_cmd(slot_project(cfg, slot), str(cfg.skill_dir / cfg.compose_file))
+
+
+def compose_cmd(project: str, file: str) -> list[str]:
+    return [docker_bin(), "compose", "-p", project, "-f", file]
 
 
 def run_bounded(argv: list[str], what: str, timeout: float, fix: str, **kwargs) -> subprocess.CompletedProcess[str]:
@@ -1388,7 +1392,7 @@ def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPl
     kill = pid is not None and alive(pid) and not reused and (state.phase is not Phase.UP or owns_port(pid, port))
     slot = state.slot if state else stateless_slot(lane)
     if state and state.compose_project and state.compose_file:
-        compose = [docker_bin(), "compose", "-p", state.compose_project, "-f", state.compose_file]
+        compose = compose_cmd(state.compose_project, state.compose_file)
     elif cfg.compose_project and slot is not None:
         compose = compose_argv(cfg, "cleanup", slot)
     else:
