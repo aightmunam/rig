@@ -592,7 +592,7 @@ def apply(a: Action) -> None:
         path.write_text(text + ("" if text.endswith("\n") or not text else "\n") + a.detail + "\n")
 
 
-def run_actions(actions: list[Action], dry_run: bool, do: Callable[[Action], None] = apply) -> list[Action]:
+def run_actions(actions: list[Action], dry_run: bool, do: Callable[[Action], None]) -> list[Action]:
     if not dry_run:
         for a in actions:
             do(a)

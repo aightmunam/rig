@@ -548,12 +548,6 @@ def invalid(config: Config, problems: list[str]) -> RigError:
     )
 
 
-def require_valid(ctx: Ctx) -> None:
-    problems = check_config(ctx.config, ctx.checkout, ctx.paths)
-    if problems:
-        raise invalid(ctx.config, problems)
-
-
 def deps_problems(cfg: Config, checkout: Checkout, lane: Lane) -> list[str]:
     if cfg.deps is None:
         return []
