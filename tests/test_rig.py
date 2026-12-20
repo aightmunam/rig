@@ -726,7 +726,6 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     def test_up_makes_lane_cache_dir_private(self):
         tree = self.run_checkout()
         self.up_ok(tree)
-        self.addCleanup(run_rig, "cleanup", cwd=tree, env=self.env)
         self.assertEqual(stat.S_IMODE((self.tmp / "cache" / "demo").stat().st_mode), 0o700)
 
     def test_two_worktrees_up_at_once(self):
