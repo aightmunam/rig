@@ -1067,17 +1067,23 @@ def up(ctx: Ctx) -> Result:
 
 
 @contextlib.contextmanager
-def start_lease(lane: Lane, tree: Path) -> Iterator[None]:
+def hold_lane(lane: Lane, busy: Callable[[RunState | None], RigError]) -> Iterator[None]:
     lane.root.mkdir(parents=True, exist_ok=True)
     with lane.start_lock.open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            state = read_state(lane)
-            if state is None:
-                raise RigError(f"another rig up of lane {lane.name} is starting", "wait for it to finish") from None
-            raise already_up(state, tree) from None
+            raise busy(read_state(lane)) from None
         yield
+
+
+def start_lease(lane: Lane, tree: Path) -> contextlib.AbstractContextManager[None]:
+    def busy(state: RunState | None) -> RigError:
+        if state is None:
+            return RigError(f"another rig up of lane {lane.name} is starting", "wait for it to finish")
+        return already_up(state, tree)
+
+    return hold_lane(lane, busy)
 
 
 def starting_elsewhere(lane: Lane) -> bool:
@@ -1386,10 +1392,14 @@ def cleanup(ctx: Ctx) -> Result:
         state = read_state(lane)
     except StateError:
         state = None
-    if starting_elsewhere(lane):
-        pid = state.rig_pid if state else "?"
-        raise RigError(f"the run of {cfg.repo} is still starting (rig up pid {pid})",
-                       "wait for rig up to finish, or stop that pid, then rig cleanup")
+    busy = RigError(f"the run of {cfg.repo} is still starting (rig up pid {state.rig_pid if state else '?'})",
+                    "wait for rig up to finish, or stop that pid, then rig cleanup")
+    with hold_lane(lane, lambda _: busy):
+        return clean_lane(ctx, state)
+
+
+def clean_lane(ctx: Ctx, state: RunState | None) -> Result:
+    cfg, lane = ctx.config, ctx.paths
     if ctx.args.dry_run:
         lines = teardown_plan(cfg, lane, state).lines
         return Result(0, {"commands": lines}, "\n".join(lines))

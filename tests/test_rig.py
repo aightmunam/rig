@@ -964,6 +964,29 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("the run of demo is still starting", r.stderr)
         self.assertTrue(state.exists())
 
+    def test_up_refuses_while_cleanup_holds_lane(self):
+        tree = self.run_checkout()
+        seen = self.tmp / "term-seen"
+        app = f"trap 'touch {seen}; sleep 3; exit 0' TERM; while :; do sleep 0.1; done"
+        spawn = ("import subprocess, sys; print(subprocess.Popen(['sh', '-c', sys.argv[1]], start_new_session=True, "
+                 "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)")
+        pid = int(subprocess.run([sys.executable, "-c", spawn, app], capture_output=True, text=True, check=True).stdout)
+        self.addCleanup(kill_quietly, pid)
+        self.write_state_file("FAILED", pid)
+        cleanup = subprocess.Popen([*rig_cmd(), "cleanup"], cwd=tree, env=rig_env(self.env),
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(cleanup.wait)
+        deadline = time.monotonic() + 10
+        while not seen.exists():
+            self.assertLess(time.monotonic(), deadline, "the app did not get TERM")
+            time.sleep(0.05)
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("already up in", r.stderr)
+        cleanup.wait(timeout=30)
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_up_does_not_reclaim_starting_lane(self):
         _, lane_b = self.two_lanes("max_runs = 1\n")
         state = self.write_lane_state("lane-a", "STARTING", None, 0)
