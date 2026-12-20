@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+from rig.config import Step
+from rig.errors import RigError
+
+
+def run_bounded(argv: list[str], what: str, timeout: float, fix: str, **kwargs) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, **kwargs)
+    except subprocess.TimeoutExpired:
+        raise RigError(f"{what} timed out after {round(timeout, 1):g} s", fix) from None
+
+
+def port_owner(port: int) -> str | None:
+    r = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True)
+    table = r.stdout.strip()
+    if not table:
+        return None
+    pids = sorted({line.split()[1] for line in table.splitlines()[1:] if len(line.split()) > 1})
+    return "\n".join([table, *(f"pid {pid} runs in {process_cwd(pid)}" for pid in pids)])
+
+
+def process_cwd(pid: str) -> str:
+    r = subprocess.run(["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"], capture_output=True, text=True)
+    return next((line[1:] for line in r.stdout.splitlines() if line.startswith("n")), "an unknown directory")
+
+
+def owns_port(pid: int, port: int) -> bool:
+    r = subprocess.run(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True)
+    return str(pid) in r.stdout.split()
+
+
+def alive(pid: int, group: bool = False) -> bool:
+    try:
+        (os.killpg if group else os.kill)(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+KILL_WAIT = 10
+
+
+def stop(pid: int, group: bool = False) -> None:
+    send = os.killpg if group else os.kill
+    try:
+        send(pid, signal.SIGTERM)
+        deadline = time.monotonic() + KILL_WAIT
+        while alive(pid, group) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if alive(pid, group):
+            send(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+
+
+def leads_group(pid: int) -> bool:
+    try:
+        return os.getpgid(pid) == pid
+    except ProcessLookupError:
+        return False
+
+
+def tail(path: Path, n: int) -> str:
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else []
+    return "\n".join(lines[-n:])
+
+
+def spawn(step: Step, argv: list[str], cwd: str, env: dict[str, str], out) -> subprocess.Popen:
+    try:
+        return subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as e:
+        raise RigError(f"step {step.name} did not start: {e}", f"fix the cmd or cwd of {step.name} in rig.toml") from e
+
+
+SETUP_PID = "setup.pid"
+APP_PID = "app.pid"
+
+
+def process_started(pid: int) -> str | None:
+    """The start time of pid, as ps prints it, or None. With the pid it names one process, also after pid reuse."""
+    r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+    return " ".join(r.stdout.split()) or None if r.returncode == 0 else None
+
+
+def record_process(path: Path, pid: int, name: str) -> None:
+    path.write_text(json.dumps({"pid": pid, "name": name, "started": process_started(pid)}), encoding="utf-8")
+
+
+def recorded_process(path: Path) -> dict | None:
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) and type(record.get("pid")) is int else None
+
+
+def is_recorded(record: dict) -> bool:
+    """True when the recorded pid still runs the process that rig started, not a later process with the same pid."""
+    return record.get("started") is None or process_started(record["pid"]) == " ".join(str(record["started"]).split())
+
+
+def run_step(step: Step, argv: list[str], cwd: str, env: dict[str, str], log: Path) -> int:
+    """Run one step to its end. Until then run/setup.pid names its process group, so a teardown after a crash stops it."""
+    record = log.parent / SETUP_PID
+    with log.open("w") as out:
+        proc = spawn(step, argv, cwd, env, out)
+    record_process(record, proc.pid, step.name)
+    code = proc.wait()
+    record.unlink(missing_ok=True)
+    return code

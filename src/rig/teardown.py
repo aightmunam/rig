@@ -1,0 +1,97 @@
+from __future__ import annotations
+
+import shlex
+import shutil
+import sys
+from pathlib import Path
+from typing import NamedTuple
+
+from rig.config import Config
+from rig.context import compose_argv, compose_cmd, compose_env
+from rig.errors import RigError
+from rig.lanes import Lane, Phase, RunState, move, running_setup, stateless_slot
+from rig.process import APP_PID, alive, is_recorded, leads_group, owns_port, recorded_process, run_bounded, stop
+
+
+COMPOSE_TIMEOUT = 600
+
+
+def recover(cfg: Config, lane: Lane, state: RunState) -> None:
+    why = {Phase.FAILED: "failed startup", Phase.STARTING: "interrupted startup", Phase.UP: "app that exited"}
+    print(f"previous run: recovering {why[state.phase]}", file=sys.stderr)
+    kept = Path(state.evidence) / "run"
+    shutil.copytree(lane.run_dir, kept, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("state.json*"))
+    tear_down(cfg, lane, state)
+    print(f"previous run: logs kept at {kept}", file=sys.stderr)
+
+
+def evidence_kept(lane: Lane, state: RunState | None) -> Path:
+    if state is not None:
+        return Path(state.evidence)
+    latest = lane.evidence_dir / "latest"
+    return latest.resolve() if latest.exists() else latest.parent
+
+
+class TeardownPlan(NamedTuple):
+    setup: tuple[int, str] | None
+    kill: int | None
+    compose_down: list[str] | None
+    lines: list[str]
+
+
+def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPlan:
+    pid = state.pid if state else None
+    port = (state.ports if state else cfg.ports)["app"]
+    record = recorded_process(lane.run_dir / APP_PID)
+    if state is not None and pid is None and record is not None and is_recorded(record):
+        pid = record["pid"]
+    reused = pid is not None and record is not None and record["pid"] == pid and alive(pid) and not is_recorded(record)
+    kill = pid is not None and alive(pid) and not reused and (state.phase is not Phase.UP or owns_port(pid, port))
+    slot = state.slot if state else stateless_slot(lane)
+    if state and state.compose_project and state.compose_file:
+        compose = compose_cmd(state.compose_project, state.compose_file)
+    elif cfg.compose_project and slot is not None:
+        compose = compose_argv(cfg, "cleanup", slot)
+    else:
+        compose = None
+    compose_down = [*compose, "down", "-v", "--remove-orphans"] if compose else None
+    run_dir = lane.run_dir
+    setup = running_setup(lane)
+    lines = [f"stop setup step {setup[1]} pid {setup[0]}"] if setup else []
+    lines += [f"stop pid {pid}" if kill else "no app pid" if pid is None else
+              f"skip pid {pid}: another process has this pid now (rig started its app at {record['started']})" if reused else
+             f"skip pid {pid}: it is not running, or it does not own port {port}"]
+    lines += [f"compose: {shlex.join(compose_down)}"] if compose_down else []
+    lines += [f"remove {run_dir}"]
+    return TeardownPlan(setup, pid if kill else None, compose_down, lines)
+
+
+def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
+    setup, pid, compose_down, lines = teardown_plan(cfg, lane, state)
+    run_dir = lane.run_dir
+    denied = []
+    if setup:
+        try:
+            stop(setup[0], group=True)
+        except PermissionError:
+            denied.append((f"setup step {setup[1]} pid", f"-{setup[0]}", setup[0]))
+    if pid is not None:
+        group = leads_group(pid)
+        try:
+            stop(pid, group=group)
+        except PermissionError:
+            denied.append(("app pid", f"-{pid}" if group else str(pid), pid))
+    if compose_down:
+        r = run_bounded(compose_down, "compose down", COMPOSE_TIMEOUT, "check docker, then rig cleanup",
+                        env=compose_env(state.ports if state else cfg.ports))
+        if r.returncode != 0:
+            raise RigError(f"compose down exited {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}", "fix it, then rig cleanup")
+    if state is not None:
+        move(state, None)
+    shutil.rmtree(run_dir, ignore_errors=True)
+    if denied:
+        raise RigError(f"no permission to stop {' and '.join(f'{what} {n}' for what, _, n in denied)}; "
+                       f"compose is down and {run_dir} is removed",
+                       f"stop it as its owner (sudo kill -- {' '.join(arg for _, arg, _ in denied)}), then rig cleanup")
+    return lines

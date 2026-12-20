@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+from rig.checkout import Checkout
+from rig.config import Config, Mode, docker_bin, expand
+from rig.errors import ConfigError, RigError
+from rig.lanes import Lane, RunState, slot_ports, slot_project
+
+
+POETRY = "poetry"
+
+
+def venv_path(venv: str, tree: Path, deadline: float | None = None) -> Path:
+    if venv != POETRY:
+        return tree / venv
+    try:
+        r = subprocess.run([POETRY, "env", "info", "-p"], cwd=tree, capture_output=True, text=True,
+                           timeout=None if deadline is None else deadline - time.monotonic())
+    except FileNotFoundError as e:
+        raise ConfigError("venv: poetry is not on PATH", "install poetry, or set venv to a path") from e
+    if r.returncode != 0 or not r.stdout.strip():
+        raise ConfigError(
+            f"venv: 'poetry env info -p' in {tree} found no venv: {r.stderr.strip()}",
+            f"run 'poetry sync' in {tree}",
+        )
+    return Path(r.stdout.strip())
+
+
+VENV_LATER = "{venv}"
+
+
+def placeholders(cfg: Config, checkout: Checkout, lane: Lane, deadline: float | None = None,
+                 venv: bool = True, slot: int = 0) -> dict[str, str]:
+    ctx = {
+        "tree": str(checkout.tree),
+        "skill": str(cfg.skill_dir),
+        "run": str(lane.run_dir),
+        "evidence": str(lane.evidence_dir / "check"),
+        "mode": cfg.default_mode,
+        **{f"port.{k}": str(v) for k, v in slot_ports(cfg, slot).items()},
+        **({"compose.project": slot_project(cfg, slot)} if cfg.compose_project else {}),
+    }
+    if cfg.venv is not None and not venv:
+        ctx["venv"] = VENV_LATER
+    elif cfg.venv is not None:
+        path = venv_path(cfg.venv, checkout.tree, deadline=deadline)
+        if not path.is_dir():
+            fix = "rig up runs deps.sync first" if cfg.deps else f"create the venv of {checkout.tree} first"
+            raise ConfigError(f"venv: {path} is not a directory", fix)
+        ctx["venv"] = str(path)
+    ctx["base"] = expand(cfg.base_url, ctx)
+    return ctx
+
+
+def app_env(cfg: Config, mode: Mode, ctx: dict[str, str]) -> dict[str, str]:
+    env = {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"], **{k: expand(v, ctx) for k, v in cfg.env.items()}}
+    for k, v in mode.env.items():
+        if v is None:
+            env.pop(k, None)
+        else:
+            env[k] = expand(v, ctx)
+    return env
+
+
+def port_vars(ports: dict[str, int]) -> dict[str, str]:
+    return {f"VERIFY_{re.sub(r'[^A-Za-z0-9]', '_', k).upper()}_PORT": str(v) for k, v in ports.items()}
+
+
+def compose_env(ports: dict[str, int]) -> dict[str, str]:
+    return {**os.environ, **port_vars(ports)}
+
+
+def compose_argv(cfg: Config, what: str, slot: int = 0) -> list[str]:
+    if cfg.compose_project is None:
+        raise RigError(f"{what} needs compose, and rig.toml has none", "add compose to rig.toml: compose = { project, file }")
+    return compose_cmd(slot_project(cfg, slot), compose_path(cfg))
+
+
+def compose_path(cfg: Config) -> str:
+    return str(cfg.skill_dir / cfg.compose_file)
+
+
+def compose_cmd(project: str, file: str) -> list[str]:
+    return [docker_bin(), "compose", "-p", project, "-f", file]
+
+
+def run_ctx(cfg: Config, state: RunState, deadline: float | None = None) -> dict[str, str]:
+    checkout = Checkout(Path(state.tree), state.repo, state.branch, state.head)
+    ports = {f"port.{k}": str(v) for k, v in state.ports.items()}
+    return {**placeholders(cfg, checkout, Lane(cfg.repo, state.lane), deadline=deadline, slot=state.slot), **ports,
+            "base": state.base, "mode": state.mode, "evidence": state.evidence}
+
+
+def pick_mode(cfg: Config, name: str | None) -> Mode:
+    name = name or cfg.default_mode
+    if name not in cfg.modes:
+        raise RigError(f"mode {name} is not in rig.toml", f"use one of: {', '.join(cfg.modes)}")
+    return cfg.modes[name]

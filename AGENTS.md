@@ -22,24 +22,44 @@ Keep this isolation in each new test. A test must not touch `~/.agents/verify`, 
 
 | Path | Contents |
 |---|---|
-| `src/rig/__init__.py` | All commands except `thoughts`: config load, lanes, slots, run state, probes, CLI. |
-| `src/rig/thoughts.py` | `rig thoughts`. `main()` in `__init__.py` loads it only for that command. |
-| `tests/test_rig.py` | Tests for `src/rig/__init__.py`. |
+| `src/rig/__init__.py` | The entry point: the package docstring and `cli`. |
+| `src/rig/thoughts.py` | `rig thoughts`. `main()` in `cli.py` loads it only for that command. |
+| `tests/test_rig.py` | Tests for the modules of `src/rig/` except `thoughts.py`. |
 | `tests/test_thoughts.py` | Tests for `src/rig/thoughts.py`. |
 | `tests/fixtures/rig/` | The `demo` config and the `fake-docker` script. |
+| `tools/split_modules.py` | The one-time script that split `__init__.py` into the modules below. |
 | `docs/` | Long reference pages. The README links to each page. |
+
+The modules of `src/rig/`, in import order:
+
+1. `errors.py`: `RigError`, `ConfigError`, `StartFailed`, `StateError`.
+2. `config.py`: the `rig.toml` dataclasses and parsers, `load_config`, `expand`, and the verify and cache roots.
+3. `checkout.py`: `Checkout`, `resolve_checkout`, and the lane name of a checkout.
+4. `process.py`: ports, pids, process stop, spawn, pid records and `run_step`.
+5. `lanes.py`: `Phase`, `RunState`, `Lane`, the state file, slots, leases and the start lock.
+6. `context.py`: placeholders, the app env, the compose argv and env, and the mode.
+7. `validate.py`: `check_config` and the template, URL, slot, compose and deps checks.
+8. `probes.py`: the call headers and the ready and doctor probes.
+9. `teardown.py`: `teardown_plan`, `tear_down`, `recover` and the evidence dir.
+10. `command.py`: `Result`, `emit`, `Group`, `Ctx`, `Command`, and the owner and run checks.
+11. `run_commands.py`: `check`, `up`, `doctor`, `cleanup` and `info`.
+12. `drive_commands.py`: `db`, `call`, `routes`, `publish`, `queues`, `wait-settle` and `logs`.
+13. `cli.py`: `COMMANDS`, `build_parser`, `main` and `cli`.
+
+A module imports only from modules earlier in this list. `python3 tools/split_modules.py --check` exits 1 on an import of a later module.
 
 The config of each repo is `~/.agents/verify/<repo>/rig.toml`, outside this repo.
 
 ## Add or change a command
 
-1. Add a `Command` entry to the `COMMANDS` dict in `src/rig/__init__.py`.
-2. Give the entry a `help` text and an `example`. `rig <command> --help` prints both.
-3. Set `destructive=True` when the command stops or deletes something. The command then gets `--dry-run`.
-4. Report a failure with `raise RigError(msg, fix)`. Each error needs a `fix` that names the next command.
-5. Add a test that runs the command through `run_rig`.
+1. Write the command function in `src/rig/run_commands.py` or `src/rig/drive_commands.py`.
+2. Add a `Command` entry to the `COMMANDS` dict in `src/rig/cli.py`.
+3. Give the entry a `help` text and an `example`. `rig <command> --help` prints both.
+4. Set `destructive=True` when the command stops or deletes something. The command then gets `--dry-run`.
+5. Report a failure with `raise RigError(msg, fix)`. Each error needs a `fix` that names the next command.
+6. Add a test that runs the command through `run_rig`.
 
-`main()` prints each error as `error:` and `fix:` lines, or as `{"error", "fix"}` JSON with `--json`.
+`main()` in `cli.py` prints each error as `error:` and `fix:` lines, or as `{"error", "fix"}` JSON with `--json`.
 Some tests assert the full error text. When you change an error text, change its test in the same commit.
 
 ## Rules

@@ -1,0 +1,70 @@
+from __future__ import annotations
+
+import http.client
+import shlex
+import subprocess
+import time
+import urllib.error
+import urllib.request
+
+from rig.config import Config, Probe, expand
+from rig.context import compose_argv, compose_env
+from rig.errors import RigError
+from rig.lanes import RunState
+from rig.process import port_owner, run_bounded
+
+
+PROBE_TIMEOUT = 5
+
+
+def call_headers(cfg: Config, ctx: dict[str, str], timeout: float) -> dict[str, str]:
+    if cfg.call_header_cmd is None:
+        return {}
+    argv = [expand(t, ctx) for t in cfg.call_header_cmd]
+    r = run_bounded(argv, "call.header_cmd", timeout, f"run {shlex.join(argv)} and fix it")
+    if r.returncode != 0:
+        raise RigError(f"call.header_cmd exited {r.returncode}: {r.stderr.strip()}", f"run {shlex.join(argv)} and fix it")
+    return header_lines(r.stdout.splitlines())
+
+
+def header_dict(pairs: list[tuple[str, str]]) -> dict[str, str]:
+    latest = {name.lower(): (name, value) for name, value in pairs}
+    return dict(latest.values())
+
+
+def header_lines(lines: list[str]) -> dict[str, str]:
+    pairs = (line.split(":", 1) for line in lines if ":" in line)
+    return header_dict([(k.strip(), v.strip()) for k, v in pairs])
+
+
+def probe_body(cfg: Config, state: RunState, probe: Probe, ctx: dict[str, str], headers: dict[str, str],
+               deadline: float | None = None) -> str:
+    if probe.url is not None:
+        request = urllib.request.Request(expand(probe.url, ctx), headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=PROBE_TIMEOUT) as response:
+                return response.read().decode("utf-8", "replace")
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            return f"<{e}>"
+    argv = [*compose_argv(cfg, f"probe {probe.name}", state.slot), *(expand(t, ctx) for t in probe.cmd)]
+    # At least 1 s, so the last probe before the deadline still reports a real body.
+    timeout = None if deadline is None else max(1.0, deadline - time.monotonic())
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=compose_env(state.ports)).stdout
+    except subprocess.TimeoutExpired:
+        return f"<probe timed out after {timeout:.0f}s>"
+
+
+def failing_probes(cfg: Config, state: RunState, probes: tuple[Probe, ...], ctx: dict[str, str],
+                   headers: dict[str, str], deadline: float | None = None) -> dict[str, str]:
+    bodies = {p.name: probe_body(cfg, state, p, ctx, headers, deadline) for p in probes}
+    return {p.name: bodies[p.name][:200] for p in probes if p.contains not in bodies[p.name]}
+
+
+def not_ready(cfg: Config, state: RunState, ctx: dict[str, str], headers: dict[str, str],
+              deadline: float) -> dict[str, str]:
+    failing = failing_probes(cfg, state, cfg.ready, ctx, headers, deadline)
+    port = state.ports["app"]
+    if port_owner(port) is None:
+        failing[f"port {port}"] = "nothing listens"
+    return failing

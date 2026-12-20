@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+import os
+import re
+import stat
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+from rig.errors import ConfigError
+
+
+def verify_root() -> Path:
+    return Path(os.environ.get("RIG_VERIFY_DIR", "~/.agents/verify")).expanduser()
+
+
+def cache_root() -> Path:
+    return Path(os.environ.get("RIG_CACHE_DIR", "~/.cache/rig")).expanduser()
+
+
+def private_dir(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    st = path.stat()
+    if st.st_uid == os.getuid() and stat.S_IMODE(st.st_mode) != 0o700:
+        path.chmod(0o700)
+    return path
+
+
+def docker_bin() -> str:
+    return os.environ.get("RIG_DOCKER", "docker")
+
+
+@dataclass(frozen=True)
+class Step:
+    name: str
+    cmd: tuple[str, ...]
+    cwd: str = "{run}"
+
+
+@dataclass(frozen=True)
+class Probe:
+    name: str
+    url: str | None
+    cmd: tuple[str, ...] | None
+    contains: str
+
+
+@dataclass(frozen=True)
+class Deps:
+    check: Step
+    sync: Step
+
+
+@dataclass(frozen=True)
+class Mode:
+    name: str
+    env: dict[str, str | None]
+    app: Step | None
+
+
+@dataclass(frozen=True)
+class Config:
+    repo: str
+    skill_dir: Path
+    venv: str | None
+    ports: dict[str, int]
+    base_url: str
+    compose_project: str | None
+    compose_file: str | None
+    compose_services: tuple[str, ...]
+    env: dict[str, str]
+    setup: tuple[Step, ...]
+    app: Step
+    ready: tuple[Probe, ...]
+    ready_timeout: int
+    doctor: tuple[Probe, ...]
+    modes: dict[str, Mode]
+    default_mode: str
+    openapi: str
+    db: Step | None
+    publish: Step | None
+    queues: Step | None
+    settle_queues: tuple[str, ...]
+    settle_timeout: int
+    call_header_cmd: tuple[str, ...] | None
+    deps: Deps | None = None
+    max_runs: int = 4
+
+
+def _need(value: object, kind: type | tuple[type, ...], key: str, what: str) -> object:
+    if not isinstance(value, kind) or isinstance(value, bool) and kind is int:
+        raise ConfigError(f"rig.toml: {key} must be {what}, got {value!r}", f"write {key} as {what}")
+    return value
+
+
+def _get(t: dict, k: str, key: str) -> object:
+    if k not in t:
+        raise ConfigError(f"rig.toml: {key} is missing", f"add {key} to rig.toml")
+    return t[k]
+
+
+def _table(value: object, key: str, keys: set[str]) -> dict:
+    t = _need(value, dict, key, "a table")
+    unknown = sorted(set(t) - keys)
+    if unknown:
+        raise ConfigError(
+            f"rig.toml: unknown key {', '.join(f'{key}.{k}' for k in unknown)}",
+            f"use only these keys in {key}: {', '.join(sorted(keys))}",
+        )
+    return t
+
+
+def _str_list(value: object, key: str) -> tuple[str, ...]:
+    items = _need(value, list, key, "a list of strings")
+    return tuple(_need(v, str, key, "a list of strings") for v in items)
+
+
+def _step(value: object, key: str) -> Step:
+    t = _table(value, key, {"name", "cmd", "cwd"})
+    return Step(
+        name=_need(_get(t, "name", f"{key}.name"), str, f"{key}.name", "a string"),
+        cmd=_str_list(_get(t, "cmd", f"{key}.cmd"), f"{key}.cmd"),
+        cwd=_need(t.get("cwd", "{run}"), str, f"{key}.cwd", "a string"),
+    )
+
+
+PROBE_KEYS = {"name", "url", "cmd", "contains"}
+
+
+def _probe(value: object, key: str, keys: set[str] = PROBE_KEYS) -> Probe:
+    t = _table(value, key, keys)
+    if ("url" in t) == ("cmd" in t):
+        raise ConfigError(f"rig.toml: {key} needs exactly one of url and cmd", f"keep url or cmd in {key}, not both")
+    return Probe(
+        name=_need(_get(t, "name", f"{key}.name"), str, f"{key}.name", "a string"),
+        url=_need(t["url"], str, f"{key}.url", "a string") if "url" in t else None,
+        cmd=_str_list(t["cmd"], f"{key}.cmd") if "cmd" in t else None,
+        contains=_need(_get(t, "contains", f"{key}.contains"), str, f"{key}.contains", "a string"),
+    )
+
+
+READY_TIMEOUT = 60
+
+
+def _ready(value: object) -> tuple[tuple[Probe, ...], int]:
+    if isinstance(_need(value, (dict, list), "ready", "a table or an array of tables"), list):
+        return tuple(_probe(v, f"ready[{i}]") for i, v in enumerate(value)), READY_TIMEOUT
+    probe = _probe(value, "ready", PROBE_KEYS | {"timeout"})
+    return (probe,), _need(value.get("timeout", READY_TIMEOUT), int, "ready.timeout", "an integer")
+
+
+def _env(value: object, key: str) -> dict[str, str]:
+    t = _need(value, dict, key, "a table of NAME = value")
+    return {k: _need(v, str, f"{key}.{k}", "a string") for k, v in t.items()}
+
+
+def _mode_env(value: object, key: str) -> dict[str, str | None]:
+    t = _need(value, dict, key, "a table of NAME = value, or NAME = false to remove NAME")
+    return {k: None if v is False else _need(v, str, f"{key}.{k}", "a string or false") for k, v in t.items()}
+
+
+def _mode(name: str, value: object) -> Mode:
+    key = f"modes.{name}"
+    t = _table(value, key, {"env", "app"})
+    return Mode(
+        name=name,
+        env=_mode_env(t.get("env", {}), f"{key}.env"),
+        app=_step(t["app"], f"{key}.app") if "app" in t else None,
+    )
+
+
+def _deps(value: object) -> Deps:
+    t = _table(value, "deps", {"check", "sync", "cwd"})
+    cwd = _need(t.get("cwd", "{tree}"), str, "deps.cwd", "a string")
+    return Deps(*(Step(f"deps.{k}", _str_list(_get(t, k, f"deps.{k}"), f"deps.{k}"), cwd) for k in ("check", "sync")))
+
+
+def _ports(value: object) -> dict[str, int]:
+    t = _need(value, dict, "ports", "a table of name = port")
+    if "app" not in t:
+        raise ConfigError("rig.toml: ports.app is missing", "add app = <port> to [ports]")
+    return {k: _need(v, int, f"ports.{k}", "an integer") for k, v in t.items()}
+
+
+def _max_runs(value: object) -> int:
+    if type(value) is not int or value < 1:
+        raise ConfigError(f"rig.toml: max_runs must be at least 1, got {value!r}", "write max_runs as an integer of 1 or more")
+    return value
+
+
+def _list(value: object, key: str) -> list:
+    return _need(value, list, key, "a list of tables")
+
+
+TOP_KEYS = {
+    "venv", "ports", "base_url", "compose", "env", "setup", "app", "ready", "doctor", "modes",
+    "default_mode", "openapi", "db", "publish", "queues", "settle_queues", "settle_timeout", "call", "deps",
+    "max_runs",
+}
+DEFAULT_MODE = "default"
+
+
+def _config(skill_dir: Path, data: dict) -> Config:
+    t = _table(data, "rig.toml", TOP_KEYS)
+    compose = _table(t.get("compose", {}), "compose", {"project", "file", "services"})
+    if compose and not {"project", "file"} <= set(compose):
+        raise ConfigError("rig.toml: compose needs project and file", "add compose.project and compose.file")
+    modes = {k: _mode(k, v) for k, v in _need(t.get("modes", {}), dict, "modes", "a table of mode tables").items()}
+    call = _table(t.get("call", {}), "call", {"header_cmd"})
+    optional_step = {k: _step(t[k], k) if k in t else None for k in ("db", "publish", "queues")}
+    ready, ready_timeout = _ready(t.get("ready", []))
+    return Config(
+        repo=skill_dir.name,
+        skill_dir=skill_dir,
+        venv=_need(t["venv"], str, "venv", "a string") if "venv" in t else None,
+        ports=_ports(_get(t, "ports", "ports")),
+        base_url=_need(t.get("base_url", "http://127.0.0.1:{port.app}"), str, "base_url", "a string"),
+        compose_project=_need(compose["project"], str, "compose.project", "a string") if compose else None,
+        compose_file=_need(compose["file"], str, "compose.file", "a string") if compose else None,
+        compose_services=_str_list(compose.get("services", []), "compose.services"),
+        env=_env(t.get("env", {}), "env"),
+        setup=tuple(_step(v, f"setup[{i}]") for i, v in enumerate(_list(t.get("setup", []), "setup"))),
+        app=_step(_get(t, "app", "app"), "app"),
+        ready=ready,
+        ready_timeout=ready_timeout,
+        doctor=tuple(_probe(v, f"doctor[{i}]") for i, v in enumerate(_list(t.get("doctor", []), "doctor"))),
+        modes=modes or {DEFAULT_MODE: Mode(DEFAULT_MODE, {}, None)},
+        default_mode=_need(t.get("default_mode", DEFAULT_MODE), str, "default_mode", "a string"),
+        openapi=_need(t.get("openapi", "/openapi.json"), str, "openapi", "a string"),
+        db=optional_step["db"],
+        publish=optional_step["publish"],
+        queues=optional_step["queues"],
+        settle_queues=_str_list(t.get("settle_queues", []), "settle_queues"),
+        settle_timeout=_need(t.get("settle_timeout", 10), int, "settle_timeout", "an integer"),
+        call_header_cmd=_str_list(call["header_cmd"], "call.header_cmd") if "header_cmd" in call else None,
+        deps=_deps(t["deps"]) if "deps" in t else None,
+        max_runs=_max_runs(t.get("max_runs", 4)),
+    )
+
+
+def load_config(skill_dir: Path) -> Config:
+    path = skill_dir / "rig.toml"
+    if not path.is_file():
+        raise ConfigError(f"no rig.toml in {skill_dir}", "run the verifier skill to write it")
+    try:
+        return _config(skill_dir, tomllib.loads(path.read_text(encoding="utf-8")))
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"{path}: {e}", "fix the TOML syntax") from e
+
+
+PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
+
+
+def expand(template: str, ctx: dict[str, str]) -> str:
+    def value(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name not in ctx:
+            known = ", ".join("{" + k + "}" for k in sorted(ctx))
+            raise ConfigError(f"unknown placeholder {{{name}}} in {template!r}", f"use one of: {known}")
+        return ctx[name]
+
+    return PLACEHOLDER.sub(value, template)

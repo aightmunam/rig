@@ -3,7 +3,6 @@ import argparse
 import contextlib
 import fcntl
 import http.server
-import importlib
 import io
 import json
 import os
@@ -18,7 +17,6 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from types import ModuleType
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
@@ -27,6 +25,8 @@ FIXTURES = HERE / "fixtures" / "rig"
 DEMO = FIXTURES / "demo"
 FAKE_DOCKER = FIXTURES / "fake-docker"
 sys.path.insert(0, str(ROOT / "src"))
+from rig import checkout, command, config, context, drive_commands, errors, lanes, process, run_commands, validate
+from rig.cli import COMMANDS
 
 GROUPS = {
     "Health and cleanup": ["up", "doctor", "cleanup", "check"],
@@ -63,10 +63,6 @@ def rig_env(env: dict[str, str]) -> dict[str, str]:
 
 def run_rig(*args, cwd, env) -> subprocess.CompletedProcess:
     return subprocess.run([*rig_cmd(), *args], cwd=cwd, env=rig_env(env), capture_output=True, text=True)
-
-
-def load_rig() -> ModuleType:
-    return importlib.import_module("rig")
 
 
 def tracked_files() -> list[Path]:
@@ -122,7 +118,7 @@ class RigTest(unittest.TestCase):
         self.assertEqual(r.stdout, "fake-rig\n")
 
     def test_destructive_commands_have_dry_run(self):
-        commands = load_rig().COMMANDS
+        commands = COMMANDS
         destructive = {name for name, c in commands.items() if c.destructive}
         self.assertEqual(destructive, {"up", "cleanup", "db", "call", "publish"})
         for name in destructive:
@@ -307,7 +303,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         })
         r = run_rig("check", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        cfg = load_rig().load_config(self.tmp / "verify" / "demo")
+        cfg = config.load_config(self.tmp / "verify" / "demo")
         self.assertEqual([p.name for p in cfg.ready], ["health", "queue"])
         self.assertEqual(cfg.ready_timeout, 60)
 
@@ -328,7 +324,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_load_config_reads_one_ready_table_as_tuple_of_one(self):
         self.full_checkout()
-        cfg = load_rig().load_config(self.tmp / "verify" / "demo")
+        cfg = config.load_config(self.tmp / "verify" / "demo")
         self.assertEqual([p.name for p in cfg.ready], ["health"])
         self.assertEqual(cfg.ready_timeout, 5)
 
@@ -460,15 +456,13 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("compose.yaml: host port 18332 is fixed", r.stderr)
 
     def test_check_reads_host_port_after_ip_prefix(self):
-        rig = load_rig()
-        problems = rig.compose_problems("compose.yaml", 'services:\n  db:\n    ports:\n      - "10.0.0.12:18332:5432"\n', set())
+        problems = validate.compose_problems("compose.yaml", 'services:\n  db:\n    ports:\n      - "10.0.0.12:18332:5432"\n', set())
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("host port 18332 is fixed", problems[0])
 
     def test_check_reads_ipv6_and_range_host_ports(self):
-        rig = load_rig()
         compose = 'services:\n  db:\n    ports:\n      - "[::1]:18332:5432"\n      - "18000-18010:8000-8010"\n'
-        problems = rig.compose_problems("compose.yaml", compose, set())
+        problems = validate.compose_problems("compose.yaml", compose, set())
         self.assertEqual([p.split(" is fixed")[0] for p in problems],
                          ["compose.yaml: host port 18332", "compose.yaml: host port 18000"])
 
@@ -479,10 +473,9 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("compose.yaml: VERIFY_PG_PORT is not set by rig (rig sets VERIFY_APP_PORT, VERIFY_DB_PORT)", r.stderr)
 
     def test_check_skips_port_var_in_comment(self):
-        rig = load_rig()
         compose = ('services:\n  db:\n    ports:\n      # old: "${VERIFY_PG_PORT:-18332}:5432"\n'
                    '      - "127.0.0.1:${VERIFY_DB_PORT:-18332}:5432"\n')
-        self.assertEqual(rig.compose_problems("compose.yaml", compose, {"VERIFY_APP_PORT", "VERIFY_DB_PORT"}), [])
+        self.assertEqual(validate.compose_problems("compose.yaml", compose, {"VERIFY_APP_PORT", "VERIFY_DB_PORT"}), [])
 
     def test_check_rejects_container_name(self):
         tree = self.compose_checkout(2, "services:\n  db:\n    container_name: db\n    image: postgres:16\n")
@@ -509,19 +502,17 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.stdout.strip(), "ok demo")
 
     def test_load_config_reads_demo(self):
-        self.assertEqual(load_rig().load_config(DEMO).ports, {"app": 18999})
+        self.assertEqual(config.load_config(DEMO).ports, {"app": 18999})
 
     def test_expand_unknown_name_raises_config_error(self):
-        rig = load_rig()
-        self.assertEqual(rig.expand("{port.app}/x", {"port.app": "18999"}), "18999/x")
-        with self.assertRaises(rig.ConfigError):
-            rig.expand("{nope}", {"port.app": "18999"})
+        self.assertEqual(config.expand("{port.app}/x", {"port.app": "18999"}), "18999/x")
+        with self.assertRaises(errors.ConfigError):
+            config.expand("{nope}", {"port.app": "18999"})
 
     def test_emit_json_prints_data(self):
-        rig = load_rig()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = rig.emit(rig.Result(code=0, data={"a": 1}, text="a is 1"), True)
+            code = command.emit(command.Result(code=0, data={"a": 1}, text="a is 1"), True)
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out.getvalue()), {"a": 1})
 
@@ -624,16 +615,14 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_state_without_lane_reads_as_main_slot_0(self):
         self.write_state_file("UP", 99999)
-        rig = load_rig()
         with mock.patch.dict(os.environ, self.env):
-            state = rig.read_state(rig.Lane("demo", "main"))
+            state = lanes.read_state(lanes.Lane("demo", "main"))
         self.assertEqual((state.lane, state.slot), ("main", 0))
 
     def test_read_state_defaults_compose_fields_for_old_files(self):
         self.write_state_file("UP", 99999)
-        rig = load_rig()
         with mock.patch.dict(os.environ, self.env):
-            state = rig.read_state(rig.Lane("demo", "main"))
+            state = lanes.read_state(lanes.Lane("demo", "main"))
         self.assertIsNone(state.compose_project)
 
     def test_cleanup_uses_compose_project_from_state(self):
@@ -673,34 +662,31 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     def slot_config(self):
         self.demo_checkout('compose = { project = "verify-demo", file = "compose.yaml" }\n',
                            replace={"ports = { app = 18999 }": "ports = { app = 18999, pg = 18432 }"})
-        rig = load_rig()
-        return rig, rig.load_config(self.tmp / "verify" / "demo")
+        return config.load_config(self.tmp / "verify" / "demo")
 
     def test_slot_ports_adds_stride(self):
-        rig, cfg = self.slot_config()
-        self.assertEqual(rig.slot_ports(cfg, 2), {"app": 20999, "pg": 20432})
-        self.assertEqual(rig.slot_ports(cfg, 0), {"app": 18999, "pg": 18432})
+        cfg = self.slot_config()
+        self.assertEqual(lanes.slot_ports(cfg, 2), {"app": 20999, "pg": 20432})
+        self.assertEqual(lanes.slot_ports(cfg, 0), {"app": 18999, "pg": 18432})
 
     def test_slot_project_suffix(self):
-        rig, cfg = self.slot_config()
-        self.assertEqual(rig.slot_project(cfg, 0), "verify-demo")
-        self.assertEqual(rig.slot_project(cfg, 2), "verify-demo-2")
+        cfg = self.slot_config()
+        self.assertEqual(lanes.slot_project(cfg, 0), "verify-demo")
+        self.assertEqual(lanes.slot_project(cfg, 2), "verify-demo-2")
 
     def test_lease_slot_picks_lowest_free(self):
-        rig = load_rig()
-        Lease = rig.Lease
-        self.assertEqual(rig.lease_slot([Lease("a", 0, True, "t1"), Lease("b", 2, True, "t2")], 4), (1, None))
-        self.assertIsNone(rig.lease_slot([Lease("a", 0, True, "t1")], 1))
-        self.assertEqual(rig.lease_slot([Lease("a", 0, False, "t1"), Lease("b", 1, False, "t0")], 2),
+        Lease = lanes.Lease
+        self.assertEqual(lanes.lease_slot([Lease("a", 0, True, "t1"), Lease("b", 2, True, "t2")], 4), (1, None))
+        self.assertIsNone(lanes.lease_slot([Lease("a", 0, True, "t1")], 1))
+        self.assertEqual(lanes.lease_slot([Lease("a", 0, False, "t1"), Lease("b", 1, False, "t0")], 2),
                          (1, Lease("b", 1, False, "t0")))
 
     def test_lease_slot_counts_live_lanes_above_lowered_max_runs(self):
-        rig = load_rig()
-        Lease = rig.Lease
-        self.assertIsNone(rig.lease_slot([Lease("c", 2, True, "t1"), Lease("d", 3, True, "t2")], 2))
-        self.assertEqual(rig.lease_slot([Lease("c", 2, True, "t1"), Lease("x", 0, False, "t0")], 2), (1, None))
-        self.assertIsNone(rig.lease_slot([Lease("c", 0, True, "t1"), Lease("d", 1, True, "t1"),
-                                          Lease("x", 3, False, "t0")], 2))
+        Lease = lanes.Lease
+        self.assertIsNone(lanes.lease_slot([Lease("c", 2, True, "t1"), Lease("d", 3, True, "t2")], 2))
+        self.assertEqual(lanes.lease_slot([Lease("c", 2, True, "t1"), Lease("x", 0, False, "t0")], 2), (1, None))
+        self.assertIsNone(lanes.lease_slot([Lease("c", 0, True, "t1"), Lease("d", 1, True, "t1"),
+                                            Lease("x", 3, False, "t0")], 2))
 
     def test_config_rejects_max_runs_zero(self):
         tree = self.demo_checkout("max_runs = 0\n")
@@ -709,10 +695,10 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("max_runs must be at least 1", r.stderr)
 
     def test_compose_project_placeholder(self):
-        rig, cfg = self.slot_config()
-        checkout = rig.Checkout(self.tmp / "demo", "demo", "main", "abc1234")
+        cfg = self.slot_config()
+        checkout_ = checkout.Checkout(self.tmp / "demo", "demo", "main", "abc1234")
         with mock.patch.dict(os.environ, self.env):
-            ctx = rig.placeholders(cfg, checkout, rig.Lane("demo", "lane-b"), slot=1)
+            ctx = context.placeholders(cfg, checkout_, lanes.Lane("demo", "lane-b"), slot=1)
         self.assertEqual(ctx["compose.project"], "verify-demo-1")
 
     def two_lanes(self, extra: str = "") -> tuple[Path, Path]:
@@ -991,7 +977,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         child = int(child_file.read_text())
         self.addCleanup(kill_quietly, child)
         self.write_state_file("FAILED", app.pid)
-        load_rig().record_process(self.state_file.parent / "app.pid", app.pid, "app")
+        process.record_process(self.state_file.parent / "app.pid", app.pid, "app")
         r = run_rig("cleanup", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         with self.assertRaises(ProcessLookupError):
@@ -1001,7 +987,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         tree = self.run_checkout()
         pid = self.detached_server(18999)
         self.write_state_file("FAILED", None)
-        load_rig().record_process(self.state_file.parent / "app.pid", pid, "app")
+        process.record_process(self.state_file.parent / "app.pid", pid, "app")
         r = run_rig("cleanup", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         deadline = time.monotonic() + 5
@@ -1236,8 +1222,9 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             'import runpy, sys\nfrom unittest import mock\n'
             f'sys.path.insert(0, {str(ROOT / "src")!r})\n'
             'sys.argv[0] = "rig"\n'
-            'import rig\n'
-            'with mock.patch.object(rig, "COMPOSE_TIMEOUT", 1):\n'
+            'import rig.teardown, rig.run_commands\n'
+            'with mock.patch.object(rig.teardown, "COMPOSE_TIMEOUT", 1), '
+            'mock.patch.object(rig.run_commands, "COMPOSE_TIMEOUT", 1):\n'
             '    runpy.run_module("rig", run_name="__main__")\n')
         return subprocess.run([sys.executable, "-c", launcher, *args], cwd=tree, env=env, capture_output=True, text=True)
 
@@ -1450,11 +1437,10 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertFalse(self.state_file.exists())
 
     def test_stop_returns_when_app_already_exited(self):
-        rig = load_rig()
         gone = subprocess.Popen(["true"])
         gone.wait()
         try:
-            rig.stop(gone.pid)
+            process.stop(gone.pid)
         except ProcessLookupError:
             self.fail(f"stop raised ProcessLookupError for exited pid {gone.pid}")
 
@@ -1561,18 +1547,17 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     def test_cleanup_without_permission_to_stop_pid_still_cleans(self):
         tree = self.run_checkout()
         self.write_state_file("STARTING", 99999)
-        rig = load_rig()
         with mock.patch.dict(os.environ, self.env):
-            ctx = rig.Ctx(rig.Checkout(tree, "demo", "main", "abc1234"),
-                          rig.load_config(self.tmp / "verify" / "demo"),
-                          argparse.Namespace(dry_run=False, json=False))
+            ctx = command.Ctx(checkout.Checkout(tree, "demo", "main", "abc1234"),
+                              config.load_config(self.tmp / "verify" / "demo"),
+                              argparse.Namespace(dry_run=False, json=False))
             with mock.patch.object(os, "kill", side_effect=PermissionError):
                 raised = None
                 try:
-                    rig.cleanup(ctx)
+                    run_commands.cleanup(ctx)
                 except Exception as e:
                     raised = e
-        self.assertIsInstance(raised, rig.RigError)
+        self.assertIsInstance(raised, errors.RigError)
         self.assertIn("99999", raised.msg)
         self.assertIn("down -v --remove-orphans", self.docker_log.read_text())
         self.assertFalse(self.state_file.exists())
@@ -2153,23 +2138,21 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
     def test_app_env_mode_false_removes_key(self):
         self.full_checkout()
-        rig = load_rig()
-        cfg = rig.load_config(self.tmp / "verify" / "demo")
-        env = rig.app_env(cfg, cfg.modes["closed"], {"tree": "/t", "port.app": "18999", "port.db": "18998"})
+        cfg = config.load_config(self.tmp / "verify" / "demo")
+        env = context.app_env(cfg, cfg.modes["closed"], {"tree": "/t", "port.app": "18999", "port.db": "18998"})
         self.assertNotIn("AUDIENCES", env)
         self.assertEqual(env["PYTHONPATH"], "/t")
 
-    def run_state(self, rig: ModuleType, phase, pid: int | None = None):
-        return rig.RunState(
+    def run_state(self, phase, pid: int | None = None):
+        return lanes.RunState(
             phase=phase, repo="demo", tree=str(self.tmp / "demo"), branch="main", head="abc1234",
             mode="default", pid=pid, ports={"app": 18999}, base="http://127.0.0.1:18999",
             evidence=str(self.tmp / "cache" / "demo" / "evidence" / "r1"), started="2026-11-05T10:00:00",
         )
 
     def test_move_rejects_up_to_starting(self):
-        rig = load_rig()
-        with self.assertRaises(rig.StateError):
-            rig.move(self.run_state(rig, rig.Phase.UP), rig.Phase.STARTING)
+        with self.assertRaises(errors.StateError):
+            lanes.move(self.run_state(lanes.Phase.UP), lanes.Phase.STARTING)
 
     def test_db_start_failure_has_fix_in_text_and_json(self):
         tree = self.db_checkout()
@@ -2219,11 +2202,10 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
                 self.assertEqual(json.loads(r.stdout)['headers']['Set-Cookie'], '<masked>')
 
     def test_parse_queues_reads_rows(self):
-        rig = load_rig()
-        self.assertEqual(rig.parse_queues('a\t0\t1\t1\n'),
+        self.assertEqual(drive_commands.parse_queues('a\t0\t1\t1\n'),
                          [{'name': 'a', 'ready': 0, 'unacked': 1, 'consumers': 1}])
-        self.assertEqual(rig.parse_queues('name\tmessages_ready\tmessages_unacknowledged\tconsumers\n'
-                                         'a\t0\t1\t1\n\nb\t3\t0\t2\n'),
+        self.assertEqual(drive_commands.parse_queues('name\tmessages_ready\tmessages_unacknowledged\tconsumers\n'
+                                                    'a\t0\t1\t1\n\nb\t3\t0\t2\n'),
                          [{'name': 'a', 'ready': 0, 'unacked': 1, 'consumers': 1},
                           {'name': 'b', 'ready': 3, 'unacked': 0, 'consumers': 2}])
 
