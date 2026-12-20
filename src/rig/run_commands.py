@@ -73,8 +73,7 @@ def up(ctx: Ctx) -> Result:
     lane = ctx.paths
     evidence = lane.evidence_dir / run
     if ctx.args.dry_run:
-        state = RunState(Phase.STARTING, cfg.repo, str(checkout.tree), checkout.branch, checkout.head, mode.name, None,
-                         slot_ports(cfg, 0), "", str(evidence), "")
+        state = starting_state(cfg, checkout, lane, Lease(lane.name, 0, True, ""), mode.name, evidence, "")
         return up_dry_run(cfg, launch(cfg, checkout, lane, state, prepared=False))
 
     root = cache_root() / cfg.repo
@@ -106,11 +105,7 @@ def down_leftover(cfg: Config, slot: int) -> None:
 
 
 def claim(cfg: Config, checkout: Checkout, lane: Lane, mode: Mode, evidence: Path) -> tuple[RunState, dict[str, str]]:
-    state = read_state(lane)
-    if state is not None:
-        if state.phase is not Phase.STARTING and is_live(lane, state):
-            raise already_up(state, checkout.tree)
-        recover(cfg, lane, state)
+    recover_own_lane(cfg, checkout, lane)
     others = {other.name: (other, s) for other, s in lane_states(cfg.repo)}
     leases = [Lease(name, s.slot, True, s.started) for name, (_, s) in others.items()]
     leased = lease_slot(leases, cfg.max_runs)
@@ -122,9 +117,26 @@ def claim(cfg: Config, checkout: Checkout, lane: Lane, mode: Mode, evidence: Pat
     slot, dead = leased
     if dead is not None:
         reclaim(cfg, *others[dead.lane])
-    ports = slot_ports(cfg, slot)
     down_leftover(cfg, slot)
     base_ctx = placeholders(cfg, checkout, lane, venv=cfg.deps is None, slot=slot)
+    require_free_ports(slot_ports(cfg, slot))
+    move(None, Phase.STARTING)
+    lease = Lease(lane.name, slot, True, datetime.now().isoformat(timespec="seconds"))
+    state = starting_state(cfg, checkout, lane, lease, mode.name, evidence, base_ctx["base"])
+    write_state(lane, state)
+    return state, base_ctx
+
+
+def recover_own_lane(cfg: Config, checkout: Checkout, lane: Lane) -> None:
+    state = read_state(lane)
+    if state is None:
+        return
+    if state.phase is not Phase.STARTING and is_live(lane, state):
+        raise already_up(state, checkout.tree)
+    recover(cfg, lane, state)
+
+
+def require_free_ports(ports: dict[str, int]) -> None:
     for name, port in ports.items():
         owner = port_owner(port)
         if owner:
@@ -132,16 +144,17 @@ def claim(cfg: Config, checkout: Checkout, lane: Lane, mode: Mode, evidence: Pat
                 f"port {port} is in use:\n{owner}",
                 f"stop that process or change ports.{name} in rig.toml (a leftover rig run: rig cleanup)",
             )
-    move(None, Phase.STARTING)
-    state = RunState(
+
+
+def starting_state(cfg: Config, checkout: Checkout, lane: Lane, lease: Lease, mode: str, evidence: Path,
+                   base: str) -> RunState:
+    return RunState(
         phase=Phase.STARTING, repo=cfg.repo, tree=str(checkout.tree), branch=checkout.branch, head=checkout.head,
-        mode=mode.name, pid=None, ports=ports, base=base_ctx["base"], evidence=str(evidence),
-        started=datetime.now().isoformat(timespec="seconds"), rig_pid=os.getpid(), lane=lane.name, slot=slot,
-        compose_project=slot_project(cfg, slot) if cfg.compose_project else None,
+        mode=mode, pid=None, ports=slot_ports(cfg, lease.slot), base=base, evidence=str(evidence),
+        started=lease.started, rig_pid=os.getpid(), lane=lane.name, slot=lease.slot,
+        compose_project=slot_project(cfg, lease.slot) if cfg.compose_project else None,
         compose_file=compose_path(cfg) if cfg.compose_project else None,
     )
-    write_state(lane, state)
-    return state, base_ctx
 
 
 @dataclass(frozen=True)
