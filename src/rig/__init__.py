@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
-import importlib.util
 import http.client
 import json
 import os
@@ -1752,11 +1751,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def run_thoughts(argv: list[str]) -> int:
-    spec = importlib.util.spec_from_file_location("rig_thoughts", Path(__file__).with_name("thoughts.py"))
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["rig_thoughts"] = module
-    spec.loader.exec_module(module)
-    return module.main(argv)
+    from rig import thoughts
+
+    return thoughts.main(argv)
 
 
 def main(argv: list[str]) -> int:
@@ -1784,7 +1781,3 @@ def main(argv: list[str]) -> int:
 
 def cli() -> None:
     sys.exit(main(sys.argv[1:]))
-
-
-if __name__ == "__main__":
-    cli()

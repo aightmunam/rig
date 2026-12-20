@@ -1,6 +1,6 @@
 """Tests for rig thoughts."""
 import fcntl
-import importlib.util
+import importlib
 import json
 import os
 import shlex
@@ -15,7 +15,7 @@ from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-THOUGHTS = ROOT / "src" / "rig" / "thoughts.py"
+sys.path.insert(0, str(ROOT / "src"))
 
 
 def run_thoughts(*args: str, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
@@ -58,11 +58,7 @@ class Remote:
 
 
 def load_thoughts() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("rig_thoughts", THOUGHTS)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["rig_thoughts"] = module
-    spec.loader.exec_module(module)
-    return module
+    return importlib.import_module("rig.thoughts")
 
 
 class ThoughtsTest(unittest.TestCase):

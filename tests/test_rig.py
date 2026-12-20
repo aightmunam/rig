@@ -3,8 +3,7 @@ import argparse
 import contextlib
 import fcntl
 import http.server
-import importlib.machinery
-import importlib.util
+import importlib
 import io
 import json
 import os
@@ -27,6 +26,7 @@ SRC = ROOT / "src" / "rig" / "__init__.py"
 FIXTURES = HERE / "fixtures" / "rig"
 DEMO = FIXTURES / "demo"
 FAKE_DOCKER = FIXTURES / "fake-docker"
+sys.path.insert(0, str(ROOT / "src"))
 
 GROUPS = {
     "Health and cleanup": ["up", "doctor", "cleanup", "check"],
@@ -52,20 +52,21 @@ def make_checkout(tmp: Path, name: str) -> Path:
 def rig_cmd() -> list[str]:
     if "RIG_BIN" in os.environ:
         return shlex.split(os.environ["RIG_BIN"])
-    return [sys.executable, str(SRC)]
+    return [sys.executable, "-m", "rig"]
+
+
+def rig_env(env: dict[str, str]) -> dict[str, str]:
+    if "RIG_BIN" in os.environ:
+        return env
+    return {**env, "PYTHONPATH": str(ROOT / "src")}
 
 
 def run_rig(*args, cwd, env) -> subprocess.CompletedProcess:
-    return subprocess.run([*rig_cmd(), *args], cwd=cwd, env=env, capture_output=True, text=True)
+    return subprocess.run([*rig_cmd(), *args], cwd=cwd, env=rig_env(env), capture_output=True, text=True)
 
 
 def load_rig() -> ModuleType:
-    loader = importlib.machinery.SourceFileLoader("rig", str(SRC))
-    spec = importlib.util.spec_from_file_location("rig", SRC, loader=loader)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["rig"] = module
-    loader.exec_module(module)
-    return module
+    return importlib.import_module("rig")
 
 
 def kill_quietly(pid: int) -> None:
@@ -681,7 +682,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_two_worktrees_up_concurrently(self):
         lanes = self.two_lanes()
-        procs = [subprocess.Popen([*rig_cmd(), "up", "--json"], cwd=tree, env=self.env,
+        procs = [subprocess.Popen([*rig_cmd(), "up", "--json"], cwd=tree, env=rig_env(self.env),
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for tree in lanes]
         outputs = [p.communicate(timeout=60) for p in procs]
         results = [(p.returncode, out, err) for p, (out, err) in zip(procs, outputs)]
@@ -865,7 +866,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     def test_up_after_killed_rig_stops_orphan_app(self):
         tree = self.run_checkout(replace={'contains = "Directory listing", timeout = 10':
                                           'contains = "never", timeout = 30'})
-        rig = subprocess.Popen([*rig_cmd(), "up"], cwd=tree, env=self.env,
+        rig = subprocess.Popen([*rig_cmd(), "up"], cwd=tree, env=rig_env(self.env),
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(kill_quietly, rig.pid)
         deadline = time.monotonic() + 20
@@ -890,7 +891,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         child_file = self.tmp / "setup-child.pid"
         script = f"sleep 300 & echo $! > '{child_file}'; wait"
         tree = self.run_checkout(f'setup = [ {{ name = "slow", cmd = ["sh", "-c", "{script}"] }} ]\n')
-        rig = subprocess.Popen([*rig_cmd(), "up"], cwd=tree, env=self.env,
+        rig = subprocess.Popen([*rig_cmd(), "up"], cwd=tree, env=rig_env(self.env),
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(kill_quietly, rig.pid)
         deadline = time.monotonic() + 20
@@ -1058,7 +1059,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         lsof.write_text(f"#!/bin/sh\nsleep 0.5\nexec {shutil.which('lsof')} \"$@\"\n", encoding="utf-8")
         lsof.chmod(0o755)
         env = {**self.env, "PATH": f"{fakebin}{os.pathsep}{self.env['PATH']}"}
-        procs = [subprocess.Popen([*rig_cmd(), "up", "--json", "--run", f"r{i}"], cwd=tree, env=env,
+        procs = [subprocess.Popen([*rig_cmd(), "up", "--json", "--run", f"r{i}"], cwd=tree, env=rig_env(env),
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in (1, 2)]
         outputs = [p.communicate(timeout=30) for p in procs]
         results = [(p.returncode, out, err) for p, (out, err) in zip(procs, outputs)]
@@ -1327,7 +1328,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             ctx = rig.Ctx(rig.Checkout(tree, "demo", "main", "abc1234"),
                           rig.load_config(self.tmp / "verify" / "demo"),
                           argparse.Namespace(dry_run=False, json=False))
-            with mock.patch.object(rig.os, "kill", side_effect=PermissionError):
+            with mock.patch.object(os, "kill", side_effect=PermissionError):
                 raised = None
                 try:
                     rig.cleanup(ctx)
@@ -2186,14 +2187,15 @@ settle_timeout = 1
                         'print("q\\t0\\t0\\t1")\n')
                     launcher = (
                         'import runpy, subprocess, sys\nfrom pathlib import Path\nfrom unittest import mock\n'
-                        'script = sys.argv.pop(1)\n'
+                        f'sys.path.insert(0, {str(ROOT / "src")!r})\n'
+                        'sys.argv[0] = "rig"\n'
                         f'completed = Path({str(completed)!r})\n'
                         f'clock = lambda: {observed_at!r} if completed.exists() else 100\n'
                         'with mock.patch("time.monotonic", side_effect=clock):\n'
-                        '    runpy.run_path(script, run_name="__main__")\n')
+                        '    runpy.run_module("rig", run_name="__main__")\n')
                     start = time.monotonic()
                     r = subprocess.run(
-                        [sys.executable, '-c', launcher, str(SRC), 'wait-settle', '--timeout', '2', *flags],
+                        [sys.executable, '-c', launcher, 'wait-settle', '--timeout', '2', *flags],
                         cwd=tree, env=env, capture_output=True, text=True)
                     self.assertLess(time.monotonic() - start, 1.5, r.stdout + r.stderr)
                     if not blocked:
@@ -2260,13 +2262,14 @@ settle_timeout = 1
                     # Load subprocess before replacing the CLI clock, so its timeout clock stays real.
                     launcher = (
                         'import runpy, subprocess, sys\nfrom pathlib import Path\nfrom unittest import mock\n'
-                        'script = sys.argv.pop(1)\n'
+                        f'sys.path.insert(0, {str(ROOT / "src")!r})\n'
+                        'sys.argv[0] = "rig"\n'
                         f'completed = Path({str(completed)!r})\n'
                         f'clock = lambda: {observed_at!r} if completed.exists() else 100\n'
                         'with mock.patch("time.monotonic", side_effect=clock):\n'
-                        '    runpy.run_path(script, run_name="__main__")\n')
+                        '    runpy.run_module("rig", run_name="__main__")\n')
                     r = subprocess.run(
-                        [sys.executable, '-c', launcher, str(SRC), 'wait-settle', '--timeout', '0.75', *flags],
+                        [sys.executable, '-c', launcher, 'wait-settle', '--timeout', '0.75', *flags],
                         cwd=tree, env=self.env, capture_output=True, text=True)
                     self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                     self.assertEqual(r.stdout, '')
