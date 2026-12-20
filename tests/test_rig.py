@@ -1365,6 +1365,25 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(r.stdout)["port"], 18998)
 
+    def test_doctor_reports_bad_status_line_as_failing_probe(self):
+        tree = self.run_checkout()
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+
+        def answer() -> None:
+            with contextlib.suppress(OSError):
+                while True:
+                    conn, _ = server.accept()
+                    with conn:
+                        conn.sendall(b"garbage\r\n\r\n")
+
+        threading.Thread(target=answer, daemon=True).start()
+        self.write_state_file("UP", os.getpid(), port=server.getsockname()[1])
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("doctor probes failed", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
     def test_info_reports_ports_from_state(self):
         tree = self.run_checkout()
         self.write_state_file("UP", None, port=18998)

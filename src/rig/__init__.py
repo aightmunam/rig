@@ -798,7 +798,7 @@ def probe_body(cfg: Config, state: RunState, probe: Probe, ctx: dict[str, str], 
         try:
             with urllib.request.urlopen(request, timeout=5) as response:
                 return response.read().decode("utf-8", "replace")
-        except (urllib.error.URLError, OSError) as e:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             return f"<{e}>"
     argv = [*compose_argv(cfg, f"probe {probe.name}", state.slot), *(expand(t, ctx) for t in probe.cmd)]
     # At least 1 s, so the last probe before the deadline still reports a real body.
