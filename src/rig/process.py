@@ -18,6 +18,20 @@ def run_bounded(argv: list[str], what: str, timeout: float, fix: str, **kwargs) 
         raise RigError(f"{what} timed out after {round(timeout, 1):g} s", fix) from None
 
 
+OUTPUT_TAIL = 2000
+
+
+def exit_text(what: str, r: subprocess.CompletedProcess[str]) -> str:
+    return f"{what} exited {r.returncode}:\n{(r.stdout + r.stderr)[-OUTPUT_TAIL:]}"
+
+
+def run_checked(argv: list[str], what: str, fix: str, **kw) -> subprocess.CompletedProcess[str]:
+    r = subprocess.run(argv, capture_output=True, text=True, **kw)
+    if r.returncode != 0:
+        raise RigError(exit_text(what, r), fix)
+    return r
+
+
 def port_owner(port: int) -> str | None:
     r = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True)
     table = r.stdout.strip()

@@ -11,6 +11,7 @@ from rig.config import Config, Probe, Step, expand
 from rig.context import placeholders, port_vars
 from rig.errors import ConfigError, RigError
 from rig.lanes import Lane, SLOT_STRIDE, slot_ports
+from rig.process import OUTPUT_TAIL
 
 
 def _step_templates(step: Step, key: str) -> list[tuple[str, str]]:
@@ -136,7 +137,7 @@ def deps_problems(cfg: Config, checkout: Checkout, lane: Lane) -> list[str]:
         return [f"deps.check: {shlex.join(argv)} did not start: {e}"]
     if r.returncode == 0:
         return []
-    out = (r.stdout + r.stderr).strip()[-1000:]
+    out = (r.stdout + r.stderr).strip()[-(OUTPUT_TAIL // 2):]
     return [f"deps.check: {shlex.join(argv)} exited {r.returncode} in {cwd}" + (f"\n{out}" if out else "")]
 
 

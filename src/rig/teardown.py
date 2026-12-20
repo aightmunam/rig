@@ -10,7 +10,7 @@ from rig.config import Config
 from rig.context import compose_argv, compose_cmd, compose_env
 from rig.errors import RigError
 from rig.lanes import Lane, Phase, RunState, move, running_setup, stateless_slot
-from rig.process import APP_PID, alive, is_recorded, leads_group, owns_port, recorded_process, run_bounded, stop
+from rig.process import APP_PID, alive, exit_text, is_recorded, leads_group, owns_port, recorded_process, run_bounded, stop
 
 
 COMPOSE_TIMEOUT = 600
@@ -86,7 +86,7 @@ def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
         r = run_bounded(compose_down, "compose down", COMPOSE_TIMEOUT, "check docker, then rig cleanup",
                         env=compose_env(state.ports if state else cfg.ports))
         if r.returncode != 0:
-            raise RigError(f"compose down exited {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}", "fix it, then rig cleanup")
+            raise RigError(exit_text("compose down", r), "fix it, then rig cleanup")
     if state is not None:
         move(state, None)
     shutil.rmtree(run_dir, ignore_errors=True)

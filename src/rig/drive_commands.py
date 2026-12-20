@@ -18,7 +18,7 @@ from rig.context import app_env, compose_argv, compose_env, pick_mode, placehold
 from rig.errors import RigError
 from rig.lanes import RunState, read_state, slot_ports
 from rig.probes import call_headers, header_dict
-from rig.process import tail
+from rig.process import exit_text, run_checked, tail
 
 
 def routes_args(parser: argparse.ArgumentParser) -> None:
@@ -76,8 +76,7 @@ def db(ctx: Ctx) -> Result:
     if state is not None:
         append_proof(state, proof, f"--- sql: {sql}\n{r.stdout}{r.stderr}")
     if r.returncode != 0:
-        raise RigError(f"db step {cfg.db.name} exited {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}",
-                       "fix the SQL, or start the scratch services with rig up")
+        raise RigError(exit_text(f"db step {cfg.db.name}", r), "fix the SQL, or start the scratch services with rig up")
     return Result(0, {"output": r.stdout}, r.stdout.rstrip("\n"))
 
 
@@ -191,7 +190,7 @@ def publish(ctx: Ctx) -> Result:
     if args.proof:
         append_proof(state, args.proof, f"--- publish: {payload}\n{body}\n{r.stdout}{r.stderr}")
     if r.returncode != 0:
-        raise RigError(f"publish step {cfg.publish.name} exited {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}",
+        raise RigError(exit_text(f"publish step {cfg.publish.name}", r),
                        "check publish in rig.toml and the scratch broker with rig doctor")
     return Result(0, {"output": r.stdout}, r.stdout.rstrip("\n"))
 
@@ -221,15 +220,13 @@ def read_queues(ctx: Ctx, deadline: float | None = None) -> list[dict]:
     if timeout is not None and timeout <= 0:
         raise subprocess.TimeoutExpired(argv, timeout)
     try:
-        r = subprocess.run(argv, cwd=expand(cfg.queues.cwd, tctx),
-                           env=app_env(cfg, pick_mode(cfg, state.mode), tctx), capture_output=True, text=True,
-                           timeout=timeout)
+        r = run_checked(argv, f"queues step {cfg.queues.name}",
+                        "check queues in rig.toml and start the scratch services with rig up",
+                        cwd=expand(cfg.queues.cwd, tctx), env=app_env(cfg, pick_mode(cfg, state.mode), tctx),
+                        timeout=timeout)
     except OSError as e:
         raise RigError(f"queues step {cfg.queues.name} could not start: {e}",
                        "fix queues.cmd or queues.cwd in rig.toml and check docker is installed") from e
-    if r.returncode != 0:
-        raise RigError(f"queues step {cfg.queues.name} exited {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}",
-                       "check queues in rig.toml and start the scratch services with rig up")
     return parse_queues(r.stdout)
 
 

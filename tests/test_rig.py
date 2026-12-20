@@ -2201,6 +2201,12 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
                 self.assertEqual(cookies, ['Set-Cookie: <masked>', 'Set-Cookie: <masked>'])
                 self.assertEqual(json.loads(r.stdout)['headers']['Set-Cookie'], '<masked>')
 
+    def test_run_checked_raises_with_output_tail(self):
+        with self.assertRaises(errors.RigError) as caught:
+            process.run_checked(["sh", "-c", "printf '%3000s' x; exit 3"], "demo step", "fix it")
+        self.assertIn("demo step exited 3", caught.exception.msg)
+        self.assertLessEqual(len(caught.exception.msg.split(":\n", 1)[1]), 2000)
+
     def test_parse_queues_reads_rows(self):
         self.assertEqual(drive_commands.parse_queues('a\t0\t1\t1\n'),
                          [{'name': 'a', 'ready': 0, 'unacked': 1, 'consumers': 1}])

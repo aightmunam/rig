@@ -39,7 +39,7 @@ from rig.lanes import (
     write_state,
 )
 from rig.probes import PROBE_TIMEOUT, call_headers, failing_probes, not_ready
-from rig.process import APP_PID, alive, owns_port, port_owner, record_process, run_bounded, run_step, spawn, tail
+from rig.process import APP_PID, alive, exit_text, owns_port, port_owner, record_process, run_bounded, run_step, spawn, tail
 from rig.teardown import COMPOSE_TIMEOUT, evidence_kept, recover, tear_down, teardown_plan
 from rig.validate import check_config, deps_problems, invalid
 
@@ -209,8 +209,7 @@ def start(cfg: Config, lane: Lane, state: RunState, tctx: dict[str, str], env: d
         r = run_bounded(compose_up, "compose up", COMPOSE_TIMEOUT, "check docker and the compose services, then rig up",
                         env=compose_env(state.ports))
         if r.returncode != 0:
-            raise StartFailed(f"compose up exited {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}", "fix it, then rig up",
-                              "compose", r.returncode)
+            raise StartFailed(exit_text("compose up", r), "fix it, then rig up", "compose", r.returncode)
     run_dir = Path(tctx["run"])
     run_dir.mkdir(parents=True, exist_ok=True)
     evidence.mkdir(parents=True, exist_ok=True)
