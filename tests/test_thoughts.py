@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -103,6 +104,10 @@ class ThoughtsTest(unittest.TestCase):
 
     def lines(self, path: Path) -> list[str]:
         return path.read_text().splitlines() if path.exists() else []
+
+    def test_sync_makes_log_dir_private(self):
+        self.sync_ok(Remote(self.tmp / "git").clone("a"))
+        self.assertEqual(stat.S_IMODE((self.tmp / "logs").stat().st_mode), 0o700)
 
     def test_same_note_edit_converges_with_conflict_copy(self):
         remote = Remote(self.tmp / "git")

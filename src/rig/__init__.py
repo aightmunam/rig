@@ -16,6 +16,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -58,6 +59,14 @@ def cache_root() -> Path:
 
 
 MAIN_LANE = "main"
+
+
+def private_dir(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    st = path.stat()
+    if st.st_uid == os.getuid() and stat.S_IMODE(st.st_mode) != 0o700:
+        path.chmod(0o700)
+    return path
 
 
 COMPOSE_TIMEOUT = 600
@@ -1815,6 +1824,8 @@ def main(argv: list[str]) -> int:
         checkout = resolve_checkout(Path.cwd(), os.environ.get("RIG_REPO"))
         config = load_config(verify_root() / checkout.repo)
         lane = current_lane(checkout, args.lane)
+        if args.command.name not in ("check", "info"):
+            private_dir(cache_root() / checkout.repo)
         if args.lane is None and args.command.name not in ("up", "check", "info"):
             check_owner(checkout, Lane(config.repo, lane), args.command.name)
         return emit(args.command.run(Ctx(checkout, config, args, lane)), args.json)

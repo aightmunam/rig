@@ -10,6 +10,7 @@ import math
 import os
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -328,7 +329,10 @@ def acquire(lock, wait: float) -> bool:
 
 
 def sync(s: Settings, message: str | None) -> SyncState:
-    s.log_dir.mkdir(parents=True, exist_ok=True)
+    s.log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    log_stat = s.log_dir.stat()
+    if log_stat.st_uid == os.getuid() and stat.S_IMODE(log_stat.st_mode) != 0o700:
+        s.log_dir.chmod(0o700)
     if not (s.repo / ".git").is_dir():
         return record(s, read_state(s), SyncState(
             time=now(), ok=False, exit_code=1, step=Step.LOCK.value,
