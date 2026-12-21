@@ -34,7 +34,7 @@ from rig.cli import COMMANDS
 GROUPS = {
     "Health and cleanup": ["up", "doctor", "cleanup", "check"],
     "Inspection": ["info", "routes", "db"],
-    "Interaction": ["call", "publish", "wait-settle"],
+    "Interaction": ["call", "run", "publish", "wait-settle"],
     "Streaming": ["logs", "queues"],
 }
 
@@ -131,7 +131,7 @@ class RigTest(unittest.TestCase):
     def test_destructive_commands_have_dry_run(self):
         commands = COMMANDS
         destructive = {name for name, c in commands.items() if c.destructive}
-        self.assertEqual(destructive, {"up", "cleanup", "db", "call", "publish"})
+        self.assertEqual(destructive, {"up", "cleanup", "db", "call", "publish", "run"})
         for name in destructive:
             with self.subTest(name=name):
                 r = run_rig(name, "--help", cwd=self.outside, env=self.env)
@@ -318,6 +318,79 @@ class RigTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         run_dir = self.state_file.parent
         self.assertEqual(r.stdout, f"""seed: cd {run_dir} && python3 -c 'print('"'"'seeded'"'"')'\n""")
+
+    RUN_TOOL = TOOL + 'env = { FOO = "{port.db}" }\n'
+
+    def rig_run_up(self) -> Path:
+        tree = self.worker_checkout(self.RUN_TOOL)
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return tree
+
+    def test_rig_run_appends_proof_and_returns_exit_code(self):
+        tree = self.rig_run_up()
+        r = run_rig("run", "seed", "--", "python3", "-c", "import sys; print('out'); sys.exit(3)", cwd=tree, env=self.env)
+        self.assertEqual((r.returncode, r.stdout), (3, "out\n"), r.stderr)
+        proof = (Path(run_rig("info", "evidence", cwd=tree, env=self.env).stdout.strip()) / "seed.txt").read_text()
+        self.assertEqual(proof.count("""--- run: python3 -c 'import sys; print('"'"'out'"'"'); sys.exit(3)'"""), 1, proof)
+        self.assertEqual(proof.count("out\n"), 1, proof)
+        self.assertEqual(proof.count("EXIT: 3"), 1, proof)
+
+    def test_rig_run_gets_lane_env(self):
+        tree = self.rig_run_up()
+        r = run_rig("run", "e", "--", "sh", "-c", "echo $FOO", cwd=tree, env=self.env)
+        self.assertEqual(r.stdout, "18998\n", r.stderr)
+
+    def test_rig_run_expands_known_placeholders_only(self):
+        tree = self.rig_run_up()
+        r = run_rig("run", "p", "--", "echo", "{tree}", '{"a": 1}', cwd=tree, env=self.env)
+        self.assertEqual(r.stdout, f"{tree.resolve()} {{\"a\": 1}}\n", r.stderr)
+
+    def test_rig_run_cwd_option(self):
+        tree = self.rig_run_up()
+        run_dir = self.state_file.parent
+        r = run_rig("run", "p", "--cwd", "{run}", "--", "pwd", cwd=tree, env=self.env)
+        self.assertEqual(r.stdout, f"{run_dir.resolve()}\n", r.stderr)
+
+    def test_rig_run_dry_run_runs_nothing(self):
+        tree = self.worker_checkout(self.RUN_TOOL)
+        r = run_rig("run", "p", "--dry-run", "--", "touch", "x", cwd=tree, env=self.env)
+        self.assertEqual((r.returncode, r.stdout), (0, f"cd {tree.resolve()} && touch x\n"), r.stderr)
+        self.assertFalse((tree / "x").exists())
+
+    def test_rig_run_needs_up(self):
+        tree = self.worker_checkout(self.RUN_TOOL)
+        r = run_rig("run", "p", "--", "true", cwd=tree, env=self.env)
+        self.assertEqual((r.returncode, r.stderr), (1, "error: no run of demo is up\nfix: rig up\n"), r.stdout)
+
+    def test_rig_run_timeout_stops_group(self):
+        tree = self.rig_run_up()
+        run_dir = self.state_file.parent
+        r = run_rig("run", "t", "--timeout", "1", "--cwd", "{run}", "--",
+                    "sh", "-c", "sleep 30 & echo $! > child.pid; wait", cwd=tree, env=self.env)
+        child = int((run_dir / "child.pid").read_text())
+        self.addCleanup(kill_quietly, child)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("error: run timed out after 1 s", r.stderr)
+        proof = (Path(run_rig("info", "evidence", cwd=tree, env=self.env).stdout.strip()) / "t.txt").read_text()
+        self.assertIn("TIMEOUT after 1 s", proof)
+        deadline = time.monotonic() + 12
+        while process.alive(child) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(process.alive(child))
+
+    def test_rig_run_missing_command_names_fix(self):
+        tree = self.rig_run_up()
+        r = run_rig("run", "m", "--", "/nonexistent/x", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("error: run: /nonexistent/x could not start", r.stderr)
+        self.assertIn("fix: check the command path", r.stderr)
+
+    def test_rig_run_rejects_zero_timeout(self):
+        tree = self.rig_run_up()
+        r = run_rig("run", "z", "--timeout", "0", "--", "true", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("error: run --timeout must be more than 0", r.stderr)
 
     def test_check_log_probe_without_app(self):
         tree = self.worker_checkout(self.TOOL + 'ready = { name = "s", log = "app.log", contains = "x" }\n')

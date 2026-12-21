@@ -6,6 +6,7 @@ import json
 import re
 import shlex
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -14,12 +15,12 @@ from pathlib import Path
 
 from rig.checkout import run_name
 from rig.command import Ctx, Result, lane_slot, require_up
-from rig.config import Config, expand
+from rig.config import Config, expand, expand_known
 from rig.context import app_env, compose_argv, compose_env, pick_mode, placeholders, run_ctx
 from rig.errors import RigError
 from rig.lanes import RunState, read_state, slot_ports
 from rig.probes import HTTP_TIMEOUT, call_headers, header_dict
-from rig.process import exit_text, run_checked, tail
+from rig.process import exit_text, run_checked, stop, tail
 
 
 def routes_args(parser: argparse.ArgumentParser) -> None:
@@ -50,6 +51,58 @@ def call_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("path", type=url_path, help="the path after the base URL, for example /items")
     parser.add_argument("body", nargs="?", help="the request body, sent as application/json")
     parser.add_argument("-H", "--header", type=header_arg, action="append", default=[], help="an extra 'Name: value' header")
+
+
+RUN_TIMEOUT = 600
+
+
+def run_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("proof", type=run_name, help="append the command and its output to evidence/<run>/<proof>.txt")
+    parser.add_argument("--cwd", default="{tree}", help="the working dir; placeholders expand (default: {tree})")
+    parser.add_argument("--timeout", type=float, default=RUN_TIMEOUT, help=f"stop the command after this many seconds (default: {RUN_TIMEOUT})")
+    parser.add_argument("argv", nargs="+", help="the command, after --")
+
+
+def stop_reaping(proc: subprocess.Popen) -> str:
+    stopper = threading.Thread(target=stop, args=(proc.pid, True))
+    stopper.start()
+    output, _ = proc.communicate()
+    stopper.join()
+    return output
+
+
+def run(ctx: Ctx) -> Result:
+    cfg, args = ctx.config, ctx.args
+    if not args.timeout > 0:
+        raise RigError("run --timeout must be more than 0", f"rig run --timeout {RUN_TIMEOUT} <proof> -- <command>")
+    if args.dry_run:
+        tctx = placeholders(cfg, ctx.checkout, ctx.paths, slot=lane_slot(ctx))
+        command = f"cd {expand(args.cwd, tctx)} && {shlex.join(expand_known(t, tctx) for t in args.argv)}"
+        return Result(0, {"commands": [command]}, command)
+    state = require_up(ctx)
+    tctx = run_ctx(cfg, state)
+    argv = [expand_known(t, tctx) for t in args.argv]
+    cwd = expand(args.cwd, tctx)
+    try:
+        proc = subprocess.Popen(argv, cwd=cwd, env=app_env(cfg, pick_mode(cfg, state.mode), tctx), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    except OSError as e:
+        raise RigError(f"run: {argv[0]} could not start: {e.strerror}",
+                       "check the command path, or rig run --dry-run <proof> -- <command> to see the command") from e
+    head = f"--- run: {shlex.join(argv)} (cwd {cwd})\n"
+    try:
+        output, _ = proc.communicate(timeout=args.timeout)
+    except subprocess.TimeoutExpired:
+        output = stop_reaping(proc)
+        append_proof(state, args.proof, f"{head}{output}TIMEOUT after {args.timeout:g} s\n")
+        raise RigError(f"run timed out after {args.timeout:g} s",
+                       "raise --timeout, or rig run --dry-run <proof> -- <command> to see the command") from None
+    except KeyboardInterrupt:
+        stop_reaping(proc)
+        raise
+    code = proc.returncode
+    append_proof(state, args.proof, f"{head}{output}EXIT: {code}\n")
+    return Result(code, {"exit_code": code, "output": output}, output.rstrip("\n"))
 
 
 def append_proof(state: RunState, name: str, text: str) -> None:

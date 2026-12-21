@@ -22,6 +22,8 @@ from rig.drive_commands import (
     queues,
     routes,
     routes_args,
+    run,
+    run_args,
     wait_settle,
     wait_settle_args,
 )
@@ -50,6 +52,8 @@ COMMANDS: dict[str, Command] = {
         Command("call", Group.INTERACT, "Send an HTTP request to the running app and record it as proof. "
                 "Secret-named headers are masked; bodies are stored in clear.",
                 "rig call items POST /items '{\"name\": \"a\"}' -H 'X-Trace: 1'", True, call, call_args),
+        Command("run", Group.INTERACT, "Run a command in the lane env of the running run and record it as proof.",
+                "rig run seed -- python3 manage.py seed", True, run, run_args),
         Command("publish", Group.INTERACT, "Publish one message to the scratch broker.",
                 "rig publish payload.json --proof ev", True, publish, publish_args),
         Command("wait-settle", Group.INTERACT, "Wait until the watched queues are empty.",

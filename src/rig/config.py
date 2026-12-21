@@ -193,6 +193,7 @@ class LogProbe:
 
 Probe = UrlProbe | CmdProbe | HostCmdProbe | LogProbe
 PROBE_KINDS = {"url": UrlProbe, "cmd": CmdProbe, "host_cmd": HostCmdProbe, "log": LogProbe}
+LIST_KINDS = {"cmd", "host_cmd"}
 LOG_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
 
 
@@ -205,7 +206,7 @@ def _probe(value: object, where: str, keys: set[str] = PROBE_KEYS) -> Probe:
         raise ConfigError(f"rig.toml: {where} needs exactly one of {names}", f"keep one of {names} in {where}")
     name = _need(_get(t, "name", f"{where}.name"), str, f"{where}.name", "a string")
     kind = kinds[0]
-    target = _str_list(t[kind], f"{where}.{kind}") if kind in ("cmd", "host_cmd") else _need(t[kind], str, f"{where}.{kind}", "a string")
+    target = _str_list(t[kind], f"{where}.{kind}") if kind in LIST_KINDS else _need(t[kind], str, f"{where}.{kind}", "a string")
     if kind == "log" and not LOG_NAME.fullmatch(target):
         raise ConfigError(f"rig.toml: {where}.log must be a file name in the run dir, got {target!r}",
                           f"write {where}.log as a file name in the run dir, for example app.log")
@@ -343,3 +344,7 @@ def expand(template: str, ctx: dict[str, str]) -> str:
         return ctx[name]
 
     return PLACEHOLDER.sub(value, template)
+
+
+def expand_known(template: str, ctx: dict[str, str]) -> str:
+    return PLACEHOLDER.sub(lambda m: ctx.get(m.group(1), m.group(0)), template)
