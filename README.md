@@ -42,7 +42,7 @@ The other features of rig come from that use:
 
 ## Install
 
-rig needs Python 3.14 or newer. Install it in one of these ways:
+rig needs Python 3.14 or newer, and it runs on macOS and Linux. Install it in one of these ways:
 
 ```sh
 # pipx
@@ -61,7 +61,7 @@ For Home Manager, add the flake input `rig.url = "github:aightmunam/rig/v0.4.0";
 
 This example runs a static site with `python3 -m http.server`. The repo is `~/src/myapp`, and it has a `health.json` file.
 
-1. Write the config. rig reads `~/.agents/verify/<repo>/rig.toml`, where `<repo>` is the dir name of the main checkout:
+1. Write the config. rig reads `~/.agents/verify/<repo>/rig.toml`, where `<repo>` is the dir name of the main checkout. The config lives outside the repo, so you can use rig on a repo without a commit to it, and all worktrees of the repo share one config. Set `RIG_VERIFY_DIR` to keep the configs in another dir:
 
    ```toml
    # ~/.agents/verify/myapp/rig.toml
@@ -192,6 +192,10 @@ To run the tests against a Nix build, build it and set `RIG_BIN`:
 nix build
 RIG_BIN=$PWD/result/bin/rig python3 -m unittest discover -s tests -t . -v
 ```
+
+## Contributing
+
+rig is a personal tool that I share as is. Bug reports and small fixes are welcome as issues and pull requests. Open an issue before you start a large change. [AGENTS.md](AGENTS.md) describes the code map and the rules of the code.
 
 ## License
 
