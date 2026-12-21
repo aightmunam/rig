@@ -71,11 +71,39 @@ Some tests assert the full error text. When you change an error text, change its
 
 ## Release a version
 
-1. Set the same version in `flake.nix` (`version`), `pyproject.toml` (`version`) and the 3 install lines of `README.md` (`vX.Y.Z`).
-2. Commit with the subject `Release X.Y.Z`.
-3. Tag the commit `vX.Y.Z`, then push `main` and the tag. Get the user's OK before the push to `main`.
-4. Update each downstream pin, for example a home-manager flake input, to the new tag.
-5. Run `gh release create vX.Y.Z --title X.Y.Z --notes-file <notes>`. The notes list the changes that a user sees, one line each.
+### Pick the version
+
+rig uses `MAJOR.MINOR.PATCH`. While the major version is `0`:
+
+- Raise `MINOR` for a new command, flag, config key or app shape, and for a change that breaks a config or the run state.
+- Raise `PATCH` for a fix or a docs change only.
+
+### Release steps
+
+1. Run the full suite on the release tree. It must print `OK`.
+2. Set the same version in `flake.nix` (`version`), `pyproject.toml` (`version`) and the 3 install lines of `README.md` (`vX.Y.Z`).
+3. Commit with the subject `Release X.Y.Z`.
+4. Tag the commit `vX.Y.Z`, then push `main` and the tag. Get the user's OK before the push to `main`.
+5. Wait for the `test` workflow on the release commit to pass.
+6. Run `nix build "git+ssh://git@github.com/aightmunam/rig?ref=refs/tags/vX.Y.Z"`, then run `result/bin/rig --help`.
+7. Write the release notes (see below) in a file outside the repo.
+8. Run `gh release create vX.Y.Z --title X.Y.Z --notes-file <notes> --verify-tag`.
+9. Update each downstream pin, for example a home-manager flake input, to the new tag.
+
+### Write the release notes
+
+- Start with one sentence that says what the release lets a user do.
+- Use these sections, in this order. Leave out a section that is empty.
+  - `## Added`: new commands, flags, config keys, probe kinds and app shapes.
+  - `## Changed`: a change to a behavior that the last release had.
+  - `## Fixed`: a bug of the last release that this release fixes.
+  - `## Compatibility`: say if a config or the run state of the last release still works. Give the steps to move to the new release when it does not.
+- Write one line for each change. Name the command, the flag or the config key in backticks.
+- List only what a user sees. Leave out refactors, tests and changes to `AGENTS.md`.
+- Put a feature that is new in this release under `Added`, also its details. Do not put it under `Changed`.
+- Read `git log vPREV..vX.Y.Z` to find each change. Check each line against the code or the docs of the tag before you publish.
+- Link a docs page at the tag, for example `https://github.com/aightmunam/rig/blob/vX.Y.Z/docs/config.md`, not at `main`.
+- To fix the notes after you publish, run `gh release edit vX.Y.Z --notes-file <notes>`.
 
 ## Write commits
 
