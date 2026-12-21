@@ -63,7 +63,7 @@ Some tests assert the full error text. When you change an error text, change its
 
 ## Rules
 
-- Use only the Python standard library. `pyproject.toml` has `dependencies = []`, and Python 3.11 is the minimum.
+- Use only the Python standard library. `pyproject.toml` has `dependencies = []`, and Python 3.14 is the minimum.
 - Never stop a process or a compose project that rig did not start. rig compares the recorded process start time before it stops a pid.
 - Never read or write the run files of another lane. A lane owns its files under `~/.cache/rig/<repo>/`.
 - Do not read `.env` files.

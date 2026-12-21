@@ -58,7 +58,7 @@ Known limits:
 
 ## Install
 
-rig needs Python 3.11 or newer and only the standard library.
+rig needs Python 3.14 or newer and only the standard library.
 Pick one of these ways to install it:
 
 - With Nix: `nix profile install github:aightmunam/rig/v0.3.0`.
