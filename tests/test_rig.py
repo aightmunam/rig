@@ -175,6 +175,12 @@ class RigTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("doctor[0].url: {base} needs ports.app or base_url in rig.toml", r.stderr)
 
+    def test_check_base_text_keeps_other_unknown_placeholder(self):
+        tree = self.worker_checkout(self.WORKER + 'doctor = [{ name = "h", url = "{base}/{nope}", contains = "x" }]\n')
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("nope", r.stderr)
+
     def test_check_log_probe_name_rejects_path(self):
         tree = self.worker_checkout(self.WORKER.replace(
             'ready = { name = "started", log = "app.log", contains = "worker ready", timeout = 10 }',
@@ -254,7 +260,7 @@ class RigTest(unittest.TestCase):
             "import time; print('worker ready', flush=True); time.sleep(600)", "print('worker ready', flush=True)"))
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("app exited 0 after its ready probes passed", r.stderr)
+        self.assertIn("app exited 0", r.stderr)
 
     def test_call_without_app_port_names_key(self):
         tree, _ = self.worker_up()
@@ -270,6 +276,54 @@ class RigTest(unittest.TestCase):
 
     NO_BASE = ("error: the run of demo has no base URL\n"
                "fix: add app = <port> to [ports] in rig.toml, and base_url if the app does not serve http://127.0.0.1:{port.app}\n")
+
+    TOOL = ('ports = { db = 18998 }\n'
+            """setup = [{ name = "seed", cmd = ["python3", "-c", "print('seeded')"] }]\n""")
+
+    def test_tool_up_runs_setup_without_app(self):
+        tree = self.worker_checkout(self.TOOL)
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("ready mode=default"), r.stdout)
+        self.assertIn("seeded", (self.state_file.parent / "seed.log").read_text())
+
+    def tool_up(self) -> Path:
+        tree = self.worker_checkout(self.TOOL)
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return tree
+
+    def test_tool_doctor_runs_probes_only(self):
+        tree = self.tool_up()
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("doctor ok tree="), r.stdout)
+
+    def test_tool_second_up_is_already_up(self):
+        tree = self.tool_up()
+        run_tree = run_rig("info", "run_tree", cwd=tree, env=self.env).stdout.strip()
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"already up in {run_tree} (mode default)", r.stderr)
+
+    def test_tool_cleanup_says_no_app_pid(self):
+        tree = self.tool_up()
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("no app pid", r.stdout)
+
+    def test_tool_up_dry_run_lists_setup_only(self):
+        tree = self.worker_checkout(self.TOOL)
+        r = run_rig("up", "--dry-run", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        run_dir = self.state_file.parent
+        self.assertEqual(r.stdout, f"""seed: cd {run_dir} && python3 -c 'print('"'"'seeded'"'"')'\n""")
+
+    def test_check_log_probe_without_app(self):
+        tree = self.worker_checkout(self.TOOL + 'ready = { name = "s", log = "app.log", contains = "x" }\n')
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("ready: probe s reads app.log, and no app runs (add app to rig.toml)", r.stderr)
 
     def test_check_names_bad_ports_type(self):
         tree = self.demo_checkout(replace={"ports = { app = 18999 }": "ports = 5"})

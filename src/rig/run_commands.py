@@ -167,11 +167,12 @@ class LaunchPlan:
     env: dict[str, str]
     compose_up: list[str] | None
     setup: list[tuple[Step, list[str], str]]
-    app: tuple[Step, list[str], str]
+    app: tuple[Step, list[str], str] | None
 
     def lines(self) -> list[str]:
         return ([f"compose: {shlex.join(self.compose_up)}"] if self.compose_up else []) + [
-            f"{s.name}: cd {shlex.quote(cwd)} && {shlex.join(argv)}" for s, argv, cwd in (*self.setup, self.app)
+            f"{s.name}: cd {shlex.quote(cwd)} && {shlex.join(argv)}"
+            for s, argv, cwd in (*self.setup, *([self.app] if self.app else []))
         ]
 
 
@@ -181,8 +182,12 @@ def launch(cfg: Config, checkout: Checkout, lane: Lane, state: RunState, prepare
     subs = {**base, "mode": mode.name, "evidence": state.evidence}
     compose_up = [*compose_argv(cfg, "up", state.slot), "up", "-d", "--wait", "--wait-timeout", str(cfg.ready_timeout),
                   *cfg.compose_services] if cfg.compose_project else None
-    *setup, app = [(s, [expand(t, subs) for t in s.cmd], expand(s.cwd, subs)) for s in (*cfg.setup, mode.app or cfg.app)]
-    return LaunchPlan(base, subs, app_env(cfg, mode, subs), compose_up, setup, app)
+    def resolved(s: Step) -> tuple[Step, list[str], str]:
+        return s, [expand(t, subs) for t in s.cmd], expand(s.cwd, subs)
+
+    app = mode.app or cfg.app
+    return LaunchPlan(base, subs, app_env(cfg, mode, subs), compose_up, [resolved(s) for s in cfg.setup],
+                      resolved(app) if app else None)
 
 
 def up_dry_run(cfg: Config, plan: LaunchPlan) -> Result:
@@ -241,10 +246,13 @@ def start(cfg: Config, lane: Lane, state: RunState, plan: LaunchPlan, run: str) 
     run_dir.mkdir(parents=True, exist_ok=True)
     link_latest(Path(state.evidence), run)
     run_setup(plan, run_dir)
-    proc, state = spawn_app(plan, lane, state)
-    wait_ready(cfg, state, proc, plan)
+    if plan.app is None:
+        wait_probes(cfg, state, plan)
+    else:
+        proc, state = spawn_app(plan, lane, state)
+        wait_ready(cfg, state, proc, plan)
     state = mark_up(lane, state)
-    data = {"pid": proc.pid, "base": state.base, "mode": state.mode, "evidence": state.evidence}
+    data = {"pid": state.pid, "base": state.base, "mode": state.mode, "evidence": state.evidence}
     return Result(0, data, "ready " + fields_text(data, data))
 
 
@@ -290,6 +298,16 @@ def spawn_app(plan: LaunchPlan, lane: Lane, state: RunState) -> tuple[subprocess
     return proc, state
 
 
+def wait_probes(cfg: Config, state: RunState, plan: LaunchPlan) -> None:
+    deadline = time.monotonic() + cfg.ready_timeout
+    headers = call_headers(cfg, plan.subs, deadline - time.monotonic())
+    while failing := not_ready(cfg, state, plan.subs, headers, deadline):
+        if time.monotonic() >= deadline:
+            raise StartFailed(f"not ready after {cfg.ready_timeout}s, failing: {failing}",
+                              f"read the logs in {plan.subs['run']}, then rig up", "ready")
+        time.sleep(1)
+
+
 def wait_ready(cfg: Config, state: RunState, proc: subprocess.Popen, plan: LaunchPlan) -> None:
     app, app_log = plan.app[0], Path(plan.subs["run"]) / "app.log"
     deadline = time.monotonic() + cfg.ready_timeout
@@ -333,7 +351,7 @@ def doctor(ctx: Ctx) -> Result:
                        "wait for rig up to finish")
     state = require_up(ctx)
     port = state.ports.get("app")
-    if state.pid is None or not alive(state.pid):
+    if state.shape is not AppShape.TOOL and (state.pid is None or not alive(state.pid)):
         raise RigError(f"app pid {state.pid} is not running", "read run/app.log, then rig cleanup and rig up")
     if state.shape is AppShape.SERVER and not owns_port(state.pid, port):
         raise RigError(f"port {port} is not owned by app pid {state.pid}:\n{port_owner(port)}", "rig cleanup, then rig up")

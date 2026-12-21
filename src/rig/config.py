@@ -80,7 +80,7 @@ class Config:
     compose_services: tuple[str, ...]
     env: dict[str, str]
     setup: tuple[Step, ...]
-    app: Step
+    app: Step | None
     ready: tuple[Probe, ...]
     ready_timeout: int
     doctor: tuple[Probe, ...]
@@ -289,7 +289,7 @@ def _config(skill_dir: Path, data: dict) -> Config:
         compose_services=compose_services,
         env=_env(t.get("env", {}), "env"),
         setup=tuple(_step(v, f"setup[{i}]") for i, v in enumerate(_list(t.get("setup", []), "setup"))),
-        app=_step(_get(t, "app", "app"), "app"),
+        app=_step(t["app"], "app") if "app" in t else None,
         ready=ready,
         ready_timeout=ready_timeout,
         doctor=tuple(_probe(v, f"doctor[{i}]") for i, v in enumerate(_list(t.get("doctor", []), "doctor"))),

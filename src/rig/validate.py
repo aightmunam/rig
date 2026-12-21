@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import get_args
 
 from rig.checkout import Checkout
-from rig.config import MAX_PORT, AppShape, Config, Mode, Probe, Step, app_shape, expand
+from rig.config import MAX_PORT, AppShape, Config, LogProbe, Mode, Probe, Step, app_shape, expand
 from rig.context import placeholders, port_vars
 from rig.errors import ConfigError, RigError
 from rig.lanes import Lane, SLOT_STRIDE, slot_ports
@@ -114,9 +114,12 @@ def cross_key_problems(cfg: Config) -> list[str]:
     apps = [cfg.app, *(m.app for m in cfg.modes.values() if m.app)]
     if not cfg.ready and any(app_shape(app, cfg.ports) is AppShape.WORKER for app in apps):
         problems.append("ready: an app without ports.app needs a ready probe, for example a log probe")
+    kinds = (("ready", cfg.ready), ("doctor", cfg.doctor))
+    if not any(apps):
+        problems += [f"{kind}: probe {p.name} reads app.log, and no app runs (add app to rig.toml)"
+                     for kind, probes in kinds for p in probes if isinstance(p, LogProbe) and p.log == "app.log"]
     return problems + [f"{kind}[{i}]: {problem}"
-                       for kind, probes in (("ready", cfg.ready), ("doctor", cfg.doctor))
-                       for i, p in enumerate(probes) for problem in p.problems(cfg)]
+                       for kind, probes in kinds for i, p in enumerate(probes) for problem in p.problems(cfg)]
 
 
 def deps_template_problems(cfg: Config, subs: dict[str, str]) -> list[str]:
@@ -135,10 +138,14 @@ def template_problems(cfg: Config, subs: dict[str, str]) -> list[str]:
     problems = []
     for key, template in templates(cfg):
         try:
-            text = expand(template, subs)
+            expand(template, {"base": "", **subs})
         except ConfigError as e:
-            no_base = "{base}" in template and "base" not in subs
-            problems.append(f"{key}: {{base}} needs ports.app or base_url in rig.toml" if no_base else f"{key}: {e.msg}")
+            problems.append(f"{key}: {e.msg}")
+            continue
+        try:
+            text = expand(template, subs)
+        except ConfigError:
+            problems.append(f"{key}: {{base}} needs ports.app or base_url in rig.toml")
             continue
         problems += [f"{key}: {p}" for p in url_problems(text)]
         if "{skill}" in template and not Path(text).exists():
