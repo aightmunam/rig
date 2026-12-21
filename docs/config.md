@@ -1,0 +1,130 @@
+# rig.toml reference
+
+rig reads `<verify root>/<repo>/rig.toml`. The verify root is `~/.agents/verify`, or the value of `RIG_VERIFY_DIR`. `<repo>` is the dir name of the main checkout, so all worktrees of a repo share one `rig.toml`.
+
+Run `rig check` after each change. It reports unknown keys, wrong types, unknown placeholders and URLs whose host is not `127.0.0.1` or `localhost`.
+
+## Example
+
+```toml
+venv = ".venv"
+ports = { app = 18000, db = 18332 }
+compose = { project = "myapp", file = "compose.yml", services = ["db"] }
+env = { DATABASE_URL = "postgresql://app:app@127.0.0.1:{port.db}/app" }
+setup = [{ name = "migrate", cmd = ["{venv}/bin/python", "manage.py", "migrate"], cwd = "{tree}" }]
+app = { name = "web", cmd = ["{venv}/bin/python", "manage.py", "runserver", "127.0.0.1:{port.app}"], cwd = "{tree}" }
+ready = { name = "health", url = "{base}/health", contains = "ok", timeout = 60 }
+doctor = [{ name = "health", url = "{base}/health", contains = "ok" }]
+db = { name = "psql", cmd = ["exec", "-T", "db", "psql", "-U", "app", "-c"] }
+```
+
+## Keys
+
+A `rig.toml` must have `ports` and `app`. All other keys are optional.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `ports` | table of name to integer | (required) | The ports of the run. It must have `app`. |
+| `app` | step | (required) | The app process. `up` starts it and `cleanup` stops it. |
+| `base_url` | string | `"http://127.0.0.1:{port.app}"` | The base URL of the app. It is the `{base}` placeholder. |
+| `venv` | string | none | The Python venv, as a path relative to the checkout. The value `"poetry"` asks `poetry env info -p` for the path. |
+| `compose` | table | none | The Docker Compose project. See [Compose](#compose). |
+| `env` | table of name to string | `{}` | Env vars for the setup steps, the app and the `publish` step. These steps get only `HOME`, `PATH` and these vars. |
+| `setup` | list of steps | `[]` | Steps that `up` runs in order before it starts the app. |
+| `ready` | probe, or list of probes | `[]` | The probes that `up` waits for. |
+| `doctor` | list of probes | `[]` | The probes of `rig doctor`. |
+| `modes` | table of modes | one mode, `default` | See [Modes](#modes). |
+| `default_mode` | string | `"default"` | The mode of `up` without `--mode`. |
+| `openapi` | string | `"/openapi.json"` | The path of the OpenAPI document that `rig routes` reads. |
+| `db` | step | none | The step of `rig db`. |
+| `publish` | step | none | The step of `rig publish`. |
+| `queues` | step | none | The step of `rig queues` and `rig wait-settle`. |
+| `settle_queues` | list of strings | `[]` | The queues that `rig wait-settle` waits for. |
+| `settle_timeout` | integer | `10` | The seconds that `rig wait-settle` waits. |
+| `call` | table | none | `call.header_cmd`: a command whose output lines are `Name: value` headers for `rig call` and the probes. |
+| `deps` | table | none | See [Dependencies](#dependencies). |
+| `max_runs` | integer, `1` or more | `4` | The number of lanes that can be up at once. See [lanes.md](lanes.md). |
+
+## Steps
+
+A step is a table with these keys:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `name` | string | (required) | The name in the logs and the errors. |
+| `cmd` | list of strings | (required) | The argv. rig runs it without a shell. |
+| `cwd` | string | `"{run}"` | The working dir. |
+
+These steps run inside the compose project. rig puts `docker compose -p <project> -f <file>` before `cmd`:
+
+- `db`. rig adds the SQL as the last argument.
+- `queues`. The output must have one tab-separated row for each queue: `name`, `messages_ready`, `messages_unacknowledged` and `consumers`.
+
+The `publish` step runs on the host. rig adds the path of the payload file as the last argument.
+
+rig puts a placeholder value into `cmd` as it is. A `["sh", "-c", "..."]` step must quote `{tree}` and the other paths itself.
+
+## Probes
+
+A probe is a table with `name`, `contains`, and either `url` or `cmd`. The probe passes when the response body or the command output contains the `contains` string.
+
+- A `url` probe sends a GET request. The host must be `127.0.0.1` or `localhost`.
+- A `cmd` probe runs in the compose project, as the `db` step does.
+
+When `ready` is one table, it can also have `timeout`, in seconds. The default is `60`.
+
+## Placeholders
+
+rig expands these placeholders in commands, URLs, `cwd` and `env` values:
+
+| Placeholder | Value |
+|---|---|
+| `{tree}` | The checkout dir. |
+| `{skill}` | The dir of `rig.toml`. |
+| `{run}` | The run dir of the lane. |
+| `{evidence}` | The evidence dir of the run. |
+| `{mode}` | The mode of the run. |
+| `{base}` | The expanded `base_url`. |
+| `{port.<key>}` | The port of `<key>` in `ports`, for the slot of the lane. |
+| `{compose.project}` | The compose project of the lane. It exists only with `compose`. |
+| `{venv}` | The venv dir. It exists only with `venv`. |
+
+## Compose
+
+| Key | Type | Meaning |
+|---|---|---|
+| `project` | string | The compose project name. Slot `0` uses `<project>`, and slot `S` above `0` uses `<project>-S`. |
+| `file` | string | The compose file, as a path relative to the dir of `rig.toml`. |
+| `services` | list of strings | The services that `up` starts. An empty list starts all services. |
+
+A `compose` table must have `project` and `file`. `up` runs `docker compose up -d --wait` before the setup steps. It passes each port to compose as `VERIFY_<KEY>_PORT`, so write host ports in the compose file as `"127.0.0.1:${VERIFY_DB_PORT:-18332}:5432"`.
+
+## Modes
+
+A mode changes the env or the app of a run. Pick a mode with `rig up --mode NAME`.
+
+```toml
+default_mode = "fake"
+
+[modes.fake]
+env = { PAYMENTS_URL = "http://127.0.0.1:{port.app}/fake-payments" }
+
+[modes.real]
+env = { PAYMENTS_URL = false }
+app = { name = "web", cmd = ["{venv}/bin/python", "manage.py", "runserver", "127.0.0.1:{port.app}"], cwd = "{tree}" }
+```
+
+- `env` adds vars to the top-level `env`, or replaces them. `NAME = false` removes `NAME`.
+- `app` replaces the top-level `app`.
+
+## Dependencies
+
+`deps` keeps the dependencies of the checkout in sync:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `check` | list of strings | (required) | A command that exits `0` when the dependencies are in sync. |
+| `sync` | list of strings | (required) | A command that installs the dependencies. |
+| `cwd` | string | `"{tree}"` | The working dir of both commands. |
+
+`up` runs `check`. When `check` fails, `up` runs `sync`, then runs `check` again.

@@ -1,13 +1,128 @@
 # rig
 
-rig is a personal dev toolbox. `rig up` and its siblings launch, drive and check one local scratch instance of the app in a checkout. `rig thoughts` links, syncs and checks the `~/thoughts` notes repo.
+Start, drive and check a scratch copy of your app from the command line.
 
-Each repo keeps its recipe in `~/.agents/verify/<repo>/rig.toml`.
-Run `rig --help` for the commands and `rig <command> --help` for an example of each.
+rig reads one `rig.toml` for each repo. The file says how to start the app, its scratch services and its probes. Then `rig up` starts the app, `rig call` and `rig db` drive it, and `rig cleanup` stops it. rig can save each request and query as evidence. Each git worktree gets its own ports, so several branches can run at once.
 
-## Thoughts
+```console
+$ rig up
+ready pid=37805 base=http://127.0.0.1:18777 mode=default evidence=~/.cache/rig/myapp/evidence/20261221T125355
+$ rig doctor
+doctor ok pid=37805 port=18777 tree=~/src/myapp branch=main head=4585812 mode=default health=ok
+$ rig call health GET /health.json
+{"status": "ok"}
+$ rig cleanup
+stop pid 37805
+```
 
-`rig thoughts` keeps the notes of each checkout in one git repo, `~/thoughts`.
+rig also has `rig thoughts`, which keeps the `thoughts/` notes of each checkout in one git repo.
+
+## Features
+
+- **One command to start.** `rig up` starts the Docker Compose services, runs the setup steps, starts the app and waits until it is ready.
+- **Evidence.** `rig call`, `rig db` and `rig publish` add each exchange to a proof file in the evidence dir of the run.
+- **Parallel worktrees.** Each worktree runs in its own lane, with its own ports and its own compose project.
+- **Safe stop.** `rig cleanup` stops only the processes and the compose project that rig started.
+- **Local only.** `rig check` rejects a URL whose host is not `127.0.0.1` or `localhost`.
+- **Scripts and agents.** Add `--json` to any command for machine-readable output. Each error prints a `fix:` line with the next command.
+- **No dependencies.** rig uses only the Python standard library.
+
+## Install
+
+rig needs Python 3.14 or newer. Install it in one of these ways:
+
+```sh
+# pipx
+pipx install git+https://github.com/aightmunam/rig@v0.3.0
+
+# Nix
+nix profile install github:aightmunam/rig/v0.3.0
+```
+
+For Home Manager, add the flake input `rig.url = "github:aightmunam/rig/v0.3.0";`, then add `inputs.rig.packages.${system}.default` to `home.packages`.
+
+> [!NOTE]
+> `pkgs.rig` in nixpkgs is a different tool with the same name.
+
+## Quick start
+
+This example runs a static site with `python3 -m http.server`. The repo is `~/src/myapp`, and it has a `health.json` file.
+
+1. Write the config. rig reads `~/.agents/verify/<repo>/rig.toml`, where `<repo>` is the dir name of the main checkout:
+
+   ```toml
+   # ~/.agents/verify/myapp/rig.toml
+   ports = { app = 18777 }
+   app = { name = "web", cmd = ["python3", "-m", "http.server", "{port.app}", "--bind", "127.0.0.1"], cwd = "{tree}" }
+   ready = { name = "health", url = "{base}/health.json", contains = "ok" }
+   doctor = [{ name = "health", url = "{base}/health.json", contains = "\"ok\"" }]
+   ```
+
+2. Check the config from the checkout:
+
+   ```console
+   $ cd ~/src/myapp
+   $ rig check
+   ok myapp
+   ```
+
+3. Start the app, then send a request to it:
+
+   ```sh
+   rig up --run first
+   rig call health GET /health.json
+   ```
+
+   `rig call` adds the request and the response to `evidence/first/health.txt`. Run `rig info evidence` to print the full path.
+
+4. Stop the app:
+
+   ```console
+   $ rig cleanup
+   stop pid 37805
+   evidence kept at ~/.cache/rig/myapp/evidence/first
+   ```
+
+See [docs/config.md](docs/config.md) for the compose services, setup steps, modes and the other keys.
+
+## Commands
+
+Run `rig <command> --help` for the options and an example of each command.
+
+| Command | Does |
+|---|---|
+| `rig check` | Check `rig.toml`: keys, placeholders and local hosts only. |
+| `rig up` | Start the scratch services and the app, then wait until it is ready. |
+| `rig doctor` | Check that the running app answers its doctor probes. |
+| `rig cleanup` | Stop the app and the scratch services. Keep the evidence. |
+| `rig info [field]` | Show the checkout, the run state, the ports and the evidence dir. |
+| `rig call <proof> <method> <path> [body]` | Send an HTTP request to the app and record it as proof. |
+| `rig routes` | List the HTTP routes from the OpenAPI document. |
+| `rig db <sql>` | Run SQL in the scratch database service. |
+| `rig publish <file>` | Publish one message to the scratch broker. |
+| `rig queues` | List the broker queues and their message counts. |
+| `rig wait-settle` | Wait until the watched queues are empty. |
+| `rig logs` | Print the app log of the current run. |
+| `rig thoughts` | Link, sync and check the `~/thoughts` notes repo. |
+
+`rig up`, `rig call`, `rig db`, `rig publish` and `rig cleanup` take `--dry-run`, which prints what would run and runs nothing.
+
+## Run several worktrees at once
+
+Each worktree of a repo runs in its own lane. The main checkout uses the lane `main`, and a worktree uses its git worktree id. Run `rig info lane` to print the lane name.
+
+```sh
+cd ~/src/myapp && rig up              # lane main, port 18777
+cd ~/wt/myapp/feature && rig up       # lane feature, port 19777
+```
+
+Each lane gets its own ports, compose project, run files and evidence. `max_runs` in `rig.toml` sets how many lanes can be up at once. The default is `4`.
+
+See [docs/lanes.md](docs/lanes.md) for the lane names, the port slots and the compose rules.
+
+## Keep notes with `rig thoughts`
+
+`rig thoughts` links the `thoughts/` dir of each checkout into one git repo, `~/thoughts`, and syncs it.
 
 ```sh
 rig thoughts init      # link thoughts/ of this checkout to ~/thoughts
@@ -15,84 +130,39 @@ rig thoughts sync      # commit, merge and push ~/thoughts
 rig thoughts status    # check the links of this checkout and the last sync
 ```
 
-See [docs/thoughts.md](docs/thoughts.md) for the links that `init` makes, how `sync` handles conflicts, and the env vars.
+See [docs/thoughts.md](docs/thoughts.md) for the links, the conflict handling and the env vars.
 
-## Lanes
+## Environment variables
 
-A lane is one run identity of a repo. Each worktree of a repo can have its own run up at the same time.
+| Variable | Default | Sets |
+|---|---|---|
+| `RIG_VERIFY_DIR` | `~/.agents/verify` | The dir of the per-repo `rig.toml` files. |
+| `RIG_CACHE_DIR` | `~/.cache/rig` | The dir of the run state, the logs and the evidence. |
+| `RIG_DOCKER` | `docker` | The Docker binary for compose commands. |
+| `RIG_THOUGHTS_REPO` | `~/thoughts` | The notes repo of `rig thoughts`. |
+| `RIG_THOUGHTS_LOG_DIR` | `~/Library/Logs/rig` | The log dir of `rig thoughts`. |
 
-- The main checkout uses lane `main`. A worktree uses git's worktree id as the lane name. The id is the worktree dir name. When two worktrees share a dir name (`~/wt/rig/x` and `~/wt/rig/review/x`), git adds a number to the second id, so the lanes are `x` and `x1`. The id stays the same after `git worktree move`.
-- Run `rig info lane` to read the lane name. Do not guess it from the dir name.
-- Two clones of one repo (each with its own `.git`) both use lane `main`. To run both at once, pass `--lane NAME` to each `rig` command in the second clone.
-- `doctor`, `cleanup` and the other run commands stop with `lane L of R belongs to <tree>` when another checkout ran `up` for that lane. The error prints the command with `--lane` that acts on that run.
-- Pass `--lane NAME` to any command to pick a lane yourself.
-- `max_runs` in `rig.toml` caps the lanes of a repo that are up at once. The default is `4`. It must be `1` or more.
-- When live lanes hold all slots, `up` stops with `max_runs N reached`. Run `rig cleanup --lane <name>`, or raise `max_runs`.
-- `cleanup` stops with `still starting` while `up` of that lane runs. Wait for `up`, or stop its pid.
-- After a crash of `up`, `cleanup` (and the next `up`) stops the setup step that still runs, with its whole process group.
-- rig records the start time of each process that it starts in `run/app.pid` and `run/setup.pid`. `cleanup` stops a recorded pid only while the same process still has it. It prints `skip pid N: another process has this pid now` when the OS gave the pid to another process.
+## Development
 
-Each lane keeps its own files under `~/.cache/rig` (`RIG_CACHE_DIR`):
-
-| Lane | Files |
-|---|---|
-| `main` | `<repo>/run`, `<repo>/evidence`, `<repo>/start.lock` |
-| other | `<repo>/lanes/<name>/run`, `<repo>/lanes/<name>/evidence`, `<repo>/lanes/<name>/start.lock` |
-
-`up` gives each lane a slot from `0` to `max_runs - 1`. Slot `S` uses port `port + S * 1000` for each key in `ports`, and the compose project `<project>-S` (slot `0` keeps `<project>`). rig passes each slot port to compose as `VERIFY_<KEY>_PORT`.
-
-When `max_runs` is more than `1`, `rig check` also reports:
-
-- A slot port above `65535`.
-- `ports` that span `1000` or more, so that two slots can share a port.
-- A fixed host port in the compose file. Write `"127.0.0.1:${VERIFY_DB_PORT:-18332}:5432"`, not `"127.0.0.1:18332:5432"`.
-- A `container_name` in the compose file.
-- A `VERIFY_<KEY>_PORT` in the compose file that has no key in `ports`.
-
-`up` does not run these checks, so slot `0` runs as before.
-
-Known limits:
-
-- `up --dry-run` shows the slot `0` project and ports in every lane.
-- A bad state file in another lane stops `up` until you run `rig cleanup --lane <name>`.
-
-## Install
-
-rig needs Python 3.14 or newer and only the standard library.
-Pick one of these ways to install it:
-
-- With Nix: `nix profile install github:aightmunam/rig/v0.3.0`.
-- With pipx: `pipx install git+https://github.com/aightmunam/rig@v0.3.0`.
-- With Home Manager: add the flake input `rig.url = "github:aightmunam/rig/v0.3.0";`, then add `inputs.rig.packages.${system}.default` to `home.packages`.
-
-Do not use `pkgs.rig` from nixpkgs. It is a different tool with the same name.
-
-## Defaults
-
-Set these env vars to change where rig reads and writes:
-
-- `RIG_VERIFY_DIR`: the dir of the per-repo `rig.toml` recipes. The default is `~/.agents/verify`.
-- `RIG_CACHE_DIR`: the dir of run state, logs and evidence. The default is `~/.cache/rig`.
-- `RIG_THOUGHTS_REPO`: the notes repo of `rig thoughts`. The default is `~/thoughts`.
-- `RIG_THOUGHTS_LOG_DIR`: the log dir of `rig thoughts`. The default is `~/Library/Logs/rig`.
-
-rig puts placeholder values into a command as they are, so a `["sh", "-c", "..."]` recipe must quote `{tree}` and other paths itself.
-
-## Build
+Run rig from a checkout:
 
 ```sh
-nix build
-./result/bin/rig --help
+PYTHONPATH=src python3 -m rig --help
 ```
 
-## Test
+Run the tests:
 
 ```sh
 python3 -m unittest discover -s tests -t . -v
 ```
 
-To run the suite against a built rig, set `RIG_BIN`:
+To run the tests against a Nix build, build it and set `RIG_BIN`:
 
 ```sh
+nix build
 RIG_BIN=$PWD/result/bin/rig python3 -m unittest discover -s tests -t . -v
 ```
+
+## License
+
+[MIT](LICENSE)
