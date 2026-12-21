@@ -1,5 +1,5 @@
 {
-  description = "Personal dev toolbox: app verify runs and the thoughts notes repo.";
+  description = "Start, drive and check a scratch copy of your app from the command line";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
@@ -18,7 +18,7 @@
           build-system = [ pkgs.python3Packages.setuptools ];
           doCheck = false;
           meta = {
-            description = "Personal dev toolbox: app verify runs and the thoughts notes repo.";
+            description = "Start, drive and check a scratch copy of your app from the command line";
             homepage = "https://github.com/aightmunam/rig";
             license = pkgs.lib.licenses.mit;
             mainProgram = "rig";
