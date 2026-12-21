@@ -42,7 +42,7 @@ The modules of `src/rig/`, in import order:
 9. `teardown.py`: `teardown_plan`, `tear_down`, `recover` and the evidence dir.
 10. `command.py`: `Result`, `emit`, `Group`, `Ctx`, `Command`, and the owner and run checks.
 11. `run_commands.py`: `check`, `up`, `doctor`, `cleanup` and `info`.
-12. `drive_commands.py`: `db`, `call`, `routes`, `publish`, `queues`, `wait-settle` and `logs`.
+12. `drive_commands.py`: `db`, `call`, `run`, `routes`, `publish`, `queues`, `wait-settle` and `logs`.
 13. `cli.py`: `COMMANDS`, `build_parser`, `main` and `cli`.
 
 A module imports only from modules earlier in this list.

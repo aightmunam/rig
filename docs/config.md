@@ -20,13 +20,13 @@ db = { name = "psql", cmd = ["exec", "-T", "db", "psql", "-U", "app", "-c"] }
 
 ## Keys
 
-A `rig.toml` must have `ports` and `app`. All other keys are optional.
+All keys are optional.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `ports` | table of name to integer | (required) | The ports of the run. It must have `app`. |
-| `app` | step | (required) | The app process. `up` starts it and `cleanup` stops it. |
-| `base_url` | string | `"http://127.0.0.1:{port.app}"` | The base URL of the app. It is the `{base}` placeholder. |
+| `ports` | table of name to integer | `{}` | The ports of the run. |
+| `app` | step | none | The app process. `up` starts it and `cleanup` stops it. Without it, `up` runs compose and setup only. |
+| `base_url` | string | `"http://127.0.0.1:{port.app}"` when `ports` has `app`, else none | The base URL of the app. It is the `{base}` placeholder. |
 | `venv` | string | none | The Python venv, as a path relative to the checkout. The value `"poetry"` asks `poetry env info -p` for the path. |
 | `compose` | table | none | The Docker Compose project. See [Compose](#compose). |
 | `env` | table of name to string | `{}` | Env vars for the setup steps, the app and the `publish` step. These steps get only `HOME`, `PATH` and these vars. |
@@ -66,12 +66,28 @@ rig starts the app in a new process group. The app process, or a child in its gr
 
 rig puts a placeholder value into `cmd` as it is. A `["sh", "-c", "..."]` step must quote `{tree}` and the other paths itself.
 
+## App shapes
+
+The keys `app` and `ports.app` set the shape of the run:
+
+| Shape | Config | `up` waits for | `doctor` checks | `cleanup` stops |
+|---|---|---|---|---|
+| server | `app` and `ports.app` | The ready probes, and the app or a child in its process group listens on `port.app`. | The app pid is alive and owns `port.app`, then the doctor probes. | The process group of the app, then the compose project. |
+| worker | `app`, no `ports.app` | The ready probes. The app must still run after they pass. | The app pid is alive and is the process rig started, then the doctor probes. | The process group of the app, then the compose project. |
+| tool | no `app` | The ready probes. | The doctor probes. | The compose project. |
+
+A worker must have a `ready` probe. Use a `log` probe on `app.log` when the worker writes a start line.
+
+A tool run starts no process. Use `rig run <proof> -- <command>` to run a command in the lane env. The command gets the env of the app. Its default cwd is `{tree}` (`--cwd`) and its default timeout is `600` seconds (`--timeout`). rig appends the command and its output to `evidence/<run>/<proof>.txt`. Give each parallel `rig run` its own proof name.
+
 ## Probes
 
-A probe is a table with `name`, `contains`, and either `url` or `cmd`. The probe passes when the response body or the command output contains the `contains` string.
+A probe is a table with `name`, `contains`, and one of `url`, `cmd`, `host_cmd` or `log`. The probe passes when the response body, the command output or the file contains the `contains` string.
 
 - A `url` probe sends a GET request. The host must be `127.0.0.1` or `localhost`.
-- A `cmd` probe runs in the compose project, as the `db` step does.
+- A `cmd` probe runs in the compose project, as the `db` step does. Use it for a tool that is in a compose service.
+- A `host_cmd` probe runs on the host, in the env of the app, with `{tree}` as its cwd. Use it for a tool that is on the host, such as a CLI in the venv.
+- A `log` probe reads a file in the run dir, for example `app.log`. The value is a file name, not a path.
 
 When `ready` is one table, it can also have `timeout`, in seconds. The default is `60`.
 
@@ -86,7 +102,7 @@ rig expands these placeholders in commands, URLs, `cwd` and `env` values:
 | `{run}` | The run dir of the lane. |
 | `{evidence}` | The evidence dir of the run. |
 | `{mode}` | The mode of the run. |
-| `{base}` | The expanded `base_url`. |
+| `{base}` | The expanded `base_url`. It exists only with a base URL. |
 | `{port.<key>}` | The port of `<key>` in `ports`, for the slot of the lane. |
 | `{compose.project}` | The compose project of the lane. It exists only with `compose`. |
 | `{venv}` | The venv dir. It exists only with `venv`. |

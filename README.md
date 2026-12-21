@@ -105,11 +105,12 @@ Run `rig <command> --help` for the options and an example of each command.
 | Command | Does |
 |---|---|
 | `rig check` | Check `rig.toml`: keys, placeholders and local hosts only. |
-| `rig up` | Start the scratch services and the app, then wait until it is ready. |
-| `rig doctor` | Check that the running app answers its doctor probes. |
+| `rig up` | Start the scratch services and the app, if there is one, then wait until it is ready. |
+| `rig doctor` | Check that the run is healthy: the app pid, its port, and the doctor probes. |
 | `rig cleanup` | Stop the app and the scratch services. Keep the evidence. |
 | `rig info [field]` | Show the checkout, the run state, the ports and the evidence dir. |
 | `rig call <proof> <method> <path> [body]` | Send an HTTP request to the app and record it as proof. |
+| `rig run <proof> -- <command>` | Run a command in the lane env of the run and record it as proof. |
 | `rig routes` | List the HTTP routes from the OpenAPI document. |
 | `rig db <sql>` | Run SQL in the scratch database service. |
 | `rig publish <file>` | Publish one message to the scratch broker. |
@@ -118,7 +119,23 @@ Run `rig <command> --help` for the options and an example of each command.
 | `rig logs` | Print the app log of the current run. |
 | `rig thoughts` | Link, sync and check the `~/thoughts` notes repo. |
 
-`rig up`, `rig call`, `rig db`, `rig publish` and `rig cleanup` take `--dry-run`, which prints what would run and runs nothing.
+`rig up`, `rig call`, `rig run`, `rig db`, `rig publish` and `rig cleanup` take `--dry-run`, which prints what would run and runs nothing.
+
+## Run tools and workers
+
+A tool config has no `app`. `rig up` starts the compose services and runs the setup steps. Then `rig run` runs a command in the lane env:
+
+```toml
+compose = { project = "etl", file = "compose.yml", services = ["db"] }
+ready = { name = "db", cmd = ["exec", "-T", "db", "pg_isready"], contains = "accepting" }
+```
+
+```sh
+rig up && rig run load -- python3 load.py && rig cleanup
+```
+
+A worker config has an `app` but no `ports.app`. It needs a ready probe, for example `ready = { name = "started", log = "app.log", contains = "worker started" }`.
+Give each parallel `rig run` its own proof name. See [App shapes](docs/config.md#app-shapes).
 
 ## Run several worktrees at once
 
