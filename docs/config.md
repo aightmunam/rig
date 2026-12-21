@@ -78,7 +78,7 @@ The keys `app` and `ports.app` set the shape of the run:
 
 A worker must have a `ready` probe. Use a `log` probe on `app.log` when the worker writes a start line.
 
-A tool run starts no process. Use `rig run <proof> -- <command>` to run a command in the lane env. The command gets the env of the app. Its default cwd is `{tree}` (`--cwd`) and its default timeout is `600` seconds (`--timeout`). rig appends the command and its output to `evidence/<run>/<proof>.txt`. Give each parallel `rig run` its own proof name.
+A tool run starts no process. Use `rig run <proof> -- <command>` to run a command in the lane env. The command gets the env of the app. Its default cwd is `{tree}` (`--cwd`) and its default timeout is `600` seconds (`--timeout`). rig appends the command and its output to `evidence/<run>/<proof>.txt`. When the command exits, rig stops the processes that it left in its process group, so start a long-lived process with `rig up`, not `rig run`. Give each parallel `rig run` its own proof name.
 
 ## Probes
 

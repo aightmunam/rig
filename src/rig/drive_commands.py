@@ -19,7 +19,7 @@ from rig.context import app_env, compose_argv, compose_env, pick_mode, placehold
 from rig.errors import RigError
 from rig.lanes import RunState, read_state, slot_ports
 from rig.probes import HTTP_TIMEOUT, call_headers, header_dict
-from rig.process import exit_code, exit_text, run_checked, stop_reaping, tail
+from rig.process import exit_code, exit_text, run_checked, tail, wait_group
 
 
 def routes_args(parser: argparse.ArgumentParser) -> None:
@@ -82,16 +82,11 @@ def run(ctx: Ctx) -> Result:
         raise RigError(f"run: {argv[0]} could not start: {e.strerror}",
                        "check the command path, or rig run --dry-run <proof> -- <command> to see the command") from e
     head = f"--- run: {shlex.join(argv)} (cwd {cwd})\n"
-    try:
-        output, _ = proc.communicate(timeout=args.timeout)
-    except subprocess.TimeoutExpired:
-        output = stop_reaping(proc)
+    output, timed_out = wait_group(proc, args.timeout)
+    if timed_out:
         append_proof(state, args.proof, f"{head}{output}TIMEOUT after {args.timeout:g} s\n")
         raise RigError(f"run timed out after {args.timeout:g} s",
-                       "raise --timeout, or rig run --dry-run <proof> -- <command> to see the command") from None
-    except KeyboardInterrupt:
-        stop_reaping(proc)
-        raise
+                       "raise --timeout, or rig run --dry-run <proof> -- <command> to see the command")
     code = exit_code(proc.returncode)
     append_proof(state, args.proof, f"{head}{output}EXIT: {code}\n")
     return Result(code, {"exit_code": code, "output": output}, output.rstrip("\n"))

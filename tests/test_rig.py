@@ -395,25 +395,39 @@ class RigTest(unittest.TestCase):
             time.sleep(0.1)
         self.assertFalse(process.alive(child))
 
-    def test_rig_run_timeout_with_escaped_output_holder(self):
+    def test_rig_run_returns_when_command_exits(self):
+        tree = self.rig_run_up()
+        run_dir = self.state_file.parent
+        start = time.monotonic()
+        r = run_rig("run", "bg", "--timeout", "30", "--cwd", "{run}", "--",
+                    "sh", "-c", "sleep 30 & echo $! > child.pid; echo done", cwd=tree, env=self.env)
+        elapsed = time.monotonic() - start
+        child = int((run_dir / "child.pid").read_text())
+        self.addCleanup(kill_quietly, child)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "done\n")
+        self.assertLess(elapsed, 15)
+        proof = (Path(run_rig("info", "evidence", cwd=tree, env=self.env).stdout.strip()) / "bg.txt").read_text()
+        self.assertIn("done\nEXIT: 0\n", proof)
+        self.assertFalse(process.alive(child))
+
+    def test_rig_run_with_escaped_output_holder(self):
         tree = self.rig_run_up()
         pid_file = self.state_file.parent / "esc.pid"
         escape = "import os,time; os.setsid(); open(\"esc.pid\",\"w\").write(str(os.getpid())); time.sleep(60)"
         start = time.monotonic()
-        r = run_rig("run", "t", "--timeout", "1", "--cwd", "{run}", "--",
-                    "sh", "-c", f"python3 -c '{escape}' & exit 0", cwd=tree, env=self.env)
+        r = run_rig("run", "t", "--timeout", "30", "--cwd", "{run}", "--",
+                    "sh", "-c", f"python3 -c '{escape}' & sleep 1; exit 0", cwd=tree, env=self.env)
         elapsed = time.monotonic() - start
         deadline = time.monotonic() + 5
         while not pid_file.is_file() and time.monotonic() < deadline:
             time.sleep(0.1)
         self.addCleanup(kill_quietly, int(pid_file.read_text()))
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("error: run timed out after 1 s", r.stderr)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("Traceback", r.stderr)
         self.assertLess(elapsed, 8)
         proof = (Path(run_rig("info", "evidence", cwd=tree, env=self.env).stdout.strip()) / "t.txt").read_text()
-        self.assertIn("TIMEOUT after 1 s", proof)
-        self.assertIn("<output held open by a process outside the run's process group>", proof)
+        self.assertIn("<output held open by a process outside the run's process group>\nEXIT: 0\n", proof)
 
     def test_rig_run_missing_command_names_fix(self):
         tree = self.rig_run_up()

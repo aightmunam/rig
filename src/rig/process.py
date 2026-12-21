@@ -95,6 +95,7 @@ def stop(pid: int, group: bool = False) -> None:
 
 
 DRAIN_WAIT = 2
+HELD_OPEN = "<output held open by a process outside the run's process group>\n"
 
 
 def stop_group(pid: int) -> None:
@@ -111,8 +112,34 @@ def stop_reaping(proc: subprocess.Popen) -> str:
         output, _ = proc.communicate(timeout=DRAIN_WAIT)
     except subprocess.TimeoutExpired:
         proc.stdout.close()
-        return "<output held open by a process outside the run's process group>\n"
+        return HELD_OPEN
     return output
+
+
+def wait_group(proc: subprocess.Popen, timeout: float) -> tuple[str, bool]:
+    """Wait for the leader of a new-session proc, then stop the rest of its group.
+
+    Return the output and whether the timeout expired. A background child that
+    keeps stdout open does not hold the run past the exit of the leader.
+    """
+    chunks: list[str] = []
+    reader = threading.Thread(target=chunks.extend, args=(proc.stdout,), daemon=True)
+    reader.start()
+    timed_out = False
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+    except KeyboardInterrupt:
+        stop_reaping(proc)
+        raise
+    stopper = threading.Thread(target=stop_group, args=(proc.pid,))
+    stopper.start()
+    proc.wait()
+    stopper.join()
+    reader.join(DRAIN_WAIT)
+    output = "".join(chunks)
+    return (output + HELD_OPEN if reader.is_alive() else output), timed_out
 
 
 def exit_code(returncode: int) -> int:
