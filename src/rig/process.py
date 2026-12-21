@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -90,6 +92,27 @@ def stop(pid: int, group: bool = False) -> None:
             send(pid, signal.SIGKILL)
     except ProcessLookupError:
         return
+
+
+DRAIN_WAIT = 2
+
+
+def stop_group(pid: int) -> None:
+    with contextlib.suppress(PermissionError):
+        stop(pid, group=True)
+
+
+def stop_reaping(proc: subprocess.Popen) -> str:
+    stopper = threading.Thread(target=stop_group, args=(proc.pid,))
+    stopper.start()
+    proc.wait()
+    stopper.join()
+    try:
+        output, _ = proc.communicate(timeout=DRAIN_WAIT)
+    except subprocess.TimeoutExpired:
+        proc.stdout.close()
+        return "<output held open by a process outside the run's process group>\n"
+    return output
 
 
 def leads_group(pid: int) -> bool:

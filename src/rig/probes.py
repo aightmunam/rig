@@ -12,7 +12,7 @@ from rig.config import AppShape, CmdProbe, Config, HostCmdProbe, LogProbe, Probe
 from rig.context import app_env, compose_argv, compose_env
 from rig.errors import RigError
 from rig.lanes import RunState
-from rig.process import port_owner, run_bounded
+from rig.process import port_owner, run_bounded, stop_reaping
 
 
 PROBE_TIMEOUT = 5
@@ -65,12 +65,16 @@ def host_cmd_body(probe: HostCmdProbe, subs: dict[str, str], cfg: Config, deadli
     argv = [expand(t, subs) for t in probe.cmd]
     timeout = None if deadline is None else max(1.0, deadline - time.monotonic())
     try:
-        return subprocess.run(argv, cwd=subs["tree"], env=app_env(cfg, cfg.modes[state.mode], subs),
-                              capture_output=True, text=True, timeout=timeout).stdout
-    except subprocess.TimeoutExpired:
-        return f"<probe timed out after {timeout:.0f}s>"
+        proc = subprocess.Popen(argv, cwd=subs["tree"], env=app_env(cfg, cfg.modes[state.mode], subs),
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, errors="replace", start_new_session=True)
     except OSError as e:
         return f"<{e}>"
+    try:
+        return proc.communicate(timeout=timeout)[0]
+    except subprocess.TimeoutExpired:
+        stop_reaping(proc)
+        return f"<probe timed out after {timeout:.0f}s>"
 
 
 def log_body(probe: LogProbe, subs: dict[str, str], cfg: Config, deadline: float | None,

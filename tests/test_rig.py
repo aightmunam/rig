@@ -449,6 +449,28 @@ class RigTest(unittest.TestCase):
         self.assertIn("No such file or directory", r.stderr)
         self.assertIn("not ready after 2s, failing: {'bin':", r.stderr)
 
+    def test_host_cmd_probe_timeout_stops_its_group(self):
+        tree = self.worker_checkout(self.TOOL + 'ready = { name = "h", host_cmd = ["sh", "-c", '
+                                    '"sleep 30 & echo $! > host.pid; wait"], contains = "ok", timeout = 2 }\n')
+        r = run_rig("up", cwd=tree, env=self.env)
+        child = int((tree / "host.pid").read_text())
+        self.addCleanup(kill_quietly, child)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        deadline = time.monotonic() + 12
+        while process.alive(child) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(process.alive(child))
+
+    def test_host_cmd_probe_gets_no_stdin(self):
+        tree = self.worker_checkout(self.TOOL + 'ready = { name = "h", host_cmd = ["sh", "-c", "read x || echo eof"], '
+                                    'contains = "eof", timeout = 3 }\n')
+        self.addCleanup(run_rig, "cleanup", cwd=tree, env=self.env)
+        read_end, write_end = os.pipe()
+        self.addCleanup(os.close, write_end)
+        r = subprocess.run([*rig_cmd(), "up"], cwd=tree, env=rig_env(self.env), stdin=read_end, capture_output=True, text=True)
+        os.close(read_end)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_probe_with_two_kinds_names_all(self):
         tree = self.demo_checkout(
             'ready = { name = "up", url = "http://127.0.0.1:{port.app}/", log = "app.log", contains = "x" }\n')
