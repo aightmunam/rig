@@ -1309,8 +1309,9 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("doctor probes failed", r.stderr)
         self.assertLess(elapsed, 10, r.stderr)
 
-    def test_up_refuses_ready_when_app_pid_does_not_own_the_port(self):
-        # "; true" keeps sh from exec-ing the server, so a child of the app pid owns the port.
+    def test_up_doctor_cleanup_accept_a_wrapper_whose_child_owns_the_port(self):
+        # "; true" keeps sh from exec-ing the server, so a child in the app's process group owns the port,
+        # as with npm run, cargo run and go run.
         tree = self.run_checkout()
         rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
         rig_toml.write_text(rig_toml.read_text().replace(
@@ -1318,6 +1319,32 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("up", cwd=tree, env=self.env)
         state = json.loads(self.state_file.read_text())
         self.addCleanup(lambda: subprocess.run(["kill", "--", f"-{state['pid']}"], capture_output=True))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(state["phase"], "UP")
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"stop pid {state['pid']}", r.stdout)
+        with self.assertRaises(OSError):
+            socket.create_connection(("127.0.0.1", 18999), timeout=0.5).close()
+
+    def test_up_refuses_ready_when_the_port_owner_left_the_app_group(self):
+        tree = self.run_checkout()
+        launcher = self.tmp / "daemonize.py"
+        launcher.write_text(
+            "import subprocess, sys, time\n"
+            f"p = subprocess.Popen([sys.executable, {str(SERVE)!r}, '--bind', '127.0.0.1', sys.argv[1]], start_new_session=True)\n"
+            "print(p.pid, flush=True)\n"
+            "time.sleep(60)\n")
+        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
+        rig_toml.write_text(rig_toml.read_text().replace(
+            '["python3", "{skill}/serve.py", "--bind", "127.0.0.1", "{port.app}"]', f'["python3", "{launcher}", "{{port.app}}"]'))
+        r = run_rig("up", cwd=tree, env=self.env)
+        state = json.loads(self.state_file.read_text())
+        self.addCleanup(lambda: subprocess.run(["kill", "--", f"-{state['pid']}"], capture_output=True))
+        daemon = int((self.state_file.parent / "app.log").read_text().split()[0])
+        self.addCleanup(kill_quietly, daemon)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual(state["phase"], "FAILED")
 

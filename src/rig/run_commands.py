@@ -298,8 +298,8 @@ def wait_ready(cfg: Config, state: RunState, proc: subprocess.Popen, plan: Launc
         time.sleep(1)
     port = state.ports["app"]
     if not owns_port(proc.pid, port):
-        raise StartFailed(f"port {port} is ready, but app pid {proc.pid} does not own it:\n{port_owner(port)}",
-                          f"make the app cmd of {app.name} run the server itself (no wrapper, or exec), "
+        raise StartFailed(f"port {port} is ready, but neither app pid {proc.pid} nor its process group owns it:\n{port_owner(port)}",
+                          f"make the app cmd of {app.name} run the server in the foreground (no daemon, no setsid), "
                           "then stop the process above and rig cleanup", app.name, None, app_log)
 
 

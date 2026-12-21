@@ -50,8 +50,20 @@ def process_cwd(pid: str) -> str:
 
 
 def owns_port(pid: int, port: int) -> bool:
+    """True when pid, or a process in the group that pid leads, listens on port.
+
+    rig starts each app in a new session, so the app pid leads its group. A wrapper such as npm run,
+    cargo run or go run starts the server as a child in that group.
+    """
     r = subprocess.run(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True)
-    return str(pid) in r.stdout.split()
+    return any(int(listener) == pid or group_of(int(listener)) == pid for listener in r.stdout.split())
+
+
+def group_of(pid: int) -> int | None:
+    try:
+        return os.getpgid(pid)
+    except (ProcessLookupError, PermissionError):
+        return None
 
 
 def alive(pid: int, group: bool = False) -> bool:

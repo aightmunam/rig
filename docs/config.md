@@ -62,6 +62,8 @@ These steps run inside the compose project. rig puts `docker compose -p <project
 
 The `publish` step runs on the host. rig adds the path of the payload file as the last argument.
 
+rig starts the app in a new process group. The app process, or a child in its group, must listen on `port.app`. So a wrapper such as `npm run dev`, `cargo run` or `go run .` works. A server that starts its own session, as a daemon does, fails `rig up`. `rig cleanup` stops the whole group.
+
 rig puts a placeholder value into `cmd` as it is. A `["sh", "-c", "..."]` step must quote `{tree}` and the other paths itself.
 
 ## Probes
