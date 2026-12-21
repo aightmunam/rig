@@ -6,8 +6,9 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
-from rig.config import CmdProbe, Config, Probe, UrlProbe, expand
+from rig.config import AppShape, CmdProbe, Config, LogProbe, Probe, UrlProbe, expand
 from rig.context import compose_argv, compose_env
 from rig.errors import RigError
 from rig.lanes import RunState
@@ -59,7 +60,13 @@ def cmd_body(probe: CmdProbe, subs: dict[str, str], cfg: Config, deadline: float
         return f"<probe timed out after {timeout:.0f}s>"
 
 
-BODIES = {UrlProbe: url_body, CmdProbe: cmd_body}
+def log_body(probe: LogProbe, subs: dict[str, str], cfg: Config, deadline: float | None,
+             state: RunState, headers: dict[str, str]) -> str:
+    path = Path(subs["run"]) / probe.log
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else f"<no file {path}>"
+
+
+BODIES = {UrlProbe: url_body, CmdProbe: cmd_body, LogProbe: log_body}
 
 
 def probe_body(probe: Probe, subs: dict[str, str], cfg: Config, deadline: float | None,
@@ -76,7 +83,6 @@ def failing_probes(cfg: Config, state: RunState, probes: tuple[Probe, ...], ctx:
 def not_ready(cfg: Config, state: RunState, ctx: dict[str, str], headers: dict[str, str],
               deadline: float) -> dict[str, str]:
     failing = failing_probes(cfg, state, cfg.ready, ctx, headers, deadline)
-    port = state.ports["app"]
-    if port_owner(port) is None:
+    if state.shape is AppShape.SERVER and port_owner(port := state.ports["app"]) is None:
         failing[f"port {port}"] = "nothing listens"
     return failing

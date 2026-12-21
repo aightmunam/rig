@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import get_args
 
 from rig.checkout import Checkout
-from rig.config import MAX_PORT, Config, Mode, Probe, Step, expand
+from rig.config import MAX_PORT, AppShape, Config, Mode, Probe, Step, app_shape, expand
 from rig.context import placeholders, port_vars
 from rig.errors import ConfigError, RigError
 from rig.lanes import Lane, SLOT_STRIDE, slot_ports
@@ -111,6 +111,9 @@ def cross_key_problems(cfg: Config) -> list[str]:
         problems.append(f"settle_queues: {', '.join(cfg.settle_queues)} needs a queues step to read them")
     if cfg.default_mode not in cfg.modes:
         problems.append(f"default_mode: {cfg.default_mode} is not in modes ({', '.join(cfg.modes)})")
+    apps = [cfg.app, *(m.app for m in cfg.modes.values() if m.app)]
+    if not cfg.ready and any(app_shape(app, cfg.ports) is AppShape.WORKER for app in apps):
+        problems.append("ready: an app without ports.app needs a ready probe, for example a log probe")
     return problems + [f"{kind}[{i}]: {problem}"
                        for kind, probes in (("ready", cfg.ready), ("doctor", cfg.doctor))
                        for i, p in enumerate(probes) for problem in p.problems(cfg)]
@@ -134,7 +137,8 @@ def template_problems(cfg: Config, subs: dict[str, str]) -> list[str]:
         try:
             text = expand(template, subs)
         except ConfigError as e:
-            problems.append(f"{key}: {e.msg}")
+            no_base = "{base}" in template and "base" not in subs
+            problems.append(f"{key}: {{base}} needs ports.app or base_url in rig.toml" if no_base else f"{key}: {e.msg}")
             continue
         problems += [f"{key}: {p}" for p in url_problems(text)]
         if "{skill}" in template and not Path(text).exists():

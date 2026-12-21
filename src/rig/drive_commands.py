@@ -14,7 +14,7 @@ from pathlib import Path
 
 from rig.checkout import run_name
 from rig.command import Ctx, Result, lane_slot, require_up
-from rig.config import expand
+from rig.config import Config, expand
 from rig.context import app_env, compose_argv, compose_env, pick_mode, placeholders, run_ctx
 from rig.errors import RigError
 from rig.lanes import RunState, read_state, slot_ports
@@ -111,9 +111,16 @@ def header_block(headers: list[tuple[str, str]]) -> str:
     return "".join(f"{k}: {v}\n" for k, v in headers)
 
 
+def no_base(cfg: Config) -> RigError:
+    return RigError(f"the run of {cfg.repo} has no base URL",
+                    "add app = <port> to [ports] in rig.toml, and base_url if the app does not serve http://127.0.0.1:{port.app}")
+
+
 def call(ctx: Ctx) -> Result:
     cfg, args = ctx.config, ctx.args
     state = require_up(ctx)
+    if state.base is None:
+        raise no_base(cfg)
     if args.dry_run:
         command = f"{args.method.upper()} {state.base}{args.path}"
         return Result(0, {"commands": [command]}, command)
@@ -136,6 +143,8 @@ OPENAPI_METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "
 def routes(ctx: Ctx) -> Result:
     cfg = ctx.config
     tctx = placeholders(cfg, ctx.checkout, ctx.paths, slot=lane_slot(ctx))
+    if "base" not in tctx:
+        raise no_base(cfg)
     url = tctx["base"] + expand(cfg.openapi, tctx)
     status, _, body = send(urllib.request.Request(url, headers=call_headers(cfg, tctx, HTTP_TIMEOUT)))
     try:

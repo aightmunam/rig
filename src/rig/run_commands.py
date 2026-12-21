@@ -8,13 +8,14 @@ import shlex
 import subprocess
 import sys
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
 from rig.checkout import Checkout, run_name
 from rig.command import Ctx, Result, failed_start, require_up
-from rig.config import Config, Mode, Step, app_shape, cache_root, expand
+from rig.config import AppShape, Config, Mode, Step, app_shape, cache_root, expand
 from rig.context import app_env, compose_argv, compose_env, compose_path, pick_mode, placeholders, run_ctx
 from rig.errors import RigError, StartFailed
 from rig.lanes import (
@@ -25,6 +26,7 @@ from rig.lanes import (
     RunState,
     already_up,
     hold_lane,
+    holds_app,
     is_live,
     lane_states,
     lease_slot,
@@ -122,7 +124,7 @@ def claim(cfg: Config, checkout: Checkout, lane: Lane, mode: Mode, evidence: Pat
     require_free_ports(slot_ports(cfg, slot))
     move(None, Phase.STARTING)
     lease = Lease(lane.name, slot, True, datetime.now().isoformat(timespec="seconds"))
-    state = starting_state(cfg, checkout, lane, lease, mode.name, evidence, base_ctx["base"])
+    state = starting_state(cfg, checkout, lane, lease, mode.name, evidence, base_ctx.get("base"))
     write_state(lane, state)
     return state, base_ctx
 
@@ -243,7 +245,11 @@ def start(cfg: Config, lane: Lane, state: RunState, plan: LaunchPlan, run: str) 
     wait_ready(cfg, state, proc, plan)
     state = mark_up(lane, state)
     data = {"pid": proc.pid, "base": state.base, "mode": state.mode, "evidence": state.evidence}
-    return Result(0, data, "ready " + " ".join(f"{k}={v}" for k, v in data.items()))
+    return Result(0, data, "ready " + fields_text(data, data))
+
+
+def fields_text(data: dict[str, object], keys: Iterable[str]) -> str:
+    return " ".join(f"{k}={data[k]}" for k in keys if data[k] is not None)
 
 
 def start_compose(plan: LaunchPlan, state: RunState) -> None:
@@ -297,8 +303,11 @@ def wait_ready(cfg: Config, state: RunState, proc: subprocess.Popen, plan: Launc
             raise StartFailed(f"app not ready after {cfg.ready_timeout}s, failing: {failing}\n{tail(app_log, APP_LOG_TAIL_LINES)}",
                               "read the app log, then rig up", app.name, None, app_log)
         time.sleep(1)
-    port = state.ports["app"]
-    if not owns_port(proc.pid, port):
+    if state.shape is AppShape.WORKER and proc.poll() is not None:
+        raise StartFailed(f"app exited {proc.returncode} after its ready probes passed, last lines of {app_log}:\n"
+                          f"{tail(app_log, APP_LOG_TAIL_LINES)}",
+                          f"make the app cmd of {app.name} run in the foreground, then rig up", app.name, proc.returncode, app_log)
+    if state.shape is AppShape.SERVER and not owns_port(proc.pid, port := state.ports["app"]):
         raise StartFailed(f"port {port} is ready, but neither app pid {proc.pid} nor its process group owns it:\n{port_owner(port)}",
                           f"make the app cmd of {app.name} run the server in the foreground (no daemon, no setsid), "
                           "then stop the process above and rig cleanup", app.name, None, app_log)
@@ -323,11 +332,13 @@ def doctor(ctx: Ctx) -> Result:
         raise RigError(f"the run of {current.repo} is still starting (rig up pid {current.rig_pid})",
                        "wait for rig up to finish")
     state = require_up(ctx)
-    port = state.ports["app"]
+    port = state.ports.get("app")
     if state.pid is None or not alive(state.pid):
         raise RigError(f"app pid {state.pid} is not running", "read run/app.log, then rig cleanup and rig up")
-    if not owns_port(state.pid, port):
+    if state.shape is AppShape.SERVER and not owns_port(state.pid, port):
         raise RigError(f"port {port} is not owned by app pid {state.pid}:\n{port_owner(port)}", "rig cleanup, then rig up")
+    if state.shape is AppShape.WORKER and not holds_app(lane, state):
+        raise RigError(f"app pid {state.pid} is not the process rig started", "rig cleanup, then rig up")
     dctx = run_ctx(cfg, state)
     failing = failing_probes(cfg, state, cfg.doctor, dctx, call_headers(cfg, dctx, HTTP_TIMEOUT),
                              time.monotonic() + PROBE_TIMEOUT)
@@ -335,7 +346,7 @@ def doctor(ctx: Ctx) -> Result:
         raise RigError(f"doctor probes failed: {failing}", "read run/app.log")
     data = {"pid": state.pid, "port": port, "tree": state.tree, "branch": state.branch, "head": state.head,
             "mode": state.mode, "probes": {p.name: "ok" for p in cfg.doctor}}
-    fields = " ".join(f"{k}={data[k]}" for k in ("pid", "port", "tree", "branch", "head", "mode"))
+    fields = fields_text(data, ("pid", "port", "tree", "branch", "head", "mode"))
     return Result(0, data, f"doctor ok {fields}" + "".join(f" {p.name}=ok" for p in cfg.doctor))
 
 

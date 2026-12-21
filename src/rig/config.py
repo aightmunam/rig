@@ -74,7 +74,7 @@ class Config:
     skill_dir: Path
     venv: str | None
     ports: dict[str, int]
-    base_url: str
+    base_url: str | None
     compose_project: str | None
     compose_file: str | None
     compose_services: tuple[str, ...]
@@ -134,7 +134,7 @@ def _step(value: object, key: str) -> Step:
     )
 
 
-PROBE_KEYS = {"name", "url", "cmd", "contains"}
+PROBE_KEYS = {"name", "url", "cmd", "log", "contains"}
 
 
 @dataclass(frozen=True)
@@ -165,17 +165,36 @@ class CmdProbe:
         return []
 
 
-Probe = UrlProbe | CmdProbe
-PROBE_KINDS = {"url": UrlProbe, "cmd": CmdProbe}
+@dataclass(frozen=True)
+class LogProbe:
+    name: str
+    log: str
+    contains: str
+
+    def templates(self) -> list[tuple[str, str]]:
+        return []
+
+    def problems(self, cfg: Config) -> list[str]:
+        return []
+
+
+Probe = UrlProbe | CmdProbe | LogProbe
+PROBE_KINDS = {"url": UrlProbe, "cmd": CmdProbe, "log": LogProbe}
+LOG_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
 
 
 def _probe(value: object, where: str, keys: set[str] = PROBE_KEYS) -> Probe:
     t = _table(value, where, keys)
-    if ("url" in t) == ("cmd" in t):
-        raise ConfigError(f"rig.toml: {where} needs exactly one of url and cmd", f"keep url or cmd in {where}, not both")
+    kinds = [k for k in PROBE_KINDS if k in t]
+    if len(kinds) != 1:
+        raise ConfigError(f"rig.toml: {where} needs exactly one of url, cmd and log",
+                          f"keep one of url, cmd and log in {where}")
     name = _need(_get(t, "name", f"{where}.name"), str, f"{where}.name", "a string")
-    kind = "url" if "url" in t else "cmd"
-    target = _need(t["url"], str, f"{where}.url", "a string") if kind == "url" else _str_list(t["cmd"], f"{where}.cmd")
+    kind = kinds[0]
+    target = _str_list(t["cmd"], f"{where}.cmd") if kind == "cmd" else _need(t[kind], str, f"{where}.{kind}", "a string")
+    if kind == "log" and not LOG_NAME.fullmatch(target):
+        raise ConfigError(f"rig.toml: {where}.log must be a file name in the run dir, got {target!r}",
+                          f"write {where}.log as a file name in the run dir, for example app.log")
     contains = _need(_get(t, "contains", f"{where}.contains"), str, f"{where}.contains", "a string")
     return PROBE_KINDS[kind](name, target, contains)
 
@@ -218,8 +237,6 @@ def _deps(value: object) -> Deps:
 
 def _ports(value: object) -> dict[str, int]:
     t = _need(value, dict, "ports", "a table of name = port")
-    if "app" not in t:
-        raise ConfigError("rig.toml: ports.app is missing", "add app = <port> to [ports]")
     return {k: _need(v, int, f"ports.{k}", "an integer") for k, v in t.items()}
 
 
@@ -259,12 +276,14 @@ def _config(skill_dir: Path, data: dict) -> Config:
     call = _table(t.get("call", {}), "call", {"header_cmd"})
     optional_step = {k: _step(t[k], k) if k in t else None for k in ("db", "publish", "queues")}
     ready, ready_timeout = _ready(t.get("ready", []))
+    ports = _ports(t.get("ports", {}))
+    default_base = "http://127.0.0.1:{port.app}" if "app" in ports else None
     return Config(
         repo=skill_dir.name,
         skill_dir=skill_dir,
         venv=_need(t["venv"], str, "venv", "a string") if "venv" in t else None,
-        ports=_ports(_get(t, "ports", "ports")),
-        base_url=_need(t.get("base_url", "http://127.0.0.1:{port.app}"), str, "base_url", "a string"),
+        ports=ports,
+        base_url=_need(t["base_url"], str, "base_url", "a string") if "base_url" in t else default_base,
         compose_project=compose_project,
         compose_file=compose_file,
         compose_services=compose_services,

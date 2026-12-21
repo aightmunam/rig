@@ -163,11 +163,113 @@ class RigTest(unittest.TestCase):
         (skill / "rig.toml").write_text(text + extra, encoding="utf-8")
         return make_checkout(self.tmp, "demo")
 
-    def test_check_requires_ports_app(self):
+    def test_check_worker_needs_ready_probe(self):
         tree = self.demo_checkout(replace={"{ app = 18999 }": "{ api = 18999 }", "{port.app}": "{port.api}"})
         r = run_rig("check", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("rig.toml: ports.app is missing", r.stderr)
+        self.assertIn("ready: an app without ports.app needs a ready probe, for example a log probe", r.stderr)
+
+    def test_check_base_needs_app_port(self):
+        tree = self.worker_checkout(self.WORKER + 'doctor = [{ name = "h", url = "{base}/h", contains = "x" }]\n')
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("doctor[0].url: {base} needs ports.app or base_url in rig.toml", r.stderr)
+
+    def test_check_log_probe_name_rejects_path(self):
+        tree = self.worker_checkout(self.WORKER.replace(
+            'ready = { name = "started", log = "app.log", contains = "worker ready", timeout = 10 }',
+            'ready = { name = "s", log = "../x.log", contains = "x" }'))
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("rig.toml: ready.log must be a file name in the run dir, got '../x.log'", r.stderr)
+
+    WORKER = (
+        """app = { name = "worker", cmd = ["python3", "-c", "import time; print('worker ready', flush=True); time.sleep(600)"] }\n"""
+        'ready = { name = "started", log = "app.log", contains = "worker ready", timeout = 10 }\n'
+    )
+
+    def worker_checkout(self, text: str = WORKER) -> Path:
+        skill = self.tmp / "verify" / "demo"
+        skill.mkdir()
+        (skill / "rig.toml").write_text(text, encoding="utf-8")
+        tree = make_checkout(self.tmp, "demo")
+        self.addCleanup(run_rig, "cleanup", cwd=tree, env=self.env)
+        return tree
+
+    def worker_up(self, text: str = WORKER) -> tuple[Path, int]:
+        tree = self.worker_checkout(text)
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pid = int(run_rig("info", "pid", cwd=tree, env=self.env).stdout)
+        self.addCleanup(kill_quietly, pid)
+        return tree, pid
+
+    def test_worker_up_waits_for_log_probe(self):
+        tree = self.worker_checkout()
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("ready pid="), r.stdout)
+        self.addCleanup(kill_quietly, int(r.stdout.split()[1].removeprefix("pid=")))
+        self.assertNotIn("base=", r.stdout)
+
+    def test_worker_doctor_checks_recorded_pid(self):
+        tree, _ = self.worker_up()
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("doctor ok pid="), r.stdout)
+        self.assertNotIn("port=", r.stdout)
+        r = run_rig("doctor", "--json", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIsNone(json.loads(r.stdout)["port"])
+
+    def test_worker_cleanup_stops_its_group(self):
+        tree, pid = self.worker_up()
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"stop pid {pid}", r.stdout)
+        deadline = time.monotonic() + 10
+        while process.alive(pid):
+            self.assertLess(time.monotonic(), deadline, f"pid {pid} still runs")
+            time.sleep(0.05)
+
+    def test_worker_cleanup_skips_reused_pid(self):
+        tree, pid = self.worker_up()
+        record_path = self.state_file.parent / "app.pid"
+        record = json.loads(record_path.read_text())
+        record_path.write_text(json.dumps({**record, "started": "Mon Jan  1 00:00:00 2001"}), encoding="utf-8")
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"skip pid {pid}: another process has this pid now", r.stdout)
+        self.assertTrue(process.alive(pid))
+
+    def test_worker_live_lane_blocks_second_up(self):
+        tree, pid = self.worker_up()
+        run_tree = run_rig("info", "run_tree", cwd=tree, env=self.env).stdout.strip()
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"already up in {run_tree} (pid {pid}, mode default)", r.stderr)
+
+    def test_worker_exit_after_ready_fails_up(self):
+        tree = self.worker_checkout(self.WORKER.replace(
+            "import time; print('worker ready', flush=True); time.sleep(600)", "print('worker ready', flush=True)"))
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("app exited 0 after its ready probes passed", r.stderr)
+
+    def test_call_without_app_port_names_key(self):
+        tree, _ = self.worker_up()
+        r = run_rig("call", "p", "GET", "/x", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stderr, self.NO_BASE)
+
+    def test_routes_without_app_port_names_key(self):
+        tree, _ = self.worker_up()
+        r = run_rig("routes", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stderr, self.NO_BASE)
+
+    NO_BASE = ("error: the run of demo has no base URL\n"
+               "fix: add app = <port> to [ports] in rig.toml, and base_url if the app does not serve http://127.0.0.1:{port.app}\n")
 
     def test_check_names_bad_ports_type(self):
         tree = self.demo_checkout(replace={"ports = { app = 18999 }": "ports = 5"})
@@ -672,6 +774,14 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         with mock.patch.dict(os.environ, self.env), self.assertRaises(errors.StateError) as caught:
             lanes.read_state(lanes.Lane("demo", "main"))
         self.assertIn("has no integer app port", str(caught.exception))
+
+    def test_read_state_worker_with_non_integer_port_is_state_error(self):
+        self.write_state_file("UP", 99999)
+        state = json.loads(self.state_file.read_text())
+        self.state_file.write_text(json.dumps({**state, "shape": "worker", "ports": {"db": "x"}}), encoding="utf-8")
+        with mock.patch.dict(os.environ, self.env), self.assertRaises(errors.StateError) as caught:
+            lanes.read_state(lanes.Lane("demo", "main"))
+        self.assertIn("is not a table of integer ports", str(caught.exception))
 
     def test_read_state_reads_failure_record(self):
         self.write_state_file("FAILED", None)

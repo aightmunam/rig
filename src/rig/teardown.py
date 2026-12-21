@@ -9,8 +9,8 @@ from typing import NamedTuple
 from rig.config import Config
 from rig.context import compose_argv, compose_cmd, compose_env
 from rig.errors import RigError
-from rig.lanes import Lane, Phase, RunState, move, running_setup, stateless_slot
-from rig.process import APP_PID, PidRecord, alive, exit_text, is_recorded, leads_group, owns_port, recorded_process, run_bounded, stop
+from rig.lanes import Lane, Phase, RunState, holds_app, move, running_setup, stateless_slot
+from rig.process import APP_PID, PidRecord, alive, exit_text, is_recorded, leads_group, recorded_process, run_bounded, stop
 
 
 COMPOSE_TIMEOUT = 600
@@ -42,12 +42,12 @@ class TeardownPlan(NamedTuple):
 
 def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPlan:
     pid = state.pid if state else None
-    port = (state.ports if state else cfg.ports)["app"]
+    port = (state.ports if state else cfg.ports).get("app")
     record = recorded_process(lane.run_dir / APP_PID)
     if state is not None and pid is None and record is not None and is_recorded(record):
         pid = record.pid
     reused = pid is not None and record is not None and record.pid == pid and alive(pid) and not is_recorded(record)
-    kill = pid is not None and alive(pid) and not reused and (state.phase is not Phase.UP or owns_port(pid, port))
+    kill = pid is not None and alive(pid) and not reused and (state.phase is not Phase.UP or holds_app(lane, state))
     slot = state.slot if state else stateless_slot(lane)
     if state and state.compose_project and state.compose_file:
         compose = compose_cmd(state.compose_project, state.compose_file)
@@ -65,13 +65,15 @@ def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPl
     return TeardownPlan(setup, pid if kill else None, compose_down, lines)
 
 
-def pid_line(pid: int | None, kill: bool, reused: bool, record: PidRecord | None, port: int) -> str:
+def pid_line(pid: int | None, kill: bool, reused: bool, record: PidRecord | None, port: int | None) -> str:
     if kill:
         return f"stop pid {pid}"
     if pid is None:
         return "no app pid"
     if reused:
         return f"skip pid {pid}: another process has this pid now (rig started its app at {record.started})"
+    if port is None:
+        return f"skip pid {pid}: it is not running, or it is not the process rig started"
     return f"skip pid {pid}: it is not running, or it does not own port {port}"
 
 

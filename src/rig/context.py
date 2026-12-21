@@ -53,7 +53,8 @@ def placeholders(cfg: Config, checkout: Checkout, lane: Lane, deadline: float | 
             fix = "rig up runs deps.sync first" if cfg.deps else f"create the venv of {checkout.tree} first"
             raise ConfigError(f"venv: {path} is not a directory", fix)
         ctx["venv"] = str(path)
-    ctx["base"] = expand(cfg.base_url, ctx)
+    if cfg.base_url is not None:
+        ctx["base"] = expand(cfg.base_url, ctx)
     return ctx
 
 
@@ -92,8 +93,9 @@ def compose_cmd(project: str, file: str) -> list[str]:
 def run_ctx(cfg: Config, state: RunState, deadline: float | None = None) -> dict[str, str]:
     checkout = Checkout(Path(state.tree), state.repo, state.branch, state.head)
     ports = {f"port.{k}": str(v) for k, v in state.ports.items()}
+    base = {} if state.base is None else {"base": state.base}
     return {**placeholders(cfg, checkout, Lane(cfg.repo, state.lane), deadline=deadline, slot=state.slot), **ports,
-            "base": state.base, "mode": state.mode, "evidence": state.evidence}
+            **base, "mode": state.mode, "evidence": state.evidence}
 
 
 def pick_mode(cfg: Config, name: str | None) -> Mode:

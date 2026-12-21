@@ -12,7 +12,7 @@ from typing import Callable, Iterator
 from rig.checkout import MAIN_LANE
 from rig.config import AppShape, Config, cache_root
 from rig.errors import RigError, StateError
-from rig.process import SETUP_PID, alive, is_recorded, owns_port, recorded_process
+from rig.process import APP_PID, SETUP_PID, alive, is_recorded, owns_port, recorded_process
 
 
 class Phase(Enum):
@@ -170,8 +170,9 @@ def lease_slot(leases: list[Lease], max_runs: int) -> tuple[int, Lease | None] |
 
 def already_up(state: RunState, tree: Path) -> RigError:
     fix = "rig cleanup" if Path(state.tree).resolve() == tree.resolve() else f"pass --lane NAME, or rig cleanup in {state.tree}"
-    return RigError(f"already up in {state.tree} "
-                    f"(pid {state.pid}, port {state.ports['app']}, mode {state.mode})", fix)
+    pid = [f"pid {state.pid}"] if state.pid is not None else []
+    port = [f"port {state.ports['app']}"] if "app" in state.ports else []
+    return RigError(f"already up in {state.tree} ({', '.join([*pid, *port, f'mode {state.mode}'])})", fix)
 
 
 def repo_lanes(repo: str) -> list[Lane]:
@@ -261,5 +262,26 @@ def is_live(lane: Lane, state: RunState) -> bool:
     if state.phase is Phase.STARTING:
         return starting_elsewhere(lane)
     if state.phase is Phase.UP:
-        return state.pid is not None and alive(state.pid) and owns_port(state.pid, state.ports["app"])
+        return holds_app(lane, state)
     return False
+
+
+def server_holds(lane: Lane, state: RunState) -> bool:
+    return state.pid is not None and alive(state.pid) and owns_port(state.pid, state.ports["app"])
+
+
+def worker_holds(lane: Lane, state: RunState) -> bool:
+    record = recorded_process(lane.run_dir / APP_PID)
+    return (state.pid is not None and alive(state.pid) and record is not None and record.pid == state.pid
+            and is_recorded(record))
+
+
+HOLDS: dict[AppShape, Callable[[Lane, RunState], bool]] = {
+    AppShape.SERVER: server_holds,
+    AppShape.WORKER: worker_holds,
+    AppShape.TOOL: lambda lane, state: True,
+}
+
+
+def holds_app(lane: Lane, state: RunState) -> bool:
+    return HOLDS[state.shape](lane, state)
