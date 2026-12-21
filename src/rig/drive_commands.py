@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import http.client
 import json
 import re
@@ -54,6 +55,7 @@ def call_args(parser: argparse.ArgumentParser) -> None:
 
 
 RUN_TIMEOUT = 600
+DRAIN_WAIT = 2
 
 
 def run_args(parser: argparse.ArgumentParser) -> None:
@@ -63,11 +65,21 @@ def run_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("argv", nargs="+", help="the command, after --")
 
 
+def stop_group(pid: int) -> None:
+    with contextlib.suppress(PermissionError):
+        stop(pid, group=True)
+
+
 def stop_reaping(proc: subprocess.Popen) -> str:
-    stopper = threading.Thread(target=stop, args=(proc.pid, True))
+    stopper = threading.Thread(target=stop_group, args=(proc.pid,))
     stopper.start()
-    output, _ = proc.communicate()
+    proc.wait()
     stopper.join()
+    try:
+        output, _ = proc.communicate(timeout=DRAIN_WAIT)
+    except subprocess.TimeoutExpired:
+        proc.stdout.close()
+        return "<output held open by a process outside the run's process group>\n"
     return output
 
 
