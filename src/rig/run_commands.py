@@ -40,7 +40,7 @@ from rig.lanes import (
     stateless_slot,
     write_state,
 )
-from rig.probes import PROBE_TIMEOUT, call_headers, failing_probes, not_ready
+from rig.probes import HTTP_TIMEOUT, PROBE_TIMEOUT, call_headers, failing_probes, not_ready
 from rig.process import APP_LOG_TAIL_LINES, APP_PID, LOG_TAIL_LINES, alive, exit_text, owns_port, port_owner, record_process, run_bounded, run_step, spawn, tail
 from rig.teardown import COMPOSE_TIMEOUT, evidence_kept, recover, tear_down, teardown_plan
 from rig.validate import check_config, deps_problems, invalid
@@ -328,7 +328,7 @@ def doctor(ctx: Ctx) -> Result:
     if not owns_port(state.pid, port):
         raise RigError(f"port {port} is not owned by app pid {state.pid}:\n{port_owner(port)}", "rig cleanup, then rig up")
     dctx = run_ctx(cfg, state)
-    failing = failing_probes(cfg, state, cfg.doctor, dctx, call_headers(cfg, dctx, PROBE_TIMEOUT),
+    failing = failing_probes(cfg, state, cfg.doctor, dctx, call_headers(cfg, dctx, HTTP_TIMEOUT),
                              time.monotonic() + PROBE_TIMEOUT)
     if failing:
         raise RigError(f"doctor probes failed: {failing}", "read run/app.log")

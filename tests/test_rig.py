@@ -1234,6 +1234,22 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("call.header_cmd timed out after 1 s", r.stderr)
         self.assertLess(elapsed, 5, r.stderr)
 
+    def test_doctor_gives_header_cmd_the_call_timeout(self):
+        tree = self.run_checkout('call = { header_cmd = ["sh", "-c", "sleep 2; echo X-Test: 1"] }\n')
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        launcher = (
+            'import runpy, sys\nfrom unittest import mock\n'
+            f'sys.path.insert(0, {str(ROOT / "src")!r})\n'
+            'sys.argv[0] = "rig"\n'
+            'import rig.run_commands\n'
+            'with mock.patch.object(rig.run_commands, "PROBE_TIMEOUT", 1):\n'
+            '    runpy.run_module("rig", run_name="__main__")\n')
+        r = subprocess.run([sys.executable, "-c", launcher, "doctor"], cwd=tree, env=self.env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("doctor ok pid="), r.stdout)
+
     def hanging_docker(self, arg: str) -> dict[str, str]:
         docker = self.tmp / "hang-docker"
         docker.write_text(f'#!/bin/sh\ncase " $* " in *" {arg} "*) sleep 30;; esac\nexit 0\n', encoding="utf-8")

@@ -18,7 +18,7 @@ from rig.config import expand
 from rig.context import app_env, compose_argv, compose_env, pick_mode, placeholders, run_ctx
 from rig.errors import RigError
 from rig.lanes import RunState, read_state, slot_ports
-from rig.probes import call_headers, header_dict
+from rig.probes import HTTP_TIMEOUT, call_headers, header_dict
 from rig.process import exit_text, run_checked, tail
 
 
@@ -79,9 +79,6 @@ def db(ctx: Ctx) -> Result:
     if r.returncode != 0:
         raise RigError(exit_text(f"db step {cfg.db.name}", r), "fix the SQL, or start the scratch services with rig up")
     return Result(0, {"output": r.stdout}, r.stdout.rstrip("\n"))
-
-
-HTTP_TIMEOUT = 30
 
 
 def send(request: urllib.request.Request) -> tuple[int, list[tuple[str, str]], bytes]:

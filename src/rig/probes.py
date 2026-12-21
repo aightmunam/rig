@@ -15,6 +15,7 @@ from rig.process import port_owner, run_bounded
 
 
 PROBE_TIMEOUT = 5
+HTTP_TIMEOUT = 30
 
 
 def call_headers(cfg: Config, ctx: dict[str, str], timeout: float) -> dict[str, str]:
