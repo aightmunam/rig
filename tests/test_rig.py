@@ -2567,7 +2567,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
     def test_every_probe_kind_has_a_body(self):
         self.assertEqual(set(config.PROBE_KINDS.values()), set(probes.BODIES))
-        self.assertEqual(sorted(config.PROBE_KINDS), ["cmd", "url"])
+        self.assertEqual(sorted(config.PROBE_KINDS), ["cmd", "host_cmd", "log", "url"])
 
     def test_parse_queues_reads_rows(self):
         QueueRow = drive_commands.QueueRow
