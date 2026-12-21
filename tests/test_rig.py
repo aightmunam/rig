@@ -1,6 +1,7 @@
 """Tests for the rig CLI (stdlib unittest only)."""
 import argparse
 import contextlib
+import dataclasses
 import fcntl
 import http.server
 import io
@@ -630,11 +631,47 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             state = lanes.read_state(lanes.Lane("demo", "main"))
         self.assertEqual((state.lane, state.slot), ("main", 0))
 
+    def test_app_shape_table(self):
+        step = config.Step("app", ("serve",))
+        self.assertIs(config.app_shape(None, {}), config.AppShape.TOOL)
+        self.assertIs(config.app_shape(step, {"app": 1}), config.AppShape.SERVER)
+        self.assertIs(config.app_shape(step, {"db": 1}), config.AppShape.WORKER)
+
     def test_read_state_defaults_compose_fields_for_old_files(self):
         self.write_state_file("UP", 99999)
         with mock.patch.dict(os.environ, self.env):
             state = lanes.read_state(lanes.Lane("demo", "main"))
         self.assertIsNone(state.compose_project)
+
+    def test_read_state_defaults_shape_to_server_for_old_files(self):
+        self.write_state_file("UP", 99999)
+        with mock.patch.dict(os.environ, self.env):
+            state = lanes.read_state(lanes.Lane("demo", "main"))
+        self.assertIs(state.shape, config.AppShape.SERVER)
+
+    def test_write_state_drops_server_shape(self):
+        lane = lanes.Lane("demo", "main")
+        with mock.patch.dict(os.environ, self.env):
+            lanes.write_state(lane, self.run_state(lanes.Phase.UP))
+            self.assertNotIn("shape", json.loads(lane.state_path.read_text()))
+            lanes.write_state(lane, dataclasses.replace(self.run_state(lanes.Phase.UP), shape=config.AppShape.WORKER))
+            self.assertEqual(json.loads(lane.state_path.read_text())["shape"], "worker")
+
+    def test_read_state_worker_without_app_port(self):
+        self.write_state_file("UP", 99999)
+        state = json.loads(self.state_file.read_text())
+        self.state_file.write_text(json.dumps({**state, "shape": "worker", "ports": {"db": 18998}}), encoding="utf-8")
+        with mock.patch.dict(os.environ, self.env):
+            state = lanes.read_state(lanes.Lane("demo", "main"))
+        self.assertIs(state.shape, config.AppShape.WORKER)
+
+    def test_read_state_server_without_app_port_is_state_error(self):
+        self.write_state_file("UP", 99999)
+        state = json.loads(self.state_file.read_text())
+        self.state_file.write_text(json.dumps({**state, "ports": {"db": 18998}}), encoding="utf-8")
+        with mock.patch.dict(os.environ, self.env), self.assertRaises(errors.StateError) as caught:
+            lanes.read_state(lanes.Lane("demo", "main"))
+        self.assertIn("has no integer app port", str(caught.exception))
 
     def test_read_state_reads_failure_record(self):
         self.write_state_file("FAILED", None)

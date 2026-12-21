@@ -14,7 +14,7 @@ from pathlib import Path
 
 from rig.checkout import Checkout, run_name
 from rig.command import Ctx, Result, failed_start, require_up
-from rig.config import Config, Mode, Step, cache_root, expand
+from rig.config import Config, Mode, Step, app_shape, cache_root, expand
 from rig.context import app_env, compose_argv, compose_env, compose_path, pick_mode, placeholders, run_ctx
 from rig.errors import RigError, StartFailed
 from rig.lanes import (
@@ -147,13 +147,14 @@ def require_free_ports(ports: dict[str, int]) -> None:
 
 
 def starting_state(cfg: Config, checkout: Checkout, lane: Lane, lease: Lease, mode: str, evidence: Path,
-                   base: str) -> RunState:
+                   base: str | None) -> RunState:
     return RunState(
         phase=Phase.STARTING, repo=cfg.repo, tree=str(checkout.tree), branch=checkout.branch, head=checkout.head,
         mode=mode, pid=None, ports=slot_ports(cfg, lease.slot), base=base, evidence=str(evidence),
         started=lease.started, rig_pid=os.getpid(), lane=lane.name, slot=lease.slot,
         compose_project=slot_project(cfg, lease.slot) if cfg.compose_project else None,
         compose_file=compose_path(cfg) if cfg.compose_project else None,
+        shape=app_shape(cfg.modes[mode].app or cfg.app, cfg.ports),
     )
 
 

@@ -7,7 +7,7 @@ import time
 import urllib.error
 import urllib.request
 
-from rig.config import CmdProbe, Config, UrlProbe, expand
+from rig.config import CmdProbe, Config, Probe, UrlProbe, expand
 from rig.context import compose_argv, compose_env
 from rig.errors import RigError
 from rig.lanes import RunState
@@ -62,12 +62,12 @@ def cmd_body(probe: CmdProbe, subs: dict[str, str], cfg: Config, deadline: float
 BODIES = {UrlProbe: url_body, CmdProbe: cmd_body}
 
 
-def probe_body(probe: UrlProbe | CmdProbe, subs: dict[str, str], cfg: Config, deadline: float | None,
+def probe_body(probe: Probe, subs: dict[str, str], cfg: Config, deadline: float | None,
                state: RunState, headers: dict[str, str]) -> str:
     return BODIES[type(probe)](probe, subs, cfg, deadline, state, headers)
 
 
-def failing_probes(cfg: Config, state: RunState, probes: tuple[UrlProbe | CmdProbe, ...], ctx: dict[str, str],
+def failing_probes(cfg: Config, state: RunState, probes: tuple[Probe, ...], ctx: dict[str, str],
                    headers: dict[str, str], deadline: float | None = None) -> dict[str, str]:
     bodies = {p.name: probe_body(p, ctx, cfg, deadline, state, headers) for p in probes}
     return {p.name: bodies[p.name][:200] for p in probes if p.contains not in bodies[p.name]}

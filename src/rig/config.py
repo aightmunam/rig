@@ -5,6 +5,7 @@ import re
 import stat
 import tomllib
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 from rig.errors import ConfigError
@@ -42,6 +43,18 @@ class Step:
     cwd: str = "{run}"
 
 
+class AppShape(Enum):
+    SERVER = "server"
+    WORKER = "worker"
+    TOOL = "tool"
+
+
+def app_shape(app: Step | None, ports: dict[str, int]) -> AppShape:
+    if app is None:
+        return AppShape.TOOL
+    return AppShape.SERVER if "app" in ports else AppShape.WORKER
+
+
 @dataclass(frozen=True)
 class Deps:
     check: Step
@@ -68,9 +81,9 @@ class Config:
     env: dict[str, str]
     setup: tuple[Step, ...]
     app: Step
-    ready: tuple[UrlProbe | CmdProbe, ...]
+    ready: tuple[Probe, ...]
     ready_timeout: int
-    doctor: tuple[UrlProbe | CmdProbe, ...]
+    doctor: tuple[Probe, ...]
     modes: dict[str, Mode]
     default_mode: str
     openapi: str
@@ -152,10 +165,11 @@ class CmdProbe:
         return []
 
 
+Probe = UrlProbe | CmdProbe
 PROBE_KINDS = {"url": UrlProbe, "cmd": CmdProbe}
 
 
-def _probe(value: object, where: str, keys: set[str] = PROBE_KEYS) -> UrlProbe | CmdProbe:
+def _probe(value: object, where: str, keys: set[str] = PROBE_KEYS) -> Probe:
     t = _table(value, where, keys)
     if ("url" in t) == ("cmd" in t):
         raise ConfigError(f"rig.toml: {where} needs exactly one of url and cmd", f"keep url or cmd in {where}, not both")
@@ -169,7 +183,7 @@ def _probe(value: object, where: str, keys: set[str] = PROBE_KEYS) -> UrlProbe |
 READY_TIMEOUT = 60
 
 
-def _ready(value: object) -> tuple[tuple[UrlProbe | CmdProbe, ...], int]:
+def _ready(value: object) -> tuple[tuple[Probe, ...], int]:
     if isinstance(_need(value, (dict, list), "ready", "a table or an array of tables"), list):
         return tuple(_probe(v, f"ready[{i}]") for i, v in enumerate(value)), READY_TIMEOUT
     probe = _probe(value, "ready", PROBE_KEYS | {"timeout"})

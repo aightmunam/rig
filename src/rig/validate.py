@@ -6,9 +6,10 @@ import subprocess
 import urllib.parse
 from dataclasses import fields
 from pathlib import Path
+from typing import get_args
 
 from rig.checkout import Checkout
-from rig.config import MAX_PORT, CmdProbe, Config, Mode, Step, UrlProbe, expand
+from rig.config import MAX_PORT, Config, Mode, Probe, Step, expand
 from rig.context import placeholders, port_vars
 from rig.errors import ConfigError, RigError
 from rig.lanes import Lane, SLOT_STRIDE, slot_ports
@@ -19,7 +20,7 @@ def _step_templates(step: Step, key: str) -> list[tuple[str, str]]:
     return [(f"{key}.cwd", step.cwd), *((f"{key}.cmd[{i}]", t) for i, t in enumerate(step.cmd))]
 
 
-def _probe_templates(probe: UrlProbe | CmdProbe, key: str) -> list[tuple[str, str]]:
+def _probe_templates(probe: Probe, key: str) -> list[tuple[str, str]]:
     return [(f"{key}.{k}", t) for k, t in probe.templates()]
 
 
@@ -33,7 +34,7 @@ def _walk(key: str, value: object) -> list[tuple[str, str]]:
         return [(key, value)]
     if isinstance(value, Step):
         return _step_templates(value, key)
-    if isinstance(value, (UrlProbe, CmdProbe)):
+    if isinstance(value, get_args(Probe)):
         return _probe_templates(value, key)
     if isinstance(value, Mode):
         return _walk(f"{key}.env", value.env) + _walk(f"{key}.app", value.app)

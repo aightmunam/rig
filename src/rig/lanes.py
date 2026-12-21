@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from rig.checkout import MAIN_LANE
-from rig.config import Config, cache_root
+from rig.config import AppShape, Config, cache_root
 from rig.errors import RigError, StateError
 from rig.process import SETUP_PID, alive, is_recorded, owns_port, recorded_process
 
@@ -47,7 +47,7 @@ class RunState:
     mode: str
     pid: int | None
     ports: dict[str, int]
-    base: str
+    base: str | None
     evidence: str
     started: str
     failure: Failure | None = None
@@ -56,6 +56,7 @@ class RunState:
     slot: int = 0
     compose_project: str | None = None
     compose_file: str | None = None
+    shape: AppShape = AppShape.SERVER
 
 
 def phase_name(phase: Phase | None) -> str:
@@ -104,11 +105,13 @@ def read_state(lane: Lane) -> RunState | None:
         if not isinstance(data, dict):
             raise TypeError(f"{type(data).__name__} is not a JSON object")
         failure = data.get("failure")
-        state = RunState(**{**data, "phase": Phase(data["phase"]),
+        state = RunState(**{**data, "phase": Phase(data["phase"]), "shape": AppShape(data.get("shape", "server")),
                             "failure": None if failure is None else Failure(**failure)})
         if not (state.pid is None or type(state.pid) is int):
             raise TypeError(f"pid {state.pid!r} is not an integer")
-        if not (isinstance(state.ports, dict) and type(state.ports.get("app")) is int):
+        if not (isinstance(state.ports, dict) and all(type(v) is int for v in state.ports.values())):
+            raise TypeError(f"ports {state.ports!r} is not a table of integer ports")
+        if state.shape is AppShape.SERVER and "app" not in state.ports:
             raise TypeError(f"ports {state.ports!r} has no integer app port")
         return state
     except (ValueError, TypeError, KeyError) as e:
@@ -120,12 +123,14 @@ def write_state(lane: Lane, state: RunState) -> None:
     path = lane.state_path
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name("state.json.tmp")
-    data = {**asdict(state), "phase": state.phase.value}
+    data = {**asdict(state), "phase": state.phase.value, "shape": state.shape.value}
     # Lane main at slot 0 drops lane and slot, so a 0.2.1 rig can read a state with no compose project.
     if state.lane == MAIN_LANE:
         del data["lane"]
     if state.slot == 0:
         del data["slot"]
+    if state.shape is AppShape.SERVER:
+        del data["shape"]
     for key in ("compose_project", "compose_file"):
         if data[key] is None:
             del data[key]
