@@ -9,6 +9,7 @@ import os
 import shlex
 import shutil
 import socket
+import socketserver
 import stat
 import subprocess
 import sys
@@ -24,6 +25,7 @@ ROOT = HERE.parent
 FIXTURES = HERE / "fixtures" / "rig"
 DEMO = FIXTURES / "demo"
 FAKE_DOCKER = FIXTURES / "fake-docker"
+SERVE = FIXTURES / "serve.py"
 sys.path.insert(0, str(ROOT / "src"))
 from rig import checkout, command, config, context, drive_commands, errors, lanes, probes, process, run_commands, validate
 from rig.cli import COMMANDS
@@ -34,6 +36,14 @@ GROUPS = {
     "Interaction": ["call", "publish", "wait-settle"],
     "Streaming": ["logs", "queues"],
 }
+
+
+class QuickHTTPServer(http.server.HTTPServer):
+    """HTTPServer without the reverse DNS lookup that takes 35 s on macOS CI runners."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def make_checkout(tmp: Path, name: str) -> Path:
@@ -148,6 +158,7 @@ class RigTest(unittest.TestCase):
             text = text.replace(old, new)
         skill = self.tmp / "verify" / "demo"
         skill.mkdir()
+        shutil.copy(SERVE, skill / "serve.py")
         (skill / "rig.toml").write_text(text + extra, encoding="utf-8")
         return make_checkout(self.tmp, "demo")
 
@@ -1303,7 +1314,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         tree = self.run_checkout()
         rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
         rig_toml.write_text(rig_toml.read_text().replace(
-            '["python3", "-m", "http.server", "--bind", "127.0.0.1", "{port.app}"]', '["sh", "-c", "python3 -m http.server --bind 127.0.0.1 {port.app}; true"]'))
+            '["python3", "{skill}/serve.py", "--bind", "127.0.0.1", "{port.app}"]', f'["sh", "-c", "python3 {SERVE} --bind 127.0.0.1 {{port.app}}; true"]'))
         r = run_rig("up", cwd=tree, env=self.env)
         state = json.loads(self.state_file.read_text())
         self.addCleanup(lambda: subprocess.run(["kill", "--", f"-{state['pid']}"], capture_output=True))
@@ -1406,8 +1417,8 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             'ready = { name = "listing", url = "{base}/", contains = "Directory listing", timeout = 10 }\n': ""})
         rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
         rig_toml.write_text(rig_toml.read_text().replace(
-            '["python3", "-m", "http.server", "--bind", "127.0.0.1", "{port.app}"]',
-            '["sh", "-c", "sleep 1; exec python3 -m http.server --bind 127.0.0.1 {port.app}"]'))
+            '["python3", "{skill}/serve.py", "--bind", "127.0.0.1", "{port.app}"]',
+            f'["sh", "-c", "sleep 1; exec python3 {SERVE} --bind 127.0.0.1 {{port.app}}"]'))
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(self.state_file.read_text())["phase"], "UP")
@@ -1493,7 +1504,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def detached_server(self, port: int) -> int:
         out = subprocess.run(
-            ["sh", "-c", f"python3 -m http.server {port} --bind 127.0.0.1 >/dev/null 2>&1 & echo $!"],
+            ["sh", "-c", f"python3 {SERVE} {port} --bind 127.0.0.1 >/dev/null 2>&1 & echo $!"],
             cwd=self.tmp, capture_output=True, text=True, check=True,
         )
         pid = int(out.stdout)
@@ -1743,7 +1754,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             def log_message(self, *args):
                 pass
 
-        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        server = QuickHTTPServer(("127.0.0.1", 0), Handler)
         self.addCleanup(server.server_close)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -1784,7 +1795,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             def log_message(self, *args):
                 pass
 
-        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        server = QuickHTTPServer(("127.0.0.1", 0), Handler)
         self.addCleanup(server.server_close)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -2032,7 +2043,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         tree = self.run_checkout()
         other = self.tmp / "other-checkout"
         other.mkdir()
-        holder = subprocess.Popen([sys.executable, "-m", "http.server", "18999", "--bind", "127.0.0.1"],
+        holder = subprocess.Popen([sys.executable, str(SERVE), "18999", "--bind", "127.0.0.1"],
                                   cwd=other, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(holder.wait)
         self.addCleanup(holder.kill)
@@ -2085,7 +2096,8 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIsNone(sleep.poll())
 
-    APP_PY = """import http.server, json, os, sys
+    APP_PY = """import http.server, json, os, socket, sys
+socket.getfqdn = lambda name="": name or "localhost"
 port, out = int(sys.argv[1]), sys.argv[2]
 with open(os.path.join(out, "env.json"), "w") as f:
     json.dump(sorted(os.environ), f)
@@ -2101,7 +2113,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 """
     RECORDING_APP = {
-        '["python3", "-m", "http.server", "--bind", "127.0.0.1", "{port.app}"]': '["python3", "{skill}/app.py", "{port.app}", "{evidence}"]',
+        '["python3", "{skill}/serve.py", "--bind", "127.0.0.1", "{port.app}"]': '["python3", "{skill}/app.py", "{port.app}", "{evidence}"]',
     }
 
     def recording_checkout(self, extra: str) -> Path:
@@ -2143,7 +2155,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         })
         rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
         rig_toml.write_text(rig_toml.read_text().replace(
-            '["python3", "-m", "http.server", "--bind", "127.0.0.1", "{port.app}"]', '["python3", "-c", "import time; time.sleep(2)"]'))
+            '["python3", "{skill}/serve.py", "--bind", "127.0.0.1", "{port.app}"]', '["python3", "-c", "import time; time.sleep(2)"]'))
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("never", r.stderr)
@@ -2164,7 +2176,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         r = run_rig("up", "--dry-run", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("compose", r.stdout)
-        self.assertIn("http.server", r.stdout)
+        self.assertIn("serve.py", r.stdout)
         self.assertFalse(self.state_file.exists())
         self.assertEqual(self.docker_log.read_text() if self.docker_log.exists() else "", "")
 
@@ -2237,7 +2249,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
             def log_message(self, *args):
                 pass
 
-        server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        server = QuickHTTPServer(('127.0.0.1', 0), Handler)
         self.addCleanup(server.server_close)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -2268,8 +2280,8 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
             ("env.DATABASE_URL", "postgresql://u:p@localhost:{port.db}/x"),
             ("setup[0].cwd", "{tree}"), ("setup[0].cmd[0]", "{venv}/bin/python"),
             ("setup[0].cmd[1]", "-c"), ("setup[0].cmd[2]", "pass"),
-            ("app.cwd", "{run}"), ("app.cmd[0]", "python3"), ("app.cmd[1]", "-m"), ("app.cmd[2]", "http.server"),
-            ("app.cmd[3]", "--bind"), ("app.cmd[4]", "127.0.0.1"), ("app.cmd[5]", "{port.app}"),
+            ("app.cwd", "{run}"), ("app.cmd[0]", "python3"), ("app.cmd[1]", "{skill}/serve.py"),
+            ("app.cmd[2]", "--bind"), ("app.cmd[3]", "127.0.0.1"), ("app.cmd[4]", "{port.app}"),
             ("ready[0].url", "{base}/ht"),
             ("doctor[0].url", "{base}/openapi.json"),
             ("doctor[1].cmd[0]", "exec"), ("doctor[1].cmd[1]", "-T"), ("doctor[1].cmd[2]", "db"),
