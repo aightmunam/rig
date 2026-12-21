@@ -71,7 +71,7 @@ Some tests assert the full error text. When you change an error text, change its
 
 ## Release a version
 
-1. Set the same version in `flake.nix` (`version`) and `pyproject.toml` (`version`).
+1. Set the same version in `flake.nix` (`version`), `pyproject.toml` (`version`) and the 3 install lines of `README.md` (`vX.Y.Z`).
 2. Commit with the subject `Release X.Y.Z`.
 3. Tag the commit `vX.Y.Z`, then push `main` and the tag. Get the user's OK before the push to `main`.
 4. Update each downstream pin, for example a home-manager flake input, to the new tag.

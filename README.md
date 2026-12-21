@@ -46,13 +46,13 @@ rig needs Python 3.14 or newer. Install it in one of these ways:
 
 ```sh
 # pipx
-pipx install git+https://github.com/aightmunam/rig@v0.3.1
+pipx install git+https://github.com/aightmunam/rig@v0.4.0
 
 # Nix
-nix profile install github:aightmunam/rig/v0.3.1
+nix profile install github:aightmunam/rig/v0.4.0
 ```
 
-For Home Manager, add the flake input `rig.url = "github:aightmunam/rig/v0.3.1";`, then add `inputs.rig.packages.${system}.default` to `home.packages`.
+For Home Manager, add the flake input `rig.url = "github:aightmunam/rig/v0.4.0";`, then add `inputs.rig.packages.${system}.default` to `home.packages`.
 
 > [!NOTE]
 > `pkgs.rig` in nixpkgs is a different tool with the same name.
