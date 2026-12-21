@@ -17,6 +17,19 @@ stop pid 37805
 
 rig also has `rig thoughts`, which keeps the `thoughts/` notes of each checkout in one git repo.
 
+## Why rig
+
+I wrote rig so that my coding agents have one CLI to run all of my apps.
+
+Each of my repos starts in its own way. One app needs Docker Compose services and a migration. Another needs a venv, and another needs only a static server. Without rig, an agent must find and run those steps again in each repo. With rig, the steps are in one `rig.toml` for each repo. The agent runs the same commands in each repo: `rig up`, `rig call`, `rig db`, `rig logs` and `rig cleanup`.
+
+The other features of rig come from that use:
+
+- An agent must show that a change works, so `rig call` and `rig db` write evidence files.
+- Agents work in parallel worktrees, so each worktree gets its own lane and ports.
+- An agent reads errors, so each error names the next command to run.
+- An agent must not touch a real system, so rig accepts only local URLs and stops only what it started.
+
 ## Features
 
 - **One command to start.** `rig up` starts the Docker Compose services, runs the setup steps, starts the app and waits until it is ready.
