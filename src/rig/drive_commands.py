@@ -19,7 +19,7 @@ from rig.context import app_env, compose_argv, compose_env, pick_mode, placehold
 from rig.errors import RigError
 from rig.lanes import RunState, read_state, slot_ports
 from rig.probes import HTTP_TIMEOUT, call_headers, header_dict
-from rig.process import exit_text, run_checked, stop_reaping, tail
+from rig.process import exit_code, exit_text, run_checked, stop_reaping, tail
 
 
 def routes_args(parser: argparse.ArgumentParser) -> None:
@@ -76,7 +76,8 @@ def run(ctx: Ctx) -> Result:
     cwd = expand(args.cwd, tctx)
     try:
         proc = subprocess.Popen(argv, cwd=cwd, env=app_env(cfg, pick_mode(cfg, state.mode), tctx), stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                                start_new_session=True)
     except OSError as e:
         raise RigError(f"run: {argv[0]} could not start: {e.strerror}",
                        "check the command path, or rig run --dry-run <proof> -- <command> to see the command") from e
@@ -91,7 +92,7 @@ def run(ctx: Ctx) -> Result:
     except KeyboardInterrupt:
         stop_reaping(proc)
         raise
-    code = proc.returncode
+    code = exit_code(proc.returncode)
     append_proof(state, args.proof, f"{head}{output}EXIT: {code}\n")
     return Result(code, {"exit_code": code, "output": output}, output.rstrip("\n"))
 

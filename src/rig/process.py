@@ -115,6 +115,10 @@ def stop_reaping(proc: subprocess.Popen) -> str:
     return output
 
 
+def exit_code(returncode: int) -> int:
+    return 128 - returncode if returncode < 0 else returncode
+
+
 def leads_group(pid: int) -> bool:
     try:
         return os.getpgid(pid) == pid

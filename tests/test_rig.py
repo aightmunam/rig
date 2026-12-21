@@ -363,6 +363,22 @@ class RigTest(unittest.TestCase):
         r = run_rig("run", "p", "--", "true", cwd=tree, env=self.env)
         self.assertEqual((r.returncode, r.stderr), (1, "error: no run of demo is up\nfix: rig up\n"), r.stdout)
 
+    def test_rig_run_replaces_invalid_utf8(self):
+        tree = self.rig_run_up()
+        r = run_rig("run", "b", "--", "python3", "-c", "import sys; sys.stdout.buffer.write(b'\\xffok\\n')",
+                    cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "\ufffdok\n")
+        proof = (Path(run_rig("info", "evidence", cwd=tree, env=self.env).stdout.strip()) / "b.txt").read_text()
+        self.assertIn("\ufffdok\nEXIT: 0\n", proof)
+
+    def test_rig_run_signal_exit_uses_shell_code(self):
+        tree = self.rig_run_up()
+        r = run_rig("run", "s", "--", "sh", "-c", "kill -TERM $$", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 143, r.stdout + r.stderr)
+        proof = (Path(run_rig("info", "evidence", cwd=tree, env=self.env).stdout.strip()) / "s.txt").read_text()
+        self.assertIn("EXIT: 143\n", proof)
+
     def test_rig_run_timeout_stops_group(self):
         tree = self.rig_run_up()
         run_dir = self.state_file.parent
