@@ -115,7 +115,7 @@ def cross_key_problems(cfg: Config) -> list[str]:
     if not cfg.ready and any(app_shape(app, cfg.ports) is AppShape.WORKER for app in apps):
         problems.append("ready: an app without ports.app needs a ready probe, for example a log probe")
     kinds = (("ready", cfg.ready), ("doctor", cfg.doctor))
-    if not any(apps):
+    if any((mode.app or cfg.app) is None for mode in cfg.modes.values()):
         problems += [f"{kind}: probe {p.name} reads app.log, and no app runs (add app to rig.toml)"
                      for kind, probes in kinds for p in probes if isinstance(p, LogProbe) and p.log == "app.log"]
     return problems + [f"{kind}[{i}]: {problem}"

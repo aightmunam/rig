@@ -8,8 +8,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from rig.config import AppShape, CmdProbe, Config, LogProbe, Probe, UrlProbe, expand
-from rig.context import compose_argv, compose_env
+from rig.config import AppShape, CmdProbe, Config, HostCmdProbe, LogProbe, Probe, UrlProbe, expand
+from rig.context import app_env, compose_argv, compose_env
 from rig.errors import RigError
 from rig.lanes import RunState
 from rig.process import port_owner, run_bounded
@@ -60,13 +60,26 @@ def cmd_body(probe: CmdProbe, subs: dict[str, str], cfg: Config, deadline: float
         return f"<probe timed out after {timeout:.0f}s>"
 
 
+def host_cmd_body(probe: HostCmdProbe, subs: dict[str, str], cfg: Config, deadline: float | None,
+                  state: RunState, headers: dict[str, str]) -> str:
+    argv = [expand(t, subs) for t in probe.cmd]
+    timeout = None if deadline is None else max(1.0, deadline - time.monotonic())
+    try:
+        return subprocess.run(argv, cwd=subs["tree"], env=app_env(cfg, cfg.modes[state.mode], subs),
+                              capture_output=True, text=True, timeout=timeout).stdout
+    except subprocess.TimeoutExpired:
+        return f"<probe timed out after {timeout:.0f}s>"
+    except OSError as e:
+        return f"<{e}>"
+
+
 def log_body(probe: LogProbe, subs: dict[str, str], cfg: Config, deadline: float | None,
              state: RunState, headers: dict[str, str]) -> str:
     path = Path(subs["run"]) / probe.log
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else f"<no file {path}>"
 
 
-BODIES = {UrlProbe: url_body, CmdProbe: cmd_body, LogProbe: log_body}
+BODIES = {UrlProbe: url_body, CmdProbe: cmd_body, HostCmdProbe: host_cmd_body, LogProbe: log_body}
 
 
 def probe_body(probe: Probe, subs: dict[str, str], cfg: Config, deadline: float | None,

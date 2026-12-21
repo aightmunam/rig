@@ -325,6 +325,44 @@ class RigTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("ready: probe s reads app.log, and no app runs (add app to rig.toml)", r.stderr)
 
+    def test_check_log_probe_without_app_in_default_mode(self):
+        tree = self.worker_checkout(
+            self.TOOL + 'ready = { name = "s", log = "app.log", contains = "x" }\n'
+            '[modes.default]\n'
+            '[modes.full]\n'
+            """app = { name = "w", cmd = ["python3", "-c", "print('x')"] }\n""")
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("ready: probe s reads app.log, and no app runs (add app to rig.toml)", r.stderr)
+
+    HOST_CMD = (TOOL + 'env = { GREETING = "hi-{port.db}" }\n'
+                'ready = { name = "env", host_cmd = ["sh", "-c", "echo $GREETING"], contains = "hi-18998" }\n')
+
+    def test_host_cmd_probe_gets_app_env(self):
+        tree = self.worker_checkout(self.HOST_CMD)
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_check_host_cmd_needs_no_compose(self):
+        tree = self.worker_checkout(self.HOST_CMD)
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.stdout, "ok demo\n", r.stderr)
+
+    def test_host_cmd_probe_missing_binary_fails_probe(self):
+        tree = self.worker_checkout(
+            self.TOOL + 'ready = { name = "bin", host_cmd = ["/nonexistent/x"], contains = "ready", timeout = 2 }\n')
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("No such file or directory", r.stderr)
+        self.assertIn("not ready after 2s, failing: {'bin':", r.stderr)
+
+    def test_probe_with_two_kinds_names_all(self):
+        tree = self.demo_checkout(
+            'ready = { name = "up", url = "http://127.0.0.1:{port.app}/", log = "app.log", contains = "x" }\n')
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("rig.toml: ready needs exactly one of url, cmd, host_cmd and log", r.stderr)
+
     def test_check_names_bad_ports_type(self):
         tree = self.demo_checkout(replace={"ports = { app = 18999 }": "ports = 5"})
         r = run_rig("check", cwd=tree, env=self.env)

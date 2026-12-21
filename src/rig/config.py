@@ -134,7 +134,7 @@ def _step(value: object, key: str) -> Step:
     )
 
 
-PROBE_KEYS = {"name", "url", "cmd", "log", "contains"}
+PROBE_KEYS = {"name", "url", "cmd", "host_cmd", "log", "contains"}
 
 
 @dataclass(frozen=True)
@@ -166,6 +166,19 @@ class CmdProbe:
 
 
 @dataclass(frozen=True)
+class HostCmdProbe:
+    name: str
+    cmd: tuple[str, ...]
+    contains: str
+
+    def templates(self) -> list[tuple[str, str]]:
+        return [(f"host_cmd[{i}]", t) for i, t in enumerate(self.cmd)]
+
+    def problems(self, cfg: Config) -> list[str]:
+        return []
+
+
+@dataclass(frozen=True)
 class LogProbe:
     name: str
     log: str
@@ -178,8 +191,8 @@ class LogProbe:
         return []
 
 
-Probe = UrlProbe | CmdProbe | LogProbe
-PROBE_KINDS = {"url": UrlProbe, "cmd": CmdProbe, "log": LogProbe}
+Probe = UrlProbe | CmdProbe | HostCmdProbe | LogProbe
+PROBE_KINDS = {"url": UrlProbe, "cmd": CmdProbe, "host_cmd": HostCmdProbe, "log": LogProbe}
 LOG_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
 
 
@@ -187,11 +200,12 @@ def _probe(value: object, where: str, keys: set[str] = PROBE_KEYS) -> Probe:
     t = _table(value, where, keys)
     kinds = [k for k in PROBE_KINDS if k in t]
     if len(kinds) != 1:
-        raise ConfigError(f"rig.toml: {where} needs exactly one of url, cmd and log",
-                          f"keep one of url, cmd and log in {where}")
+        *rest, last = PROBE_KINDS
+        names = f"{', '.join(rest)} and {last}"
+        raise ConfigError(f"rig.toml: {where} needs exactly one of {names}", f"keep one of {names} in {where}")
     name = _need(_get(t, "name", f"{where}.name"), str, f"{where}.name", "a string")
     kind = kinds[0]
-    target = _str_list(t["cmd"], f"{where}.cmd") if kind == "cmd" else _need(t[kind], str, f"{where}.{kind}", "a string")
+    target = _str_list(t[kind], f"{where}.{kind}") if kind in ("cmd", "host_cmd") else _need(t[kind], str, f"{where}.{kind}", "a string")
     if kind == "log" and not LOG_NAME.fullmatch(target):
         raise ConfigError(f"rig.toml: {where}.log must be a file name in the run dir, got {target!r}",
                           f"write {where}.log as a file name in the run dir, for example app.log")
