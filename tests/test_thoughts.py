@@ -426,6 +426,19 @@ class ThoughtsTest(unittest.TestCase):
         self.assertEqual((r.returncode, state.get("ok"), state.get("step"), len(self.lines(self.tmp / "notify.txt"))),
                          (1, False, "recover", 1), r.stderr)
 
+    def test_recover_failure_records_conflict_copies(self):
+        a = Remote(self.tmp / "git").clone("a")
+        (a / "n.md").write_text("n\n")
+        git(a, "add", "n.md")
+        git(a, "commit", "-q", "-m", "n")
+        (a / "n.md").write_text("USER-EDIT-n\n")
+        (a / ".git" / "rebase-merge").mkdir()
+        r = self.sync(a)
+        state = self.sync_state()
+        self.assertEqual((r.returncode, state.get("step"), state.get("conflicts")),
+                         (1, "recover", [p.name for p in a.glob("n.md.*.conflict")]), r.stderr)
+        self.assertNotEqual(state.get("conflicts"), [])
+
     def test_stale_index_lock_is_removed(self):
         results = []
         for age in (3600, 0):

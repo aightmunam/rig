@@ -347,7 +347,7 @@ def sync(s: Settings, message: str | None) -> SyncState:
         committed, conflicts = False, []
         try:
             clear_stale_index_lock(s.repo)
-            conflicts += recover_interrupted(s)
+            recover_interrupted(s, conflicts)
             branch = out(git(s.repo, "symbolic-ref", "--short", "HEAD", step=Step.RECOVER))
             committed = commit_all(s, message)
             fetch(s.repo)
@@ -380,16 +380,20 @@ def clear_stale_index_lock(repo: Path) -> None:
         pass
 
 
-def recover_interrupted(s: Settings) -> list[str]:
+def recover_interrupted(s: Settings, conflicts: list[str]) -> None:
+    """Save the changes of a stopped merge or rebase into conflicts, then clear it.
+
+    It adds the copies before the reset or abort, so a failed abort still records them.
+    """
     git_dir = s.repo / ".git"
     merging = (git_dir / "MERGE_HEAD").exists()
     rebasing = (git_dir / "rebase-merge").exists() or (git_dir / "rebase-apply").exists()
-    copies = save_changes(s) if merging or rebasing else []
+    if merging or rebasing:
+        conflicts += save_changes(s)
     if merging:
         git(s.repo, "reset", "-q", "--hard", "HEAD", step=Step.RECOVER)
     if rebasing:
         git(s.repo, "rebase", "--abort", step=Step.RECOVER)
-    return copies
 
 
 def commit_all(s: Settings, message: str | None) -> bool:
