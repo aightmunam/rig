@@ -25,11 +25,11 @@ All keys are optional.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `ports` | table of name to integer | `{}` | The ports of the run. |
-| `app` | step | none | The app process. `up` starts it and `cleanup` stops it. Without it, `up` runs compose and setup only. |
+| `app` | step | none | The app process. `up` starts it and `cleanup` stops it. Without it and without a mode `app`, `up` runs compose and setup, then waits on the ready probes. |
 | `base_url` | string | `"http://127.0.0.1:{port.app}"` when `ports` has `app`, else none | The base URL of the app. It is the `{base}` placeholder. |
 | `venv` | string | none | The Python venv, as a path relative to the checkout. The value `"poetry"` asks `poetry env info -p` for the path. |
 | `compose` | table | none | The Docker Compose project. See [Compose](#compose). |
-| `env` | table of name to string | `{}` | Env vars for the setup steps, the app and the `publish` step. These steps get only `HOME`, `PATH` and these vars. |
+| `env` | table of name to string | `{}` | Env vars for the setup steps, the app, the `publish` step, `host_cmd` probes and `rig run`. These get only `HOME`, `PATH` and these vars. |
 | `setup` | list of steps | `[]` | Steps that `up` runs in order before it starts the app. |
 | `ready` | probe, or list of probes | `[]` | The probes that `up` waits for. |
 | `doctor` | list of probes | `[]` | The probes of `rig doctor`. |
@@ -62,7 +62,7 @@ These steps run inside the compose project. rig puts `docker compose -p <project
 
 The `publish` step runs on the host. rig adds the path of the payload file as the last argument.
 
-rig starts the app in a new process group. The app process, or a child in its group, must listen on `port.app`. So a wrapper such as `npm run dev`, `cargo run` or `go run .` works. A server that starts its own session, as a daemon does, fails `rig up`. `rig cleanup` stops the whole group.
+rig starts the app in a new process group. For a server, the app process, or a child in its group, must listen on `port.app`. See [App shapes](#app-shapes). So a wrapper such as `npm run dev`, `cargo run` or `go run .` works. A server that starts its own session, as a daemon does, fails `rig up`. `rig cleanup` stops the whole group.
 
 rig puts a placeholder value into `cmd` as it is. A `["sh", "-c", "..."]` step must quote `{tree}` and the other paths itself.
 
@@ -72,7 +72,7 @@ The keys `app` and `ports.app` set the shape of the run:
 
 | Shape | Config | `up` waits for | `doctor` checks | `cleanup` stops |
 |---|---|---|---|---|
-| server | `app` and `ports.app` | The ready probes, and the app or a child in its process group listens on `port.app`. | The app pid is alive and owns `port.app`, then the doctor probes. | The process group of the app, then the compose project. |
+| server | `app` and `ports.app` | The ready probes, and the app or a child in its process group listens on `port.app`. | The app pid is alive, and it or a child in its process group owns `port.app`, then the doctor probes. | The process group of the app, then the compose project. |
 | worker | `app`, no `ports.app` | The ready probes. The app must still run after they pass. | The app pid is alive and is the process rig started, then the doctor probes. | The process group of the app, then the compose project. |
 | tool | no `app` | The ready probes. | The doctor probes. | The compose project. |
 
