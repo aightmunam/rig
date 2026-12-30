@@ -30,18 +30,13 @@ def label(scope, access) -> str:
 
 
 def thought_pages(home, folders):
-    """Yield (path, text, scope) of each page of ~/thoughts."""
-    from rig.mem.notes import Scope, below, private_path, read_text
+    """Yield (path, scope) of each page of ~/thoughts."""
+    from rig.mem.notes import page_scope
 
     for path in (home / "thoughts").rglob("*.md"):
-        if path.name == "MEMORY.md":
-            continue
-        if below(os.path.realpath(path), folders.exclude):
-            continue
-        private = private_path(path, home, folders)
-        text = read_text(path)
-        if text is not None:
-            yield path, text, Scope.PRIVATE if private else Scope.SHARED
+        scope = page_scope(path, home, folders)
+        if path.name != "MEMORY.md" and scope:
+            yield path, scope
 
 
 def rank(docs, query: str, limit: int) -> list:
@@ -63,7 +58,7 @@ def search(args) -> int:
     import re
 
     from rig.errors import RigError
-    from rig.mem.notes import Scope, load_notes
+    from rig.mem.notes import best_paths, load_notes, read_text
 
     query = " ".join(args.words)
     if not re.search(r"\w", query):
@@ -72,7 +67,8 @@ def search(args) -> int:
     sources = (
         ("Memories", ((n.path, f"{n.path.stem} {n.name} {n.description}", n.body, n.scope)
                       for n in load_notes(home, folders))),
-        ("Thoughts", ((path, path.stem, text, scope) for path, text, scope in thought_pages(home, folders))),
+        ("Thoughts", ((path, path.stem, text, scope) for path, scope in best_paths(thought_pages(home, folders))
+                      if (text := read_text(path)) is not None)),
     )
     found = False
     for title, items in sources:
@@ -95,7 +91,10 @@ def last_edit(home, link: str):
     import re
     import subprocess
 
-    run = subprocess.run([home / ".agents/bin/atl", "page", link], capture_output=True, text=True)
+    try:
+        run = subprocess.run([home / ".agents/bin/atl", "page", link], capture_output=True, text=True)
+    except OSError:
+        return None
     found = re.search(r"^Last edit: (\S+)", run.stdout, re.M)
     return found and found[1]
 
@@ -104,8 +103,9 @@ def check(args) -> int:
     """Print each note that needs a second look. Return the exit code."""
     import re
     from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
 
-    from rig.mem.notes import Scope, load_notes, private_path, read_text
+    from rig.mem.notes import Scope, index_links, load_notes, location, page_scope, read_text
 
     home, folders, access = session()
     for note in sorted(load_notes(home, folders), key=lambda n: n.path):
@@ -115,17 +115,17 @@ def check(args) -> int:
         name = shown(note.path, home) + label(note.scope, access)
         for path in sorted(set(re.findall(r"~/[\w./+@-]*\w", text.replace(str(home), "~")))):
             target = home / path[2:]
-            hidden = Scope.PRIVATE not in access.search and private_path(target, home, folders)
+            hidden = Scope.PRIVATE not in access.search and page_scope(target, home, folders) is not Scope.SHARED
             if "..." not in path and not os.path.exists(target) and not hidden:
                 print(f"{name}: missing path {path}")
-        index = note.path.with_name("MEMORY.md")
-        if note.repo and f"({note.path.name})" not in (read_text(index) or ""):
+        if note.repo and not any(link in (read_text(index) or "")
+                                 for index, link in index_links(Path(location(note.path)), home)):
             print(f"{name}: not in MEMORY.md")
 
-    rows = [row for page_map, text, scope in thought_pages(home, folders)
+    rows = [row for page_map, scope in thought_pages(home, folders)
             if scope in access.search
             and page_map.name == "page-map.md" and page_map.parent.parent == home / "thoughts" / "global"
-            for row in re.findall(r"\| (https://\S+) \| (\d{4}-\d\d-\d\d) \|", text)]
+            for row in re.findall(r"\| (https://\S+) \| (\d{4}-\d\d-\d\d) \|", read_text(page_map) or "")]
     with ThreadPoolExecutor(6) as pool:
         edits = list(pool.map(lambda row: last_edit(home, row[0]), rows))
     for (link, checked), edited in zip(rows, edits):
@@ -139,12 +139,15 @@ def check(args) -> int:
 def scope(args) -> int:
     from rig.errors import RigError
     from rig.mem.access import expand
-    from rig.mem.notes import NoSuchNote, Scope, move_note
+    from rig.mem.notes import NoSuchNote, Scope, move_note, page_scope
 
     home, folders, access = session()
     side = Scope(args.side)
+    path = expand(args.note, home)
     try:
-        real = os.path.realpath(expand(args.note, home))
+        real = os.path.realpath(path)
+        if os.path.islink(path) and page_scope(path, home, folders) not in access.search:
+            raise NoSuchNote()
     except OSError:
         raise NoSuchNote() from None
     try:

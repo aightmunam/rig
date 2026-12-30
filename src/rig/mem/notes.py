@@ -53,28 +53,44 @@ def shared_project(project: str, folders) -> bool:
     return named(project, folders.shared) and not named(project, (*folders.private, *folders.scratch))
 
 
+def location(path) -> str:
+    """The place of a path itself, also when it is a link: its real folder and its name."""
+    folder, name = os.path.split(path)
+    return os.path.join(os.path.realpath(folder), name)
+
+
+def shared_note(place: str, home, folders) -> bool:
+    if below(place, (home / "memory" / "shared",)):
+        return True
+    project = claude_project(place, home)
+    return bool(project) and shared_project(project, folders)
+
+
+def strictest(path, home, folders, is_shared) -> Scope | None:
+    places = (location(path), os.path.realpath(path))
+    if any(below(place, folders.exclude) for place in places):
+        return None
+    if any(below(place, private_roots(home, folders)) or not is_shared(place, home, folders) for place in places):
+        return Scope.PRIVATE
+    return Scope.SHARED
+
+
 def scope_of(path, home, folders) -> Scope | None:
     """The scope of a note, or None for a note that is never read."""
-    real = os.path.realpath(path)
-    if below(real, folders.exclude):
-        return None
-    if below(real, private_roots(home, folders)):
-        return Scope.PRIVATE
-    if below(real, (home / "memory" / "shared",)):
-        return Scope.SHARED
-    project = claude_project(real, home)
-    return Scope.SHARED if project and shared_project(project, folders) else Scope.PRIVATE
+    return strictest(path, home, folders, shared_note)
 
 
-def private_path(path, home, folders) -> bool:
-    """Whether the name of a path must stay out of the output of a work folder."""
-    real = os.path.realpath(path)
-    if below(real, (*private_roots(home, folders), *folders.exclude)):
-        return True
+def shared_page(place: str, home, folders) -> bool:
+    """Whether a place has no private folder name of Claude in it."""
     projects = os.path.realpath(home / ".claude" / "projects")
-    if real == projects or not below(real, (projects,)):
-        return False
-    return not shared_project(os.path.relpath(real, projects).split(os.sep)[0], folders)
+    if place == projects or not below(place, (projects,)):
+        return True
+    return shared_project(os.path.relpath(place, projects).split(os.sep)[0], folders)
+
+
+def page_scope(path, home, folders) -> Scope | None:
+    """The scope of any other path, or None below an exclude path."""
+    return strictest(path, home, folders, shared_page)
 
 
 def repo_of(real: str, home) -> str:
@@ -126,15 +142,21 @@ def note_paths(home):
             yield from folder.glob("*.md")
 
 
-def load_notes(home, folders) -> list:
-    notes = {}
-    for path in note_paths(home):
-        if path.name in INDEX_NAMES:
-            continue
+def best_paths(scoped) -> list:
+    """One (path, scope) for each file. A shared path wins over a private one, then a file over a link to it."""
+    best = {}
+    for path, scope in scoped:
         real = os.path.realpath(path)
-        scope = scope_of(path, home, folders)
-        if scope is None:
-            continue
+        rank = (scope is Scope.PRIVATE, os.path.islink(path))
+        if real not in best or rank < best[real][0]:
+            best[real] = rank, path, scope
+    return [(path, scope) for _, path, scope in best.values()]
+
+
+def load_notes(home, folders) -> list:
+    scoped = ((path, scope_of(path, home, folders)) for path in note_paths(home) if path.name not in INDEX_NAMES)
+    notes = []
+    for path, scope in best_paths((path, scope) for path, scope in scoped if scope):
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
             edited = time.strftime("%Y-%m-%d", time.localtime(path.stat().st_mtime))
@@ -142,8 +164,9 @@ def load_notes(home, folders) -> list:
             continue
         fields, body = parse(text)
         description = fields.get("description") or next((line.strip() for line in body.split("\n") if line.strip()), "")
-        notes[real] = Note(path, fields.get("name") or path.stem, description, body, scope, repo_of(real, home), edited)
-    return list(notes.values())
+        repo = repo_of(os.path.realpath(path), home)
+        notes.append(Note(path, fields.get("name") or path.stem, description, body, scope, repo, edited))
+    return notes
 
 
 def move_note(real: str, side: Scope, home, folders, visible: tuple) -> bool:
@@ -177,19 +200,26 @@ def move_note(real: str, side: Scope, home, folders, visible: tuple) -> bool:
         raise RigError(f"the {side.value} side already has a note with this name",
                        "rename one of the two notes, then run this again")
     target.parent.mkdir(parents=True, exist_ok=True)
-    drop_index_line(source)
+    drop_index_lines(source, home)
     os.rename(source, target)
     return True
 
 
-def drop_index_line(note: Path) -> None:
-    index = note.with_name("MEMORY.md")
-    if not index.is_file():
-        return
-    lines = index.read_bytes().splitlines(keepends=True)
-    link = f"({note.name})".encode()
-    kept = [line for line in lines if link not in line]
-    if kept != lines:
-        new = index.with_name(".MEMORY.md.new")
-        new.write_bytes(b"".join(kept))
-        os.replace(new, index)
+def index_links(note: Path, home):
+    """Yield each MEMORY.md from the folder of a note up to its project folder, with the link to the note in it."""
+    projects = [home / "memory" / side.value / "projects" for side in Scope]
+    for folder in note.parents:
+        if folder == note.parent or below(str(folder.parent), projects):
+            yield folder / "MEMORY.md", f"({note.relative_to(folder)})"
+
+
+def drop_index_lines(note: Path, home) -> None:
+    for index, link in index_links(note, home):
+        if not index.is_file():
+            continue
+        lines = index.read_bytes().splitlines(keepends=True)
+        kept = [line for line in lines if link.encode() not in line]
+        if kept != lines:
+            new = index.with_name(".MEMORY.md.new")
+            new.write_bytes(b"".join(kept))
+            os.replace(new, index)

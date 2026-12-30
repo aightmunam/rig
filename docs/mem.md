@@ -8,8 +8,8 @@ The folder that you run it from decides which notes it shows.
 | Command | What it does |
 |---|---|
 | `rig mem search [-n N] <words>...` | Prints two ranked lists, `Memories` and `Thoughts`, with at most `N` results each (default 5). A file matches when its name or its text holds any of the words. |
-| `rig mem check` | Lists each note that names a missing `~/` path or that its `MEMORY.md` does not list. Lists each page of `~/thoughts/global/*/page-map.md` that was edited after its "Checked" date. It changes nothing. |
-| `rig mem scope <note> shared\|private` | Moves a note between `~/memory/shared/projects/<project>/` and `~/memory/private/projects/<project>/`. It removes the line of the note from the `MEMORY.md` that the note leaves. |
+| `rig mem check` | Lists each note that names a missing `~/` path or that no `MEMORY.md` of its project lists. Lists each page of `~/thoughts/global/*/page-map.md` that was edited after its "Checked" date. It changes nothing. |
+| `rig mem scope <note> shared\|private` | Moves a note between `~/memory/shared/projects/<project>/` and `~/memory/private/projects/<project>/`. It removes the line of the note from each `MEMORY.md` of the project that the note leaves. |
 
 Exit codes:
 
@@ -31,9 +31,12 @@ Exit codes:
 `rig mem` reads each `.md` file below `~/memory/shared` and `~/memory/private`, and in each Claude note folder that is not a link.
 It never reads `MEMORY.md` or `README.md` as a note.
 
+A note in a subfolder of a project can be in the `MEMORY.md` of its own folder or of any folder above it, up to the project folder.
+The link in the line is the path from the folder of that `MEMORY.md`, for example `(sub/note.md)`.
+
 ## Scope of a note
 
-`rig mem` follows links first, then takes the first rule that fits:
+`rig mem` takes the first rule that fits:
 
 1. Below an `exclude` path: never read.
 2. Below `~/memory/private` or a `private` path: private.
@@ -41,7 +44,11 @@ It never reads `MEMORY.md` or `README.md` as a note.
 4. In a Claude note folder of a `shared` path, or of a folder below it: shared.
 5. All else: private.
 
-A page of `~/thoughts` is private when it is below a `private` path, or when it links to a private note.
+A page of `~/thoughts` is private when it is below a `private` path or in a private Claude note folder. Else it is shared.
+
+When a note or a page is a link, the rules apply to the place of the link and to its target.
+It is never read when one of the two is below an `exclude` path, and it is private when one of the two is private.
+A file that has a shared path and a private link to it is in the list one time, with its shared path.
 
 ## What each folder sees
 
