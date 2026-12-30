@@ -138,7 +138,7 @@ def note_paths(home):
     for side in ("shared", "private"):
         yield from (home / "memory" / side).glob("**/*.md")
     for folder in home.glob(".claude/projects/*/memory"):
-        if not folder.is_symlink():
+        if not folder.is_symlink() and not folder.parent.is_symlink():
             yield from folder.glob("*.md")
 
 

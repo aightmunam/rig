@@ -28,7 +28,9 @@ Exit codes:
 ~/.claude/projects/<name>/memory/   the note folders of Claude
 ```
 
-`rig mem` reads each `.md` file below `~/memory/shared` and `~/memory/private`, and in each Claude note folder that is not a link.
+`rig mem` reads each `.md` file below `~/memory/shared` and `~/memory/private`, and in each Claude note folder.
+It does not follow a link at `<name>` or at `memory`: a note is found by its real project folder.
+When such a link leads to a folder outside `~/.claude/projects` and `~/memory`, its notes are in no result.
 It never reads `MEMORY.md` or `README.md` as a note.
 
 A note in a subfolder of a project can be in the `MEMORY.md` of its own folder or of any folder above it, up to the project folder.

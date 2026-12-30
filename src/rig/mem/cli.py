@@ -115,7 +115,8 @@ def check(args) -> int:
         name = shown(note.path, home) + label(note.scope, access)
         for path in sorted(set(re.findall(r"~/[\w./+@-]*\w", text.replace(str(home), "~")))):
             target = home / path[2:]
-            hidden = Scope.PRIVATE not in access.search and page_scope(target, home, folders) is not Scope.SHARED
+            hidden = Scope.PRIVATE not in access.search and any(
+                page_scope(place, home, folders) is not Scope.SHARED for place in (target, *target.parents))
             if "..." not in path and not os.path.exists(target) and not hidden:
                 print(f"{name}: missing path {path}")
         if note.repo and not any(link in (read_text(index) or "")
