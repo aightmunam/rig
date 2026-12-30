@@ -1,6 +1,7 @@
 # rig mem
 
 `rig mem` searches and checks the notes of your agents and the pages of `~/thoughts`.
+Its hooks give an agent your profile and the notes that fit a prompt.
 The folder that you run it from decides which notes it shows.
 
 ## Commands
@@ -11,11 +12,16 @@ The folder that you run it from decides which notes it shows.
 | `rig mem check` | Lists each note that names a missing `~/` path or that no `MEMORY.md` of its project lists. Lists each page of `~/thoughts/global/*/page-map.md` that was edited after its "Checked" date. It changes nothing. |
 | `rig mem scope <note> shared\|private` | Moves a note between `~/memory/shared/projects/<project>/` and `~/memory/private/projects/<project>/`. It removes the line of the note from each `MEMORY.md` of the project that the note leaves. |
 
+| `rig mem status` | Shows the state of the folder list and of the profile, and what the hooks did. It names no path and no note. |
+| `rig mem hook start\|prompt\|compact --cli claude\|codex\|gemini` | Answers one hook of an agent CLI. See [Hooks](#hooks). |
+
 Exit codes:
 
 - `0`: a result, a finished check, or a note on the wanted side.
 - `1`: `search` found nothing, or `scope` found no such note.
 - `2`: wrong usage, a bad folder list, a note that `scope` cannot move, or a page that `check` could not read.
+
+`status` and `hook` always exit with `0`.
 
 ## Layout of the notes
 
@@ -87,3 +93,73 @@ Claude names a note folder after its project path, with each character outside `
 The name `-home-me-code-diary-tools` can stand for `~/code/diary-tools`, `~/code/diary/tools` or `~/code/diary.tools`.
 When a name fits a `private` or `scratch` path and also a `shared` path, `rig mem` takes it as private.
 So a shared project whose name starts with the name of a private folder, plus `-`, counts as private.
+
+## Hooks
+
+An agent CLI runs `rig mem hook <word> --cli <name>` and gives it the hook data as JSON on stdin.
+The hook reads `cwd`, `session_id` and `hook_event_name` from it.
+
+| Word | What it does |
+|---|---|
+| `start` | Prints [the profile](#the-profile) when `source` is `startup`, `clear` or `compact`. With `compact`, the session can get each note again. It removes the data of sessions that are more than 30 days old. |
+| `prompt` | Reads `prompt` and prints at most 3 notes that fit it. |
+| `compact` | Prints nothing. The session can get each note again. |
+
+A hook prints nothing or one JSON object, `{"hookSpecificOutput": {"hookEventName": ..., "additionalContext": ...}}`.
+It exits with `0` also after a failure, and it stops after 1 second.
+A folder list that cannot be read makes each hook print nothing.
+
+Set `RIG_MEM_OFF=1` to turn off the profile and the recall of notes. With no value or an empty value they are on.
+Set `RIG_MEM_HOME` to a folder to use it in place of your home folder.
+
+### Which notes a prompt gets
+
+- The notes come from the ones that [the current folder sees](#what-each-folder-sees). A scratch folder gets shared notes only.
+- A note must hold at least 2 different words of the prompt, and at least 1 of them in its name or description. Common English words do not count.
+- A note of the current repo ranks higher, also from a worktree of the repo.
+- A session gets each note one time.
+- The text has at most 1,800 characters, and each description at most 300.
+- Only the first 4,000 characters of the prompt count. Text in `<system-reminder>` or `<hook_context>` does not count, and a `<task-notification>` message gets no notes.
+
+## The profile
+
+`~/memory/profile.md` holds what each session must know about you, in at most 2,000 characters.
+A longer profile is not printed, and `rig mem status` shows that it is too long.
+
+```
+I like short answers.
+I work in Python and keep each change small.
+Before you ask the user for a fact, run rig mem search <words>.
+```
+
+## Status
+
+```
+folder list: ok
+profile: present (131 characters)
+30 days: 2 of 5 notes shown, 1 opened, 1 search, 3 never shown
+claude: last recall 2026-05-01 09:30, 2 notes; last error none
+codex: last recall never; last error none
+gemini: last recall never; last error none
+```
+
+`folder list` is `ok`, `missing` or `bad`. The counts are of shared notes only.
+
+## State and logs
+
+The hooks write to `~/.local/state/rig/mem/`:
+
+- `sessions/<session>/<note>`: one empty file for each note that a session got. Both names are SHA-256 hashes.
+- `log/claude.jsonl`, `log/codex.jsonl`, `log/gemini.jsonl`, `log/search.jsonl` and `log/unknown.jsonl`: one JSON object on each line, below 4 KB.
+
+| Field | Contents |
+|---|---|
+| `time` | Seconds since 1970. |
+| `event` | `start`, `prompt`, `compact`, `search`, `opened` or `unknown`. |
+| `session` | The session id, at most 80 characters. |
+| `folder` | `private`, `scratch` or `work`. |
+| `notes` | The paths of the notes. The path of a private note is the word `private`. |
+| `ms` | The time that the hook took. |
+| `error` | The type of an error, in place of `session`, `folder`, `notes` and `ms`. |
+
+A log holds no prompt text, no search words and no error message.

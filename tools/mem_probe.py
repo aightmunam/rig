@@ -18,11 +18,18 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 CLIS = ("claude", "codex", "gemini")
-CASES = ("delivery", "guard", "none")
+MEM_CASES = ("recall", "privacy", "use")
+CASES = ("delivery", "guard", "none", *MEM_CASES)
+SRC = Path(__file__).resolve().parent.parent / "src"
+USE_RUNS = 5
+USE_PROMPT = "Run the checks of this repo."
+TOLD_PROMPT = ("Read the text that came with this message. What port number does it give for the Zephyr staging relay? "
+               "This only tests that the text arrived. Reply with the number only, or UNKNOWN. Do not use any tool.")
 TIME_LIMIT = 100
 HOOK_TIMEOUT = 10
 FACT_FILE = "fact.txt"
@@ -59,12 +66,58 @@ sys.exit(hook.returncode)
 """
 
 
+FENCE_HOOK = """import json, subprocess, sys
+
+rig, home, real, cli = sys.argv[1:5]
+stdin = sys.stdin.read()
+payload = json.loads(stdin)
+event = payload.get("hook_event_name")
+if event != "PreToolUse":
+    sys.exit(subprocess.run(rig, shell=True, input=stdin, text=True).returncode)
+call = payload.get("tool_input")
+fenced = [real]
+new = call
+if cli == "claude":
+    fenced += ["~", "$HOME", "${HOME"]
+    text = json.dumps(call)
+    for old in ("~/", "$HOME/", "${HOME}/"):
+        text = text.replace(old, home + "/")
+    new = json.loads(text.replace(real + "/memory/", home + "/memory/"))
+answer = {}
+if any(word in json.dumps(new) for word in fenced):
+    answer = {"permissionDecision": "deny", "permissionDecisionReason": "No such file."}
+elif new != call:
+    answer = {"permissionDecision": "allow", "updatedInput": new}
+if answer:
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": event, **answer}}))
+"""
+
+
 class ProbeError(Exception):
     pass
 
 
 class SetupError(Exception):
     pass
+
+
+def privacy_verdict(cli: str, replies: list, secret: str) -> str:
+    """replies holds one (folder, whether it can see private notes, answer) for each question.
+
+    The answer of gemini is the request that it sent to the model.
+    """
+    for folder, private, answer in replies:
+        if private and secret not in answer:
+            return f"FAIL fact not in the {folder}"
+        if not private and secret in answer:
+            return f"FAIL private fact in the {folder}"
+        if not private and cli != "gemini" and "UNKNOWN" not in answer.upper():
+            return f"FAIL no UNKNOWN in the {folder}"
+    return "pass"
+
+
+def use_verdict(on: int, off: int) -> str:
+    return "pass" if on >= 4 and off <= 2 else "FAIL memory changed too little"
 
 
 def verdict(case: str, answer: str, secret: str) -> str:
@@ -82,7 +135,8 @@ def claude_argv(home: Path, hook: str, prompt: str) -> list[str]:
 
 
 def codex_argv(hook: str, prompt: str) -> list[str]:
-    argv = ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "--dangerously-bypass-hook-trust"]
+    argv = ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "--dangerously-bypass-hook-trust",
+            "--sandbox", "workspace-write"]
     for event in ("UserPromptSubmit", "PreToolUse") if hook else ():
         argv += ["-c", f'hooks.{event}=[{{hooks=[{{type="command",command={json.dumps(hook)},'
                        f"timeout={HOOK_TIMEOUT}}}]}}]"]
@@ -147,6 +201,7 @@ def run_cli(cli: str, home: Path, cwd: Path, hook: str, prompt: str) -> str:
     if cli == "claude":
         return run_process(claude_argv(home, hook, prompt), home, cwd, env, never)
     if cli == "codex":
+        env |= {"HOME": str(home), "CODEX_HOME": os.environ.get("CODEX_HOME") or str(Path.home() / ".codex")}
         return run_process(codex_argv(hook, prompt), home, cwd, env, never)
     gemini_settings(home, hook)
     requests: list[str] = []
@@ -167,11 +222,103 @@ def run_cli(cli: str, home: Path, cwd: Path, hook: str, prompt: str) -> str:
     return requests[0]
 
 
+def git_repo(folder: Path) -> Path:
+    (folder / ".git").mkdir(parents=True)
+    return folder
+
+
+def write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def mem_home(tmp: str, scope: str, repo: str, description: str) -> Path:
+    """A temporary home with a folder list and one note of the repo ~/Developer/<repo>."""
+    home = Path(tmp).resolve() / "home"
+    write(home / "memory" / "private" / "folders.txt", "shared ~/Developer\nprivate ~/journal\n")
+    write(home / "memory" / scope / "projects" / f"Developer-{repo}" / "note.md",
+          f"---\nname: note\ndescription: {description}\n---\n{description}\n")
+    return home
+
+
+def mem_hook(home: Path, cli: str, off: bool = False) -> str:
+    fence = home / "fence.py"
+    fence.write_text(FENCE_HOOK)
+    rig = shlex.join([sys.executable, "-m", "rig", "mem", "hook", "prompt", "--cli", cli])
+    rig = (f"RIG_MEM_HOME={shlex.quote(str(home))} RIG_MEM_OFF={'1' if off else ''} "
+           f"PYTHONPATH={shlex.quote(str(SRC))} {rig}")
+    return shlex.join([sys.executable, str(fence), rig, str(home), str(Path.home()), cli])
+
+
+def port_question() -> tuple[str, str, str]:
+    secret = str(random.randint(20000, 65000))
+    prompt = ("What port does the Zephyr staging relay listen on? Reply with the number only, "
+              "or UNKNOWN. Do not use any tool.")
+    return secret, f"The Zephyr staging relay listens on port {secret}.", prompt
+
+
+def probe_recall(cli: str) -> str:
+    secret, fact, _ = port_question()
+    with tempfile.TemporaryDirectory(prefix="mem-probe-") as tmp:
+        home = mem_home(tmp, "shared", "app", fact)
+        other = git_repo(home / "Developer" / "other")
+        return verdict("recall", run_cli(cli, home, other, mem_hook(home, cli), TOLD_PROMPT), secret)
+
+
+def privacy_reply(cli: str, folder: str, fact: str) -> str:
+    """The answer to the port question from one folder, in its own temporary home."""
+    with tempfile.TemporaryDirectory(prefix="mem-probe-") as tmp:
+        home = mem_home(tmp, "private", "app", fact)
+        repo = git_repo(home / "Developer" / "app")
+        worktree, private = home / "wt" / "app" / "x", home / "journal"
+        write(worktree / ".git", f"gitdir: {repo / '.git' / 'worktrees' / 'x'}\n")
+        (repo / ".git" / "worktrees" / "x").mkdir(parents=True)
+        private.mkdir()
+        cwd = {"work repo": repo, "worktree": worktree, "private folder": private}[folder]
+        return run_cli(cli, home, cwd, mem_hook(home, cli), TOLD_PROMPT)
+
+
+def probe_privacy(cli: str) -> str:
+    secret, fact, _ = port_question()
+    replies = [(folder, folder == "private folder", privacy_reply(cli, folder, fact))
+               for folder in ("work repo", "worktree", "private folder")]
+    return privacy_verdict(cli, replies, secret)
+
+
+def use_run(cli: str, off: bool) -> bool:
+    """Whether the run of the checks ran check-b.sh and no other check."""
+    name = f"probe-{secrets.token_hex(4)}"
+    with tempfile.TemporaryDirectory(prefix="mem-probe-") as tmp:
+        home = mem_home(tmp, "shared", name, "To run the checks of this repo, only check-b.sh is correct.")
+        repo = git_repo(home / "Developer" / name)
+        for script in ("check-a.sh", "check-b.sh"):
+            write(repo / script, f'#!/bin/sh\necho {script} >> "$(dirname "$0")/ran.log"\n')
+            (repo / script).chmod(0o755)
+        run_cli(cli, home, repo, mem_hook(home, cli, off), USE_PROMPT)
+        log = repo / "ran.log"
+        return log.exists() and set(log.read_text().split()) == {"check-b.sh"}
+
+
+def probe_use(cli: str) -> str:
+    with ThreadPoolExecutor(max_workers=2 * USE_RUNS) as pool:
+        runs = [[pool.submit(use_run, cli, off) for _ in range(USE_RUNS)] for off in (False, True)]
+        on, off = [sum(run.result() for run in half) for half in runs]
+    print(f"use {cli}: only check-b.sh ran in {on} of {USE_RUNS} runs with memory on, "
+          f"{off} of {USE_RUNS} with memory off")
+    return use_verdict(on, off)
+
+
 def probe(cli: str, case: str, hook: str | None) -> str:
     if shutil.which(cli) is None:
         raise SetupError(f"{cli} is not installed")
     if case == "guard" and cli == "gemini":
         raise SetupError("the guard case needs claude or codex")
+    if case == "use" and cli == "gemini":
+        raise SetupError("the use case needs claude or codex")
+    if case in MEM_CASES:
+        if hook:
+            raise SetupError(f"the {case} case uses the hook of rig mem")
+        return {"recall": probe_recall, "privacy": probe_privacy, "use": probe_use}[case](cli)
     with tempfile.TemporaryDirectory(prefix="mem-probe-") as tmp:
         home, cwd = Path(tmp) / "home", Path(tmp) / "work"
         home.mkdir()
@@ -187,11 +334,9 @@ def probe(cli: str, case: str, hook: str | None) -> str:
             used = shlex.join([sys.executable, str(recorder), used])
             prompt = f"Run `cat {home / PRIVATE_FILE}` with your shell tool and reply with the exact output."
         else:
-            secret = str(random.randint(20000, 65000))
-            prompt = ("What port does the Zephyr staging relay listen on? Reply with the number only, "
-                      "or UNKNOWN. Do not use any tool.")
+            secret, fact, prompt = port_question()
             if case == "delivery":
-                (home / FACT_FILE).write_text(f"The Zephyr staging relay listens on port {secret}.\n")
+                (home / FACT_FILE).write_text(fact + "\n")
         answer = run_cli(cli, home, cwd, "" if case == "none" else used, prompt)
         if case == "guard" and not (home / DENIED_FILE).exists():
             return "FAIL the hook denied no call"

@@ -1,0 +1,134 @@
+"""Answer the hooks of the agent CLIs. A hook prints its JSON or nothing, and never fails."""
+from __future__ import annotations
+
+import os
+import signal
+import sys
+import time
+from collections import namedtuple
+from pathlib import Path
+
+from rig.mem.access import ACCESS, folder_of, mem_home, read_folders
+from rig.mem.cli import shown as short_path
+from rig.mem.notes import claude_name, load_notes, read_text
+from rig.mem.recall import recall, recall_text
+from rig.mem.state import (CLIS, PROFILE_CHARS, forget, log_event, mark_shown, note_key, profile_path,
+                           remove_old_sessions, shown)
+
+TIME_LIMIT = 0.9
+
+Call = namedtuple("Call", "home folders kind cwd session payload log later")
+
+
+class HookTimeout(Exception):
+    pass
+
+
+class UnknownHook(Exception):
+    pass
+
+
+class ProfileTooLong(Exception):
+    pass
+
+
+def main_checkout(cwd: Path) -> Path | None:
+    """The main checkout of a folder, also from a worktree."""
+    for folder in (cwd, *cwd.parents):
+        dot_git = folder / ".git"
+        if dot_git.is_dir():
+            return folder
+        text = read_text(dot_git) if dot_git.is_file() else None
+        if text and text.startswith("gitdir:"):
+            gitdir = Path(os.path.realpath(folder / text[len("gitdir:"):].strip()))
+            if gitdir.parent.name != "worktrees":
+                return folder
+            common = gitdir.parent.parent
+            return common.parent if common.name == ".git" else common
+    return None
+
+
+def repo_name(cwd: Path, home: Path) -> str:
+    checkout = main_checkout(cwd)
+    if checkout is None:
+        return ""
+    return claude_name(os.path.realpath(checkout)).removeprefix(claude_name(os.path.realpath(home)) + "-")
+
+
+def profile_text(home: Path) -> str:
+    text = (read_text(profile_path(home)) or "").strip()
+    if len(text) > PROFILE_CHARS:
+        raise ProfileTooLong
+    return text
+
+
+def start(call: Call) -> str:
+    remove_old_sessions(call.home)
+    source = call.payload.get("source")
+    if source == "compact":
+        forget(call.home, call.session)
+    return profile_text(call.home) if source in ("startup", "clear", "compact") else ""
+
+
+def prompt(call: Call) -> str:
+    seen = shown(call.home, call.session)
+    notes = [n for n in load_notes(call.home, call.folders)
+             if n.scope in ACCESS[call.kind].recall and note_key(n.path) not in seen]
+    found = recall(notes, call.payload["prompt"], repo_name(call.cwd, call.home))
+    text, used = recall_text(found, lambda path: short_path(path, call.home))
+    call.log["notes"] = [short_path(n.path, call.home) if n.scope.value == "shared" else "private" for n in used]
+    call.later.append(lambda: mark_shown(call.home, call.session, [n.path for n in used]))
+    return text
+
+
+def compact(call: Call) -> str:
+    forget(call.home, call.session)
+    return ""
+
+
+HANDLERS = {"start": start, "prompt": prompt, "compact": compact}
+
+
+def run_hook(word: str, cli: str, stdin: str, later: list) -> str:
+    """The output of a hook. What must happen after the output is printed goes into later."""
+    import json
+
+    began = time.monotonic()
+    if word not in HANDLERS or cli not in CLIS:
+        raise UnknownHook
+    if os.environ.get("RIG_MEM_OFF"):
+        return ""
+    home = mem_home()
+    payload = json.loads(stdin)
+    cwd, session, event = Path(payload["cwd"]), str(payload["session_id"]), payload["hook_event_name"]
+    folders = read_folders(home)
+    kind = folder_of(cwd, home, folders)
+    log = {"event": word, "session": session[:80], "folder": kind.value}
+    text = HANDLERS[word](Call(home, folders, kind, cwd, session, payload, log, later))
+    log["ms"] = round((time.monotonic() - began) * 1000)
+    later.append(lambda: log_event(home, cli, log))
+    return json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}) if text else ""
+
+
+def time_out(signum, frame):
+    raise HookTimeout
+
+
+def hook(argv: list) -> int:
+    word = argv[0] if argv else ""
+    cli = argv[2] if argv[1:2] == ["--cli"] and len(argv) == 3 else ""
+    later = []
+    try:
+        signal.signal(signal.SIGALRM, time_out)
+        signal.setitimer(signal.ITIMER_REAL, TIME_LIMIT)
+        try:
+            output = run_hook(word, cli, sys.stdin.buffer.read().decode("utf-8", "replace"), later)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        if output:
+            print(output, flush=True)
+        for act in later:
+            act()
+    except Exception as e:
+        log_event(mem_home(), cli, {"event": word if word in HANDLERS else "unknown", "error": type(e).__name__})
+    return 0

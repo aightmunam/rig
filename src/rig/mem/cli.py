@@ -1,7 +1,6 @@
 """Search and keep the notes of your agents."""
 from __future__ import annotations
 
-import argparse
 import os
 import sys
 
@@ -66,6 +65,7 @@ def search(args) -> int:
 
     from rig.errors import RigError
     from rig.mem.notes import best_paths, load_notes, read_text
+    from rig.mem.state import log_event
 
     query = " ".join(args.words)
     if not re.search(r"\w", query):
@@ -77,6 +77,7 @@ def search(args) -> int:
         ("Thoughts", ((path, path.stem, text, scope) for path, scope in best_paths(thought_pages(home, folders))
                       if (text := read_text(path)) is not None)),
     )
+    log_event(home, "search", {"event": "search"})
     found = False
     for title, items in sources:
         docs, labels = [], {}
@@ -165,7 +166,16 @@ def scope(args) -> int:
     return 0
 
 
+def status(args) -> int:
+    from rig.mem.access import mem_home
+    from rig.mem.state import status
+
+    return status(mem_home())
+
+
 def build_parser() -> argparse.ArgumentParser:
+    import argparse
+
     parser = argparse.ArgumentParser(prog="rig mem", description=__doc__)
     commands = parser.add_subparsers(metavar="<command>")
     p = commands.add_parser("search", help="Find notes and ~/thoughts pages that hold any of the words.")
@@ -178,10 +188,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("note", help="the path of the note")
     p.add_argument("side", choices=("shared", "private"))
     p.set_defaults(run=scope)
+    commands.add_parser("hook", help="Answer a hook of an agent CLI: start, prompt or compact, with JSON on stdin.")
+    p = commands.add_parser("status", help="Show what the hooks did.")
+    p.set_defaults(run=status)
     return parser
 
 
 def main(argv: list) -> int:
+    if argv[:1] == ["hook"]:
+        from rig.mem.hooks import hook
+
+        return hook(argv[1:])
     parser = build_parser()
     args = parser.parse_args(argv)
     if not hasattr(args, "run"):
