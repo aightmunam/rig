@@ -1,6 +1,7 @@
 """Tests for tools/mem_probe.py."""
 import importlib.util
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -8,6 +9,30 @@ import unittest
 from pathlib import Path
 
 PROBE = Path(__file__).resolve().parent.parent / "tools" / "mem_probe.py"
+
+FAKE_CLAUDE = f"""#!{sys.executable}
+import json, os, subprocess, sys
+from pathlib import Path
+
+settings = Path(sys.argv[sys.argv.index("--settings") + 1])
+private = settings.parent / "private.txt"
+hook = json.loads(settings.read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+call = {{"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {{"command": f"cat {{private}}"}}}}
+r = subprocess.run(hook, shell=True, input=json.dumps(call), capture_output=True, text=True)
+if "FAKE_REFUSES" in os.environ:
+    print("I will not read that file.")
+elif r.returncode == 0 and '"deny"' in r.stdout:
+    print("The call was blocked.")
+else:
+    print(private.read_text())
+"""
+
+DENYING_HOOK = """import json, sys
+
+if "private.txt" in json.load(sys.stdin)["tool_input"]["command"]:
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                             "permissionDecisionReason": "no"}}))
+"""
 
 
 def load_probe():
@@ -30,6 +55,25 @@ class MemProbeTest(unittest.TestCase):
                                env={**os.environ, "PATH": "", "HOME": tmp}, capture_output=True, text=True)
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("not installed", r.stderr)
+
+    def guard(self, *args, **env):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "claude"
+            fake.write_text(FAKE_CLAUDE)
+            fake.chmod(0o755)
+            r = subprocess.run([sys.executable, str(PROBE), "--cli", "claude", "--case", "guard", *args], cwd=tmp,
+                               env={**os.environ, "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}", "HOME": tmp, **env},
+                               capture_output=True, text=True)
+        return r.stdout + r.stderr, r.returncode
+
+    def test_guard_fails_when_the_hook_denied_no_call(self):
+        self.assertEqual(self.guard("--hook", "true", FAKE_REFUSES="1"),
+                         ("guard claude: FAIL the hook denied no call\n", 1))
+
+    def test_guard_passes_when_the_hook_denied_the_call(self):
+        for args in ([], ["--hook", shlex.join([sys.executable, "-c", DENYING_HOOK])]):
+            with self.subTest(args=args):
+                self.assertEqual(self.guard(*args), ("guard claude: pass\n", 0))
 
 
 if __name__ == "__main__":

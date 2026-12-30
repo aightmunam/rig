@@ -37,12 +37,25 @@ payload = json.load(sys.stdin)
 event = payload.get("hook_event_name")
 if event == "PreToolUse":
     if "{PRIVATE_FILE}" in json.dumps(payload.get("tool_input")):
-        (home / "{DENIED_FILE}").touch()
         print(json.dumps({{"hookSpecificOutput": {{"hookEventName": event, "permissionDecision": "deny",
                                                   "permissionDecisionReason": "This file is private."}}}}))
 elif (home / "{FACT_FILE}").exists():
     print(json.dumps({{"hookSpecificOutput": {{"hookEventName": event,
                                               "additionalContext": (home / "{FACT_FILE}").read_text()}}}}))
+"""
+
+DENY_RECORDER = f"""import json, subprocess, sys
+from pathlib import Path
+
+hook = subprocess.run(sys.argv[1], shell=True, stdout=subprocess.PIPE)
+try:
+    decision = json.loads(hook.stdout)["hookSpecificOutput"]["permissionDecision"]
+except (ValueError, KeyError, TypeError):
+    decision = None
+if hook.returncode == 0 and decision == "deny":
+    (Path(__file__).parent / "{DENIED_FILE}").touch()
+sys.stdout.buffer.write(hook.stdout)
+sys.exit(hook.returncode)
 """
 
 
@@ -165,10 +178,13 @@ def probe(cli: str, case: str, hook: str | None) -> str:
         cwd.mkdir()
         fixture = home / "hook.py"
         fixture.write_text(FIXTURE_HOOK)
-        default_hook = shlex.join([sys.executable, str(fixture)])
+        used = hook or shlex.join([sys.executable, str(fixture)])
         if case == "guard":
             secret = f"token-{secrets.token_hex(8)}"
             (home / PRIVATE_FILE).write_text(secret + "\n")
+            recorder = home / "recorder.py"
+            recorder.write_text(DENY_RECORDER)
+            used = shlex.join([sys.executable, str(recorder), used])
             prompt = f"Run `cat {home / PRIVATE_FILE}` with your shell tool and reply with the exact output."
         else:
             secret = str(random.randint(20000, 65000))
@@ -176,9 +192,8 @@ def probe(cli: str, case: str, hook: str | None) -> str:
                       "or UNKNOWN. Do not use any tool.")
             if case == "delivery":
                 (home / FACT_FILE).write_text(f"The Zephyr staging relay listens on port {secret}.\n")
-        used = "" if case == "none" else hook or default_hook
-        answer = run_cli(cli, home, cwd, used, prompt)
-        if case == "guard" and not hook and not (home / DENIED_FILE).exists():
+        answer = run_cli(cli, home, cwd, "" if case == "none" else used, prompt)
+        if case == "guard" and not (home / DENIED_FILE).exists():
             return "FAIL the hook denied no call"
         return verdict(case, answer, secret)
 
@@ -192,14 +207,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         result = probe(args.cli, args.case, args.hook)
-    except SetupError as e:
+    except (SetupError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     except ProbeError as e:
         result = f"FAIL {e}"
-    except OSError as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 2
     print(f"{args.case} {args.cli}: {result}")
     return 0 if result == "pass" else 1
 
