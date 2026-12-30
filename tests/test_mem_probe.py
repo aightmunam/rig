@@ -1,5 +1,6 @@
 """Tests for tools/mem_probe.py."""
 import importlib.util
+import json
 import os
 import shlex
 import subprocess
@@ -80,6 +81,18 @@ class MemProbeTest(unittest.TestCase):
         for case in ("delivery", "guard", "none", "recall", "privacy"):
             with self.subTest(case=case):
                 self.assertEqual(self.models(case), {"haiku"})
+
+    def test_recall_finds_the_note_of_the_use_case(self):
+        probe = load_probe()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = probe.mem_home(tmp, "shared", "app", probe.USE_NOTE)
+            stdin = json.dumps({"session_id": "s1", "cwd": str(home / "Developer" / "app"),
+                                "hook_event_name": "UserPromptSubmit", "prompt": probe.USE_PROMPT})
+            r = subprocess.run([sys.executable, "-m", "rig", "mem", "hook", "prompt", "--cli", "claude"],
+                               input=stdin, cwd=tmp, capture_output=True, text=True,
+                               env={**os.environ, "PYTHONPATH": str(probe.SRC), "HOME": str(home),
+                                    "RIG_MEM_HOME": str(home), "RIG_MEM_OFF": ""})
+        self.assertIn(probe.USE_NOTE, r.stdout, r.stderr)
 
     def guard(self, *args, **env):
         with tempfile.TemporaryDirectory() as tmp:

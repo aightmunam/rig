@@ -6,7 +6,7 @@ import re
 TOKENIZER = "porter unicode61"
 WEIGHTS = (4.0, 4.0, 1.0)
 REPO_BOOST = 1.3
-MIN_WORDS = 2
+MIN_WORDS = 3
 MIN_HEAD_WORDS = 4
 PROMPT_CHARS = 4000
 PROMPT_WORDS = 40
@@ -71,19 +71,15 @@ def recall(notes: list, prompt: str, repo: str, limit: int = 3) -> list:
         db.executemany("INSERT INTO docs(rowid, name, description, body) VALUES (?, ?, ?, ?)",
                        ((i, f"{n.path.stem} {n.name}", n.description, n.body) for i, n in enumerate(notes)))
 
-        def matching(match: str) -> list:
-            return [row for row, in db.execute("SELECT rowid FROM docs WHERE docs MATCH ?", (match,))]
-
-        found, in_head = {}, {}
+        in_head = {}
         for word in words:
-            for counts, match in ((found, f'"{word}"'), (in_head, f'{{name description}} : "{word}"')):
-                for row in matching(match):
-                    counts[row] = counts.get(row, 0) + 1
+            for row, in db.execute("SELECT rowid FROM docs WHERE docs MATCH ?", (f'{{name description}} : "{word}"',)):
+                in_head[row] = in_head.get(row, 0) + 1
+        needed = min(MIN_HEAD_WORDS, len(words))
         scores = db.execute("SELECT rowid, -bm25(docs, ?, ?, ?) FROM docs WHERE docs MATCH ?",
                             (*WEIGHTS, " OR ".join(f'"{word}"' for word in words)))
         ranked = sorted((-score * (REPO_BOOST if repo and notes[row].repo == repo else 1), str(notes[row].path), row)
-                        for row, score in scores
-                        if found[row] >= MIN_WORDS and in_head.get(row, 0) >= MIN_HEAD_WORDS)
+                        for row, score in scores if in_head.get(row, 0) >= needed)
         return [notes[row] for _, _, row in ranked[:limit]]
 
 

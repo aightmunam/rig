@@ -117,7 +117,7 @@ Small models such as Haiku can ignore the notes, also when a note bears on the t
 ### Which notes a prompt gets
 
 - The notes come from the ones that [the current folder sees](#what-each-folder-sees). A scratch folder gets shared notes only.
-- A note must hold at least 2 different words of the prompt, and at least 1 of them in its name or description. Common English words do not count, and two forms of one word, such as `test` and `tests`, count as one word.
+- A note must have at least 4 different words of the prompt in its name or description, or all 3 when the prompt has only 3 words that count. A prompt with fewer than 3 words that count gets no notes. Common English words do not count, and two forms of one word, such as `test` and `tests`, count as one word.
 - A note of the current repo ranks higher, also from a worktree of the repo.
 - A session gets each note one time.
 - The text has at most 1,800 characters, and each description at most 300.

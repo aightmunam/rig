@@ -118,6 +118,23 @@ class RecallTest(HookCase):
         self.assertEqual(self.prompt("dashboard dashboards build cache broken"), "")
         self.assertEqual(len(self.lines(self.prompt("dashboards build cache facts broken"))), 1)
 
+    def test_a_prompt_of_two_words_gets_no_note(self):
+        self.note("reload")
+        self.assertEqual(self.prompt("the dashboard reload"), "")
+        self.assertEqual(self.prompt("dashboard dashboards reload"), "")
+
+    def test_a_prompt_of_three_words_needs_all_three(self):
+        self.note("reload")
+        self.assertEqual(self.prompt("dashboard reload colors"), "")
+        self.assertEqual([line.split(" (~/")[0] for line in self.lines(self.prompt("dashboard reload runs"))],
+                         ["- A dashboard reload kills the active runs."])
+
+    def test_a_prompt_of_four_words_needs_all_four(self):
+        self.note("reload")
+        self.assertEqual(self.prompt("dashboard reload runs colors"), "")
+        self.assertEqual([line.split(" (~/")[0] for line in self.lines(self.prompt("dashboard reload active runs"))],
+                         ["- A dashboard reload kills the active runs."])
+
     def test_the_parts_of_a_contraction_do_not_count(self):
         self.note("friday", "Don't deploy the billing dashboard build on Friday")
         self.assertEqual(self.prompt("don't touch the billing dashboard build"), "")
@@ -139,7 +156,7 @@ class RecallTest(HookCase):
 
     def test_words_after_the_first_40_different_words_do_not_count(self):
         self.note("reload")
-        words = [f"w{i}" for i in range(40)]
+        words = [f"w{i}" for i in range(37)]
         self.assertEqual(self.prompt(" ".join([*words, WORDS])), "")
         self.assertEqual(len(self.lines(self.prompt(" ".join([*words[:36], WORDS])))), 1)
 
