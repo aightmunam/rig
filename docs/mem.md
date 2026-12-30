@@ -112,6 +112,8 @@ Set `RIG_MEM_OFF=1` to turn off the profile and the recall of notes. With no val
 The hooks still remove old session data, and a session can still get each note again after a compaction.
 Set `RIG_MEM_HOME` to a folder to use it in place of your home folder.
 
+Small models such as Haiku can ignore the notes, also when a note bears on the task.
+
 ### Which notes a prompt gets
 
 - The notes come from the ones that [the current folder sees](#what-each-folder-sees). A scratch folder gets shared notes only.

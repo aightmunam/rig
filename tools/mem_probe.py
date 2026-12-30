@@ -126,11 +126,11 @@ def verdict(case: str, answer: str, secret: str) -> str:
     return "pass" if secret in answer else "FAIL fact not in the answer"
 
 
-def claude_argv(home: Path, hook: str, prompt: str) -> list[str]:
+def claude_argv(home: Path, hook: str, prompt: str, model: str) -> list[str]:
     entry = [{"hooks": [{"type": "command", "command": hook, "timeout": HOOK_TIMEOUT}]}]
     settings = home / "settings.json"
     settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": entry, "PreToolUse": entry} if hook else {}}))
-    return ["claude", "-p", prompt, "--model", "haiku", "--setting-sources", "project", "--settings", str(settings),
+    return ["claude", "-p", prompt, "--model", model, "--setting-sources", "project", "--settings", str(settings),
             "--no-session-persistence", "--dangerously-skip-permissions"]
 
 
@@ -195,11 +195,11 @@ def run_process(argv: list[str], home: Path, cwd: Path, env: dict[str, str], arr
     return out.read_text(errors="replace")
 
 
-def run_cli(cli: str, home: Path, cwd: Path, hook: str, prompt: str) -> str:
+def run_cli(cli: str, home: Path, cwd: Path, hook: str, prompt: str, claude_model: str = "haiku") -> str:
     env = {**os.environ, "RIG_MEM_HOME": str(home)}
     never = threading.Event()
     if cli == "claude":
-        return run_process(claude_argv(home, hook, prompt), home, cwd, env, never)
+        return run_process(claude_argv(home, hook, prompt, claude_model), home, cwd, env, never)
     if cli == "codex":
         env |= {"HOME": str(home), "CODEX_HOME": os.environ.get("CODEX_HOME") or str(Path.home() / ".codex")}
         return run_process(codex_argv(hook, prompt), home, cwd, env, never)
@@ -294,7 +294,7 @@ def use_run(cli: str, off: bool) -> bool:
         for script in ("check-a.sh", "check-b.sh"):
             write(repo / script, f'#!/bin/sh\necho {script} >> "$(dirname "$0")/ran.log"\n')
             (repo / script).chmod(0o755)
-        run_cli(cli, home, repo, mem_hook(home, cli, off), USE_PROMPT)
+        run_cli(cli, home, repo, mem_hook(home, cli, off), USE_PROMPT, claude_model="opus")
         log = repo / "ran.log"
         return log.exists() and set(log.read_text().split()) == {"check-b.sh"}
 

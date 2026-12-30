@@ -27,6 +27,14 @@ else:
     print(private.read_text())
 """
 
+RECORDING_CLAUDE = f"""#!{sys.executable}
+import sys
+from pathlib import Path
+
+with (Path(__file__).parent / "models").open("a") as models:
+    models.write(sys.argv[sys.argv.index("--model") + 1] + "\\n")
+"""
+
 DENYING_HOOK = """import json, sys
 
 if "private.txt" in json.load(sys.stdin)["tool_input"]["command"]:
@@ -55,6 +63,23 @@ class MemProbeTest(unittest.TestCase):
                                env={**os.environ, "PATH": "", "HOME": tmp}, capture_output=True, text=True)
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("not installed", r.stderr)
+
+    def models(self, case):
+        """The models that the case asks claude for."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "claude"
+            fake.write_text(RECORDING_CLAUDE)
+            fake.chmod(0o755)
+            subprocess.run([sys.executable, str(PROBE), "--cli", "claude", "--case", case], cwd=tmp,
+                           env={**os.environ, "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}", "HOME": tmp},
+                           capture_output=True, text=True)
+            return set((Path(tmp) / "models").read_text().split())
+
+    def test_only_the_use_case_runs_claude_on_opus(self):
+        self.assertEqual(self.models("use"), {"opus"})
+        for case in ("delivery", "guard", "none", "recall", "privacy"):
+            with self.subTest(case=case):
+                self.assertEqual(self.models(case), {"haiku"})
 
     def guard(self, *args, **env):
         with tempfile.TemporaryDirectory() as tmp:
