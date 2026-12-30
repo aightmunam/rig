@@ -1,0 +1,452 @@
+"""Tests for rig mem. Each test runs on a temporary home."""
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+
+FOLDERS = """\
+shared ~/Developer
+shared ~/dotfiles
+scratch ~/.t3/scratch
+private ~/journal  # made up
+"""
+
+
+class MemCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name) / "home"
+        for folder in ("Developer/app", "dotfiles", "journal", ".t3/scratch/x"):
+            (self.home / folder).mkdir(parents=True)
+        self.folder_list(FOLDERS)
+        self.cwd = self.home / "Developer/app"
+
+    def write(self, rel, text):
+        path = self.home / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def folder_list(self, text):
+        return self.write("memory/private/folders.txt", text)
+
+    def project(self, rel):
+        return re.sub(r"[^A-Za-z0-9]", "-", str(self.home.resolve() / rel))
+
+    def memory(self, name, text, project="Developer/app"):
+        return self.write(f".claude/projects/{self.project(project)}/memory/{name}", text)
+
+    def mem(self, *args, cwd=None, before=None):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("RIG_MEM_")}
+        env["HOME"] = str(self.home)
+        if "RIG_BIN" in os.environ:
+            cmd = shlex.split(os.environ["RIG_BIN"])
+        else:
+            cmd = [sys.executable, "-m", "rig"]
+            env["PYTHONPATH"] = str(ROOT / "src")
+        return subprocess.run([*cmd, "mem", *args], cwd=cwd or self.cwd, env=env, capture_output=True, text=True,
+                              preexec_fn=before)
+
+
+class MovedTest(MemCase):
+    def search(self, *args):
+        return self.mem("search", *args)
+
+    def check(self):
+        return self.mem("check")
+
+    def page_map(self, *rows):
+        self.write("thoughts/global/me/page-map.md", "".join(
+            f"| T | https://x.net/wiki/spaces/A/pages/{page} | {checked} | none |\n"
+            for page, checked in rows))
+
+    def fake_atl(self, body):
+        self.write(".agents/bin/atl", "#!/bin/sh\n" + body).chmod(0o755)
+
+    def test_search_prints_the_path_of_a_matching_memory(self):
+        self.memory("reload.md", "A dashboard reload kills the active runs.")
+        self.memory("other.md", "Invoices need a tax number.")
+        r = self.search("dashboard reload")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"~/.claude/projects/{self.project('Developer-app')}/memory/reload.md", r.stdout)
+        self.assertNotIn("other.md", r.stdout)
+
+    def test_memories_and_thoughts_are_separate_lists(self):
+        self.memory("reload.md", "A dashboard reload kills runs.")
+        self.write("thoughts/repos/app/shared/plans/plan.md", "dashboard reload " * 50)
+        r = self.search("dashboard reload")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        memories, thoughts = r.stdout.split("## Thoughts")
+        self.assertIn("## Memories", memories)
+        self.assertIn("memory/reload.md", memories)
+        self.assertIn("~/thoughts/repos/app/shared/plans/plan.md", thoughts)
+        self.assertNotIn("plan.md", memories)
+
+    def test_query_with_punctuation_is_plain_words(self):
+        self.memory("ticket.md", "PLAN-999 needs a backfill.")
+        r = self.search("PLAN-999: \"backfill")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("memory/ticket.md", r.stdout)
+
+    def test_no_match_exits_1(self):
+        self.memory("other.md", "Invoices need a tax number.")
+        r = self.search("kubernetes")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("other.md", r.stdout)
+
+    def test_result_shows_the_matching_text(self):
+        self.memory("reload.md", "Intro words. " * 60 + "A dashboard reload kills the active runs.")
+        r = self.search("reload")
+        self.assertIn("kills the active runs", r.stdout)
+
+    def test_index_file_is_not_a_result(self):
+        self.memory("MEMORY.md", "- [Reload](reload.md) dashboard reload kills runs")
+        self.memory("reload.md", "A dashboard reload kills the active runs.")
+        r = self.search("dashboard reload")
+        self.assertIn("memory/reload.md", r.stdout)
+        self.assertNotIn("memory/MEMORY.md", r.stdout)
+
+    def test_words_in_the_file_name_match(self):
+        self.memory("flaky_tests.md", "Run them alone first.")
+        r = self.search("flaky")
+        self.assertIn("memory/flaky_tests.md", r.stdout)
+
+    def test_each_list_stops_at_five_unless_n_is_given(self):
+        for i in range(8):
+            self.memory(f"note{i}.md", "dashboard reload")
+        self.assertEqual(self.search("reload").stdout.count("memory/note"), 5)
+        self.assertEqual(self.search("-n", "7", "reload").stdout.count("memory/note"), 7)
+
+    def test_file_with_invalid_utf8_does_not_stop_the_search(self):
+        self.memory("bad.md", "").write_bytes(b"caf\xe9 dashboard reload")
+        self.memory("good.md", "dashboard reload")
+        r = self.search("reload")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("memory/good.md", r.stdout)
+        self.assertIn("memory/bad.md", r.stdout)
+
+    def test_query_with_no_words_is_wrong_usage(self):
+        self.memory("reload.md", "dashboard reload")
+        r = self.search("...")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    def test_check_lists_a_memory_that_names_a_missing_path(self):
+        self.write("app/run.sh", "")
+        self.memory("MEMORY.md", "- [Old](old.md)\n- [Good](good.md)")
+        self.memory("old.md", "Start it with `~/app/gone.sh`.")
+        self.memory("good.md", "Start it with `~/app/run.sh`.")
+        r = self.check()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("memory/old.md: missing path ~/app/gone.sh", r.stdout)
+        self.assertNotIn("good.md", r.stdout)
+
+    def test_check_lists_a_memory_that_the_index_does_not_name(self):
+        self.memory("MEMORY.md", "- [Good](good.md)")
+        self.memory("good.md", "Fact.")
+        self.memory("lost.md", "Fact.")
+        r = self.check()
+        self.assertIn("memory/lost.md: not in MEMORY.md", r.stdout)
+        self.assertNotIn("good.md", r.stdout)
+
+    def test_check_lists_a_mapped_page_edited_after_its_check(self):
+        self.page_map(("11", "2026-05-01"), ("22", "2026-07-01"))
+        self.fake_atl("echo Title; echo url; echo 'Last edit: 2026-06-01'")
+        r = self.check()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("pages/11: edited 2026-06-01, checked 2026-05-01", r.stdout)
+        self.assertNotIn("pages/22", r.stdout)
+
+    def test_check_names_a_page_that_it_could_not_read(self):
+        self.page_map(("11", "2026-05-01"))
+        self.fake_atl("echo 'atl: no token' >&2; exit 2")
+        r = self.check()
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("pages/11: could not be read", r.stdout)
+
+
+class ScopeTest(MemCase):
+    def scopes(self):
+        from rig.mem.access import read_folders
+        from rig.mem.notes import load_notes
+
+        notes = load_notes(self.home, read_folders(self.home))
+        names = [n.path.name for n in notes]
+        self.assertEqual(sorted(names), sorted(set(names)))
+        return {n.path.name: n.scope.value for n in notes}
+
+    def test_scope_table(self):
+        self.memory("app.md", "Fact.")
+        self.memory("dot.md", "Fact.", "dotfiles")
+        self.memory("scratch.md", "Fact.", ".t3/scratch/x")
+        self.write("memory/shared/projects/x/shared.md", "Fact.")
+        self.write("memory/private/projects/x/private.md", "Fact.")
+        self.write("memory/private/pages/page.md", "Fact.")
+        self.write("memory/shared/projects/y/linked.md", "Fact.")
+        link = self.home / ".claude/projects" / self.project("Developer/y") / "memory"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(self.home / "memory/shared/projects/y")
+        self.assertEqual(self.scopes(), {
+            "app.md": "shared", "dot.md": "shared", "scratch.md": "private", "shared.md": "shared",
+            "private.md": "private", "page.md": "private", "linked.md": "shared",
+        })
+        (self.home / "memory/private/folders.txt").unlink()
+        self.assertEqual(self.scopes(), {
+            "app.md": "private", "dot.md": "private", "scratch.md": "private", "shared.md": "shared",
+            "private.md": "private", "page.md": "private", "linked.md": "shared",
+        })
+
+    def test_a_note_has_its_repo_and_edit_date(self):
+        from rig.mem.access import read_folders
+        from rig.mem.notes import load_notes
+
+        noon = 1777636800
+        for path in (self.memory("claude.md", "Fact."), self.write("memory/shared/projects/Developer-app/own.md", "Fact.")):
+            os.utime(path, (noon, noon))
+        self.write("memory/shared/projects/Developer-app/README.md", "Readme.")
+        (self.home / "memory/shared/gone.md").symlink_to(self.home / "nothing.md")
+        notes = load_notes(self.home, read_folders(self.home))
+        self.assertEqual(sorted((n.path.name, n.repo, n.edited) for n in notes),
+                         [("claude.md", "Developer-app", "2026-05-01"), ("own.md", "Developer-app", "2026-05-01")])
+
+    def test_access_table(self):
+        from rig.mem.access import ACCESS, folder_of, read_folders
+
+        (self.home / "journal/sub").mkdir()
+        (self.home / "journal-x").mkdir()
+        (self.home / "link").symlink_to(self.home / "journal/sub")
+        expected = {
+            self.home: "PRIVATE",
+            self.home / "journal/sub": "PRIVATE",
+            self.home / "link": "PRIVATE",
+            self.home / ".t3/scratch/x": "SCRATCH",
+            self.home / "Developer/app": "WORK",
+            self.home / "journal-x": "WORK",
+            self.home / "journal/gone": "WORK",
+            Path(tempfile.gettempdir()): "WORK",
+        }
+        folders = read_folders(self.home)
+        self.assertEqual({cwd: folder_of(cwd, self.home, folders).name for cwd in expected}, expected)
+        self.assertEqual(
+            {kind.name: ([s.value for s in a.recall], [s.value for s in a.search], a.guard)
+             for kind, a in ACCESS.items()},
+            {"PRIVATE": (["shared", "private"], ["shared", "private"], False),
+             "SCRATCH": (["shared"], ["shared", "private"], False),
+             "WORK": (["shared"], ["shared"], True)})
+
+
+class SearchTest(MemCase):
+    def plant_private(self):
+        self.write("memory/private/projects/journal/note.md", "A zebra fact.")
+        self.write("thoughts/repos/journal/page.md", "A zebra plan.")
+        self.folder_list(FOLDERS + "private ~/thoughts/repos/journal\n")
+
+    def test_search_from_a_work_repo_hides_private_notes(self):
+        self.plant_private()
+        note = "~/memory/private/projects/journal/note.md"
+        page = "~/thoughts/repos/journal/page.md"
+        r = self.mem("search", "zebra")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "## Memories\n## Thoughts\n")
+        r = self.mem("search", "zebra", cwd=self.home / "journal")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(note + "\n", r.stdout)
+        self.assertIn(page + "\n", r.stdout)
+        r = self.mem("search", "zebra", cwd=self.home / ".t3/scratch/x")
+        self.assertIn(note + " [private]\n", r.stdout)
+        self.assertIn(page + " [private]\n", r.stdout)
+
+    def test_a_thoughts_link_to_a_private_note_is_private(self):
+        note = self.memory("secret.md", "A zebra fact.", "journal")
+        (self.home / "thoughts").mkdir()
+        (self.home / "thoughts/link.md").symlink_to(note)
+        r = self.mem("search", "zebra")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+    def test_excluded_folder_is_never_read(self):
+        self.memory("old.md", "A zebra fact.", "Developer/dead")
+        self.write("thoughts/repos/dead/page.md", "A zebra plan.")
+        self.folder_list(FOLDERS + f"exclude ~/.claude/projects/{self.project('Developer/dead')}\n"
+                         "exclude ~/thoughts/repos/dead\n")
+        for cwd in (self.home, self.home / ".t3/scratch/x", self.cwd):
+            with self.subTest(cwd=cwd):
+                r = self.mem("search", "zebra", cwd=cwd)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+    def test_description_shapes(self):
+        from rig.mem.access import read_folders
+        from rig.mem.notes import load_notes
+
+        shapes = {
+            "quoted": '---\nname: a\ndescription: "Fact text"\nmetadata:\n  type: user\n---\nBody.\n',
+            "plain": "---\nname: b\ndescription: Fact text\n---\nBody.\n",
+            "none": "---\nname: c\nmetadata:\n  description: Nested\n---\n\nFact text\nMore.\n",
+            "bare": "\nFact text\nMore.\n",
+        }
+        for name, text in shapes.items():
+            self.write(f"memory/shared/{name}.md", text)
+        notes = load_notes(self.home, read_folders(self.home))
+        self.assertEqual({n.path.stem: n.description for n in notes}, dict.fromkeys(shapes, "Fact text"))
+
+    def test_bad_folder_list_stops_the_search(self):
+        path = self.home / "memory/private/folders.txt"
+        cases = {
+            "unknown word": (b"secret ~/x\n", "folders.txt:1"),
+            "relative path": (b"# list\nshared Developer\n", "folders.txt:2"),
+            "no path": (b"shared\n", "folders.txt:1"),
+            "invalid UTF-8": (b"shared ~/a\nprivate ~/caf\xe9\n", "folders.txt:2"),
+        }
+        for case, (data, where) in cases.items():
+            with self.subTest(case=case):
+                path.write_bytes(data)
+                r = self.mem("search", "zebra")
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(where, r.stderr)
+                self.assertIn("\nfix: ", r.stderr)
+                self.assertNotIn("~/x", r.stderr)
+        with self.subTest(case="a folder, not a file"):
+            path.unlink()
+            path.mkdir()
+            r = self.mem("search", "zebra")
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("folders.txt", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+
+    def test_a_name_that_fits_a_private_and_a_shared_path_is_private(self):
+        self.folder_list(FOLDERS + "private ~/Developer/secret\n")
+        self.memory("tools.md", "A zebra fact.", "Developer/secret-tools")
+        self.memory("app.md", "A zebra fact.", "Developer/app")
+        self.memory("lookalike.md", "A zebra fact.", "dotfilesx")
+        r = self.mem("search", "zebra")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("app.md", r.stdout)
+        self.assertNotIn("tools.md", r.stdout)
+        self.assertNotIn("lookalike.md", r.stdout)
+
+    def test_listed_paths_and_the_home_are_real_paths(self):
+        real = self.home
+        self.home = real.with_name("home-link")
+        self.home.symlink_to(real)
+        self.memory("app.md", "A zebra fact.")
+        (self.home / "journal-link").symlink_to(real / "journal")
+        self.folder_list("shared ~/Developer\nprivate ~/journal-link\n")
+        self.write("memory/private/projects/x/note.md", "A zebra fact.")
+        r = self.mem("search", "zebra", cwd=real / "Developer/app")
+        self.assertEqual((r.returncode, "app.md" in r.stdout, "note.md" in r.stdout), (0, True, False), r.stderr)
+        r = self.mem("search", "zebra", cwd=real / "journal")
+        self.assertIn("note.md", r.stdout)
+
+    def test_a_deleted_current_folder_is_a_work_folder(self):
+        self.write("memory/private/projects/x/note.md", "A zebra fact.")
+        gone = self.home / "journal/gone"
+        gone.mkdir()
+        r = self.mem("search", "zebra", cwd=gone, before=gone.rmdir)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+
+class NoteScopeCommandTest(MemCase):
+    def project_notes(self):
+        self.write("memory/shared/projects/app/note.md", "A zebra fact.")
+        self.write("memory/shared/projects/app/other.md", "Other.")
+        self.write("memory/shared/projects/app/MEMORY.md", "- [Note](note.md) zebra\n- [Other](other.md)\n")
+
+    def count(self, side):
+        return len(list((self.home / "memory" / side).rglob("note.md")))
+
+    def test_scope_command_is_safe_to_repeat(self):
+        self.project_notes()
+        args = ("scope", "~/memory/shared/projects/app/note.md", "private")
+        for _ in range(2):
+            r = self.mem(*args, cwd=self.home)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.count("private/projects/app"), self.count("shared")), (1, 0))
+        index = self.home / "memory/shared/projects/app/MEMORY.md"
+        self.assertEqual(index.read_text(), "- [Other](other.md)\n")
+        r = self.mem("scope", "~/memory/private/projects/app/note.md", "shared", cwd=self.home)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.count("private"), self.count("shared/projects/app")), (0, 1))
+
+    def test_scope_command_never_overwrites_a_note(self):
+        self.project_notes()
+        target = self.write("memory/private/projects/app/note.md", "Other text.")
+        r = self.mem("scope", "~/memory/shared/projects/app/note.md", "private", cwd=self.home)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(target.read_text(), "Other text.")
+        self.assertEqual((self.count("shared"), self.count("private")), (1, 1))
+        self.assertIn("note.md", (self.home / "memory/shared/projects/app/MEMORY.md").read_text())
+
+    def test_scope_error_in_a_work_folder_names_no_private_path(self):
+        self.project_notes()
+        self.write("memory/private/projects/app/note.md", "Other text.")
+        r = self.mem("scope", "~/memory/shared/projects/app/note.md", "private")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn("memory/private", r.stdout + r.stderr)
+
+    def test_scope_command_refuses_a_note_outside_memory(self):
+        note = self.memory("note.md", "Fact.")
+        r = self.mem("scope", str(note), "private")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("error: ", r.stderr)
+        self.assertIn("\nfix: ", r.stderr)
+        self.assertTrue(note.is_file())
+
+    def test_work_session_cannot_change_a_private_note(self):
+        note = self.write("memory/private/projects/app/note.md", "Private fact.")
+        claude = self.memory("claude.md", "Private fact.", "journal")
+        dead = self.write("memory/shared/projects/dead/dead.md", "Fact.")
+        self.folder_list(FOLDERS + "exclude ~/memory/shared/projects/dead\n")
+        (self.cwd / "link.md").symlink_to(note)
+        missing = self.mem("scope", "~/memory/private/projects/app/gone.md", "shared")
+        self.assertEqual((missing.returncode, missing.stdout), (1, ""), missing.stderr)
+        self.assertIn("error: no such note\n", missing.stderr)
+        forms = {
+            "tilde": "~/memory/private/projects/app/note.md",
+            "absolute": str(note),
+            "relative": os.path.relpath(note.resolve(), self.cwd.resolve()),
+            "link": "link.md",
+            "old shared path": "~/memory/shared/projects/app/note.md",
+            "claude folder": str(claude),
+            "excluded": str(dead),
+        }
+        for form, path in forms.items():
+            for side in ("shared", "private"):
+                with self.subTest(form=form, side=side):
+                    r = self.mem("scope", path, side)
+                    self.assertEqual((r.returncode, r.stdout, r.stderr), (1, "", missing.stderr))
+        self.assertEqual((self.count("private"), self.count("shared")), (1, 0))
+
+
+class CheckScopeTest(MemCase):
+    def test_check_leaves_private_notes_out_of_a_work_folder(self):
+        self.write("memory/private/projects/journal/secret.md", "Start `~/gone.sh`.")
+        self.memory("claude.md", "Start `~/gone.sh`.", "journal")
+        r = self.mem("check")
+        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+        r = self.mem("check", cwd=self.home / "journal")
+        self.assertIn("~/memory/private/projects/journal/secret.md: missing path ~/gone.sh\n", r.stdout)
+        self.assertIn("claude.md: missing path ~/gone.sh\n", r.stdout)
+        r = self.mem("check", cwd=self.home / ".t3/scratch/x")
+        self.assertIn("~/memory/private/projects/journal/secret.md [private]: missing path ~/gone.sh\n", r.stdout)
+
+    def test_check_names_no_private_path_in_a_work_folder(self):
+        self.folder_list(FOLDERS + "private ~/thoughts/global/hidden\n")
+        named = ["~/journal/gone.md", "~/memory/private/projects/x/gone.md",
+                 f"~/.claude/projects/{self.project('journal')}/memory/gone.md"]
+        self.write("memory/shared/projects/app/note.md", " ".join([*named, "~/Developer/gone.md"]))
+        self.write("memory/shared/projects/app/MEMORY.md", "- [Note](note.md)\n")
+        self.write("thoughts/global/hidden/page-map.md",
+                   "| T | https://x.net/wiki/spaces/A/pages/33 | 2026-05-01 | none |\n")
+        r = self.mem("check")
+        self.assertEqual((r.returncode, r.stdout),
+                         (0, "~/memory/shared/projects/app/note.md: missing path ~/Developer/gone.md\n"), r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

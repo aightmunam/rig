@@ -341,6 +341,7 @@ class StartTest(unittest.TestCase):
     def test_unknown_mem_word_is_an_error(self):
         r = self.run_rig("mem", "nonsense")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("usage: rig mem", r.stderr)
 
 
 if __name__ == "__main__":
