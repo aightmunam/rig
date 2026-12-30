@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import http.client
 import json
 import re
@@ -12,7 +11,18 @@ import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from rig.checkout import run_name
+from rig.args import (
+    RUN_TIMEOUT,
+    call_args,
+    db_args,
+    header_arg,
+    logs_args,
+    publish_args,
+    routes_args,
+    run_args,
+    url_path,
+    wait_settle_args,
+)
 from rig.command import Ctx, Result, lane_slot, require_up
 from rig.config import expand, expand_known
 from rig.context import app_env, compose_argv, compose_env, pick_mode, placeholders, run_ctx
@@ -23,72 +33,6 @@ from rig.errors import RigError
 from rig.lanes import read_state
 from rig.probes import HTTP_TIMEOUT, call_headers, header_dict
 from rig.process import exit_code, exit_text, run_checked, tail, wait_group
-
-
-def routes_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--grep", help="print only routes that contain this text")
-
-
-def db_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("sql", help="the SQL, passed as the last argument of the db step")
-    parser.add_argument(
-        "--proof", type=run_name, help="append the SQL and its output to evidence/<run>/<proof>.txt"
-    )
-
-
-def url_path(path: str) -> str:
-    if not path.startswith("/"):
-        raise argparse.ArgumentTypeError(
-            f"{path!r} must start with /, it is appended to the base URL"
-        )
-    return path
-
-
-def header_arg(value: str) -> tuple[str, str]:
-    name, colon, content = value.partition(":")
-    if not colon or not name.strip():
-        raise argparse.ArgumentTypeError("a header must have the shape 'Name: value'")
-    return name.strip(), content.strip()
-
-
-def call_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "proof", type=run_name, help="append the exchange to evidence/<run>/<proof>.txt"
-    )
-    parser.add_argument("method", help="the HTTP method, for example GET")
-    parser.add_argument(
-        "path", type=url_path, help="the path after the base URL, for example /items"
-    )
-    parser.add_argument("body", nargs="?", help="the request body, sent as application/json")
-    parser.add_argument(
-        "-H",
-        "--header",
-        type=header_arg,
-        action="append",
-        default=[],
-        help="an extra 'Name: value' header",
-    )
-
-
-RUN_TIMEOUT = 600
-
-
-def run_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "proof",
-        type=run_name,
-        help="append the command and its output to evidence/<run>/<proof>.txt",
-    )
-    parser.add_argument(
-        "--cwd", default="{tree}", help="the working dir; placeholders expand (default: {tree})"
-    )
-    parser.add_argument(
-        "--timeout",
-        type=float,
-        default=RUN_TIMEOUT,
-        help=f"stop the command after this many seconds (default: {RUN_TIMEOUT})",
-    )
-    parser.add_argument("argv", nargs="+", help="the command, after --")
 
 
 def run(ctx: Ctx) -> Result:
@@ -283,22 +227,6 @@ def routes(ctx: Ctx) -> Result:
     if ctx.args.grep:
         lines = [line for line in lines if ctx.args.grep in line]
     return Result(0, lines, "\n".join(lines))
-
-
-def logs_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--lines", type=int, default=50, help="number of tail lines (default: 50)")
-    parser.add_argument("--grep", help="print only tail lines that contain this text")
-
-
-def wait_settle_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--timeout", type=float, help="seconds to wait (default: settle_timeout in rig.toml)"
-    )
-
-
-def publish_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("file", help="the message payload file")
-    parser.add_argument("--proof", type=run_name, help="append the payload to the proof file")
 
 
 def publish(ctx: Ctx) -> Result:

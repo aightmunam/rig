@@ -5,16 +5,12 @@ from __future__ import annotations
 import argparse
 import fcntl
 import getpass
-import hashlib
 import json
 import math
 import os
-import shutil
-import socket
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, replace
@@ -46,6 +42,8 @@ OSASCRIPT_NOTIFY = (
 
 
 def settings_from_env(env: Mapping[str, str]) -> Settings:
+    import socket
+
     if not env.get("HOME"):
         raise ValueError("HOME is not set")
     home = Path(env["HOME"])
@@ -625,6 +623,8 @@ def lines_of(path: Path) -> list[str]:
 
 
 def blob_sha(data: bytes) -> str:
+    import hashlib
+
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
@@ -667,6 +667,9 @@ def publish(tmp: Path, data: bytes, targets: list[Path]) -> bool:
 
 
 def move_file(s: Settings, src: Path, dest: Path) -> None:
+    import shutil
+    import tempfile
+
     data = src.read_bytes()
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(prefix="rig-tmp-", dir=s.repo / ".git")
@@ -735,6 +738,8 @@ def plan_init(s: Settings, checkout: Path, common: Path) -> list[Action]:
 
 
 def apply(a: Action) -> None:
+    import shutil
+
     path = Path(a.path)
     if a.kind in ("link", "relink"):
         Path(a.detail).mkdir(parents=True, exist_ok=True)

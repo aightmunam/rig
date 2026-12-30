@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import contextlib
 import fcntl
 import os
@@ -13,7 +12,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
-from rig.checkout import Checkout, run_name
+from rig.args import info_args, up_args
+from rig.checkout import Checkout
 from rig.command import Ctx, Result, failed_start, require_up
 from rig.config import cache_root, expand
 from rig.context import (
@@ -94,11 +94,6 @@ def check(ctx: Ctx) -> Result:
         if problems
         else Result(0, data, f"ok {ctx.config.repo}")
     )
-
-
-def up_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--mode", help="the mode from rig.toml (default: default_mode)")
-    parser.add_argument("--run", type=run_name, help="the evidence dir name (default: a timestamp)")
 
 
 def up(ctx: Ctx) -> Result:
@@ -599,10 +594,6 @@ def clean_lane(ctx: Ctx, state: RunState | None) -> Result:
     if busy:
         raise RigError("\n".join(text), "stop each process that lsof names above, then rig cleanup")
     return Result(0, {"steps": lines, "evidence": str(kept)}, "\n".join(text))
-
-
-def info_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("field", nargs="?", help="print only this field, for example evidence")
 
 
 def info(ctx: Ctx) -> Result:
