@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+TOKENIZER = "porter unicode61"
 WEIGHTS = (4.0, 4.0, 1.0)
 REPO_BOOST = 1.3
 MIN_WORDS = 2
@@ -39,6 +40,20 @@ def query_words(prompt: str) -> list:
     return list(dict.fromkeys(w for w in words if len(w) > 1 and w not in STOPWORDS))[:PROMPT_WORDS]
 
 
+def one_word_per_stem(db, words: list) -> list:
+    """The words without a second form of the same word, as the tokenizer of the ranking sees them."""
+    db.execute(f"CREATE VIRTUAL TABLE words USING fts5(word, tokenize='{TOKENIZER}')")
+    db.execute("CREATE VIRTUAL TABLE stems USING fts5vocab(words, instance)")
+    db.executemany("INSERT INTO words(rowid, word) VALUES (?, ?)", enumerate(words))
+    stems = {}
+    for row, stem in db.execute("SELECT doc, term FROM stems ORDER BY doc, offset"):
+        stems.setdefault(row, []).append(stem)
+    first = {}
+    for row, parts in stems.items():
+        first.setdefault(tuple(parts), words[row])
+    return list(first.values())
+
+
 def recall(notes: list, prompt: str, repo: str, limit: int = 3) -> list:
     """The notes that fit the prompt, best first."""
     words = query_words(prompt)
@@ -47,7 +62,10 @@ def recall(notes: list, prompt: str, repo: str, limit: int = 3) -> list:
     import sqlite3
 
     db = sqlite3.connect(":memory:")
-    db.execute("CREATE VIRTUAL TABLE docs USING fts5(name, description, body, tokenize='porter unicode61')")
+    words = one_word_per_stem(db, words)
+    if len(words) < MIN_WORDS:
+        return []
+    db.execute(f"CREATE VIRTUAL TABLE docs USING fts5(name, description, body, tokenize='{TOKENIZER}')")
     db.executemany("INSERT INTO docs(rowid, name, description, body) VALUES (?, ?, ?, ?)",
                    ((i, f"{n.path.stem} {n.name}", n.description, n.body) for i, n in enumerate(notes)))
 

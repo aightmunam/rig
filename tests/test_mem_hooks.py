@@ -1,6 +1,7 @@
 """Tests for the hooks of rig mem and for rig mem status. Each test runs on a temporary home."""
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import shlex
@@ -9,6 +10,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.test_mem import ROOT, MemCase
 
@@ -109,6 +111,22 @@ class RecallTest(HookCase):
         self.assertEqual(self.prompt("the dashboard looks wrong today"), "")
         self.assertEqual(len(self.lines(self.prompt("the dashboard lists no invoices"))), 1)
 
+    def test_two_forms_of_one_word_count_as_one_word(self):
+        self.note("board", "A dashboard fact.")
+        self.assertEqual(self.prompt("dashboard dashboards broken"), "")
+        self.assertEqual(len(self.lines(self.prompt("dashboards facts broken"))), 1)
+
+    def test_words_after_the_first_4000_characters_do_not_count(self):
+        self.note("reload")
+        self.assertEqual(self.prompt("a " * 2000 + "dashboard reload"), "")
+        self.assertEqual(len(self.lines(self.prompt("a " * 1990 + "dashboard reload"))), 1)
+
+    def test_words_after_the_first_40_different_words_do_not_count(self):
+        self.note("reload")
+        words = [f"w{i}" for i in range(40)]
+        self.assertEqual(self.prompt(" ".join([*words, "dashboard reload"])), "")
+        self.assertEqual(len(self.lines(self.prompt(" ".join([*words[:38], "dashboard reload"])))), 1)
+
     def test_a_match_in_the_body_only_prints_nothing(self):
         self.note("other", "Another thing.", "dashboard reload")
         self.assertEqual(self.prompt("dashboard reload"), "")
@@ -189,6 +207,33 @@ class SessionTest(HookCase):
         self.hook("compact", hook_event_name="PreCompact")
         self.assertEqual(self.shows(), 1)
 
+    def test_compaction_with_memory_off_shows_a_note_again(self):
+        off = {"RIG_MEM_OFF": "1"}
+        for word, event in (("compact", {"hook_event_name": "PreCompact"}),
+                            ("start", {"hook_event_name": "SessionStart", "source": "compact"})):
+            with self.subTest(word=word):
+                self.assertEqual((self.shows(word), self.shows(word)), (1, 0))
+                self.assertEqual(self.hook(word, session=word, env=off, **event), "")
+                self.assertEqual(self.shows(word), 1)
+
+    def test_a_note_that_did_not_fit_is_shown_by_the_next_prompt(self):
+        for i in range(3):
+            self.note(f"{i}" * 200, "invoice number " + "d" * 400)
+        shown = [len(self.lines(self.prompt("invoice number"))) for _ in range(3)]
+        self.assertEqual(shown, [2, 1, 0])
+
+    def test_a_note_is_not_marked_when_its_text_was_not_printed(self):
+        from rig.mem.hooks import hook
+
+        stdin = io.TextIOWrapper(io.BytesIO(json.dumps({
+            "session_id": "s1", "cwd": str(self.cwd), "hook_event_name": "UserPromptSubmit", "prompt": ASK}).encode()))
+        failing = mock.Mock(**{"write.side_effect": BrokenPipeError})
+        with (mock.patch.dict(os.environ, {"RIG_MEM_HOME": str(self.home), "RIG_MEM_OFF": ""}),
+              mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", failing)):
+            self.assertEqual(hook(["prompt", "--cli", "claude"]), 0)
+        self.assertEqual(self.errors(), ["BrokenPipeError"])
+        self.assertEqual(self.shows(), 1)
+
     def test_old_session_folders_are_removed(self):
         def age(session, days):
             before = set(self.sessions.glob("*"))
@@ -201,6 +246,9 @@ class SessionTest(HookCase):
         age("new", 29)
         self.start(session="other")
         self.assertEqual((self.shows("new"), self.shows("old")), (0, 1))
+        age("older", 31)
+        self.start(session="other", env={"RIG_MEM_OFF": "1"})
+        self.assertEqual((self.shows("new"), self.shows("older")), (0, 1))
 
     def test_session_id_cannot_leave_the_state_folder(self):
         self.assertEqual((self.shows("../../x"), self.shows("../../x")), (1, 0))
@@ -238,6 +286,7 @@ class FailureTest(HookCase):
         self.write("memory/profile.md", PROFILE)
         self.assertEqual(self.prompt(env={"RIG_MEM_OFF": "1"}), "")
         self.assertEqual(self.start(env={"RIG_MEM_OFF": "1"}), "")
+        self.assertEqual([event["event"] for event in self.log()], ["start"])
         self.assertEqual(len(self.lines(self.prompt(env={"RIG_MEM_OFF": ""}))), 1)
 
     def test_log_failure_does_not_stop_recall(self):
@@ -270,6 +319,13 @@ class FailureTest(HookCase):
         self.assertEqual(self.errors("unknown"), ["UnknownHook"])
         self.assertEqual(sorted(p.name for p in (self.home / ".local/state/rig/mem").rglob("*.jsonl")),
                          ["claude.jsonl", "unknown.jsonl"])
+
+    def test_hook_without_a_cli_or_a_word_exits_0(self):
+        for i, args in enumerate((["nonsense"], []), 1):
+            with self.subTest(args=args):
+                r = self.run_mem("hook", *args)
+                self.assertEqual((r.returncode, r.stdout), (0, ""))
+                self.assertEqual(self.errors("unknown"), ["UnknownHook"] * i)
 
 
 class StatusTest(HookCase):

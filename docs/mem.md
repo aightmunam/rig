@@ -11,7 +11,6 @@ The folder that you run it from decides which notes it shows.
 | `rig mem search [-n N] <words>...` | Prints two ranked lists, `Memories` and `Thoughts`, with at most `N` results each (default 5). A file matches when its name or its text holds any of the words. |
 | `rig mem check` | Lists each note that names a missing `~/` path or that no `MEMORY.md` of its project lists. Lists each page of `~/thoughts/global/*/page-map.md` that was edited after its "Checked" date. It changes nothing. |
 | `rig mem scope <note> shared\|private` | Moves a note between `~/memory/shared/projects/<project>/` and `~/memory/private/projects/<project>/`. It removes the line of the note from each `MEMORY.md` of the project that the note leaves. |
-
 | `rig mem status` | Shows the state of the folder list and of the profile, and what the hooks did. It names no path and no note. |
 | `rig mem hook start\|prompt\|compact --cli claude\|codex\|gemini` | Answers one hook of an agent CLI. See [Hooks](#hooks). |
 
@@ -110,12 +109,13 @@ It exits with `0` also after a failure, and it stops after 1 second.
 A folder list that cannot be read makes each hook print nothing.
 
 Set `RIG_MEM_OFF=1` to turn off the profile and the recall of notes. With no value or an empty value they are on.
+The hooks still remove old session data, and a session can still get each note again after a compaction.
 Set `RIG_MEM_HOME` to a folder to use it in place of your home folder.
 
 ### Which notes a prompt gets
 
 - The notes come from the ones that [the current folder sees](#what-each-folder-sees). A scratch folder gets shared notes only.
-- A note must hold at least 2 different words of the prompt, and at least 1 of them in its name or description. Common English words do not count.
+- A note must hold at least 2 different words of the prompt, and at least 1 of them in its name or description. Common English words do not count, and two forms of one word, such as `test` and `tests`, count as one word.
 - A note of the current repo ranks higher, also from a worktree of the repo.
 - A session gets each note one time.
 - The text has at most 1,800 characters, and each description at most 300.

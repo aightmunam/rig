@@ -32,6 +32,10 @@ class ProfileTooLong(Exception):
     pass
 
 
+def mem_off() -> bool:
+    return bool(os.environ.get("RIG_MEM_OFF"))
+
+
 def main_checkout(cwd: Path) -> Path | None:
     """The main checkout of a folder, also from a worktree."""
     for folder in (cwd, *cwd.parents):
@@ -67,7 +71,9 @@ def start(call: Call) -> str:
     source = call.payload.get("source")
     if source == "compact":
         forget(call.home, call.session)
-    return profile_text(call.home) if source in ("startup", "clear", "compact") else ""
+    if mem_off() or source not in ("startup", "clear", "compact"):
+        return ""
+    return profile_text(call.home)
 
 
 def prompt(call: Call) -> str:
@@ -96,7 +102,7 @@ def run_hook(word: str, cli: str, stdin: str, later: list) -> str:
     began = time.monotonic()
     if word not in HANDLERS or cli not in CLIS:
         raise UnknownHook
-    if os.environ.get("RIG_MEM_OFF"):
+    if word == "prompt" and mem_off():
         return ""
     home = mem_home()
     payload = json.loads(stdin)
