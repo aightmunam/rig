@@ -7,7 +7,7 @@ TOKENIZER = "porter unicode61"
 WEIGHTS = (4.0, 4.0, 1.0)
 REPO_BOOST = 1.3
 MIN_WORDS = 2
-MIN_HEAD_WORDS = 1
+MIN_HEAD_WORDS = 4
 PROMPT_CHARS = 4000
 PROMPT_WORDS = 40
 DESCRIPTION_CHARS = 300
@@ -61,29 +61,30 @@ def recall(notes: list, prompt: str, repo: str, limit: int = 3) -> list:
     if len(words) < MIN_WORDS or not notes:
         return []
     import sqlite3
+    from contextlib import closing
 
-    db = sqlite3.connect(":memory:")
-    words = one_word_per_stem(db, words)
-    if len(words) < MIN_WORDS:
-        return []
-    db.execute(f"CREATE VIRTUAL TABLE docs USING fts5(name, description, body, tokenize='{TOKENIZER}')")
-    db.executemany("INSERT INTO docs(rowid, name, description, body) VALUES (?, ?, ?, ?)",
-                   ((i, f"{n.path.stem} {n.name}", n.description, n.body) for i, n in enumerate(notes)))
+    with closing(sqlite3.connect(":memory:")) as db:
+        words = one_word_per_stem(db, words)
+        if len(words) < MIN_WORDS:
+            return []
+        db.execute(f"CREATE VIRTUAL TABLE docs USING fts5(name, description, body, tokenize='{TOKENIZER}')")
+        db.executemany("INSERT INTO docs(rowid, name, description, body) VALUES (?, ?, ?, ?)",
+                       ((i, f"{n.path.stem} {n.name}", n.description, n.body) for i, n in enumerate(notes)))
 
-    def matching(match: str) -> list:
-        return [row for row, in db.execute("SELECT rowid FROM docs WHERE docs MATCH ?", (match,))]
+        def matching(match: str) -> list:
+            return [row for row, in db.execute("SELECT rowid FROM docs WHERE docs MATCH ?", (match,))]
 
-    found, in_head = {}, {}
-    for word in words:
-        for counts, match in ((found, f'"{word}"'), (in_head, f'{{name description}} : "{word}"')):
-            for row in matching(match):
-                counts[row] = counts.get(row, 0) + 1
-    scores = db.execute("SELECT rowid, -bm25(docs, ?, ?, ?) FROM docs WHERE docs MATCH ?",
-                        (*WEIGHTS, " OR ".join(f'"{word}"' for word in words)))
-    ranked = sorted((-score * (REPO_BOOST if repo and notes[row].repo == repo else 1), str(notes[row].path), row)
-                    for row, score in scores
-                    if found[row] >= MIN_WORDS and in_head.get(row, 0) >= MIN_HEAD_WORDS)
-    return [notes[row] for _, _, row in ranked[:limit]]
+        found, in_head = {}, {}
+        for word in words:
+            for counts, match in ((found, f'"{word}"'), (in_head, f'{{name description}} : "{word}"')):
+                for row in matching(match):
+                    counts[row] = counts.get(row, 0) + 1
+        scores = db.execute("SELECT rowid, -bm25(docs, ?, ?, ?) FROM docs WHERE docs MATCH ?",
+                            (*WEIGHTS, " OR ".join(f'"{word}"' for word in words)))
+        ranked = sorted((-score * (REPO_BOOST if repo and notes[row].repo == repo else 1), str(notes[row].path), row)
+                        for row, score in scores
+                        if found[row] >= MIN_WORDS and in_head.get(row, 0) >= MIN_HEAD_WORDS)
+        return [notes[row] for _, _, row in ranked[:limit]]
 
 
 def recall_text(notes: list, shown) -> tuple:

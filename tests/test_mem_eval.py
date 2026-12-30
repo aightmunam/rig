@@ -206,7 +206,7 @@ class CommandTest(EvalCase):
     def test_run_writes_the_notes_of_the_prompt_hook_and_runs_final_one_time(self):
         reload = self.note("reload", "A dashboard reload kills the active runs.")
         self.put("notes", *listed(reload))
-        self.put("final", asked("p0", "Why did the dashboard reload stop my runs?"),
+        self.put("final", asked("p0", "Why did the dashboard reload kill my active runs?"),
                  asked("p1", "Say hello in French."), *[asked(f"p{number}") for number in range(2, 50)])
         self.put("final-labels", *[{"id": f"p{number}", "notes": [] if number % 2 else [reload]}
                                    for number in range(50)])
@@ -308,7 +308,7 @@ class CommandTest(EvalCase):
                    f"shared {self.home}/Developer\nshared {self.home}/dotfiles\n")
         self.link("eval-home/.claude", self.home / ".claude")
         (self.home / "dotfiles/.git").mkdir()
-        self.session("a", "Why did the dashboard reload stop my runs?", cwd="dotfiles")
+        self.session("a", "Why did the dashboard reload kill my active runs?", cwd="dotfiles")
         text = "---\ndescription: A dashboard reload kills the active runs.\n---\n"
         same, other = (eval_home / self.memory("reload.md", text, project=project).relative_to(self.home)
                        for project in ("dotfiles", "Developer/app"))
@@ -352,8 +352,9 @@ class CommandTest(EvalCase):
     def test_run_names_the_notes_that_are_newer_than_their_prompt(self):
         reload = self.note("reload", "A dashboard reload kills the active runs.")
         self.put("notes", *listed(reload))
-        self.put("tune", asked("p0", "Why did the dashboard reload stop my runs?", time="2001-01-01T00:00:00.000Z"),
-                 asked("p1", "Why did the dashboard reload stop my runs?", time="2091-01-01T00:00:00.000Z"))
+        self.put("tune", asked("p0", "Why did the dashboard reload kill my active runs?",
+                               time="2001-01-01T00:00:00.000Z"),
+                 asked("p1", "Why did the dashboard reload kill my active runs?", time="2091-01-01T00:00:00.000Z"))
         self.label("tune")
         self.run_eval("run", "tune")
         self.assertEqual([row.get("newer") for row in self.read("tune-run")], [[reload], []])
@@ -366,7 +367,7 @@ class CommandTest(EvalCase):
 
     def test_run_leaves_out_a_note_that_came_after_the_note_list(self):
         reload = self.note("reload", "A dashboard reload kills the active runs.")
-        self.session("a", "Why did the dashboard reload stop my runs?")
+        self.session("a", "Why did the dashboard reload kill my active runs?")
         self.run_eval("sample", "tune", "1")
         self.label("tune")
         self.note("later", "The dashboard reload does not kill the active runs now.")
@@ -465,7 +466,8 @@ class CommandTest(EvalCase):
         reload = self.note("reload", "A dashboard reload kills the active runs.")
         os.utime(reload, (3944678400, 3944678400))
         self.put("notes", *listed(reload))
-        self.put("tune", asked("p0", "Why did the dashboard reload stop my runs?", time="2091-01-01T00:00:00.000Z"))
+        self.put("tune", asked("p0", "Why did the dashboard reload kill my active runs?",
+                               time="2091-01-01T00:00:00.000Z"))
         self.label("tune")
         self.run_eval("run", "tune")
         self.assertEqual([(row["newer"], row["edited"]) for row in self.read("tune-run")], [([], [reload])])
@@ -494,8 +496,9 @@ class CommandTest(EvalCase):
         reload = self.note("reload", "A dashboard reload kills the active runs.")
         os.utime(reload, (1790000000, 1790000000))
         self.put("notes", *listed(reload))
-        self.put("tune", asked("p0", "Why did the dashboard reload stop my runs?", time="2026-09-21T14:13:19+00:00"),
-                 asked("p1", "Why did the dashboard reload stop my runs?", time="2026-09-21T14:13:21+00:00"))
+        self.put("tune", asked("p0", "Why did the dashboard reload kill my active runs?",
+                               time="2026-09-21T14:13:19+00:00"),
+                 asked("p1", "Why did the dashboard reload kill my active runs?", time="2026-09-21T14:13:21+00:00"))
         self.label("tune")
         self.run_eval("run", "tune")
         self.assertEqual([row.get("edited") for row in self.read("tune-run")], [[reload], []])

@@ -22,7 +22,8 @@ Unreviewed. Never base a critical decision on this. Prove it first, or ask the u
 """
 PROFILE = "I like short answers.\nBefore you ask the user for a fact, run rig mem search <words>."
 RELOAD = "A dashboard reload kills the active runs."
-ASK = "Why did the dashboard reload stop my runs?"
+ASK = "Why did the dashboard reload kill my active runs?"
+WORDS = "dashboard reload active runs"
 DAY = 86400
 
 
@@ -93,9 +94,9 @@ class RecallTest(HookCase):
         self.assertEqual(len(self.lines(self.prompt())), 3)
 
     def test_name_and_description_outrank_the_body(self):
-        self.note("aaa", "Dashboard notes.", "reload reload reload")
-        self.note("bbb", "Dashboard reload.", "other other other")
-        first = self.lines(self.prompt("dashboard reload"))[:1]
+        self.note("aaa", "Dashboard build cache folder notes.", "reload reload reload")
+        self.note("bbb", "Dashboard reload build cache folder.", "other other other")
+        first = self.lines(self.prompt("dashboard reload build cache folder"))[:1]
         self.assertIn("/bbb.md", "".join(first))
 
     def test_current_repo_wins_a_tie(self):
@@ -108,19 +109,19 @@ class RecallTest(HookCase):
         self.assertIn("projects/Developer-app/reload.md", "".join(first))
 
     def test_weak_match_prints_nothing(self):
-        self.note("invoices", "Invoices need a dashboard.")
-        self.assertEqual(self.prompt("the dashboard looks wrong today"), "")
-        self.assertEqual(len(self.lines(self.prompt("the dashboard lists no invoices"))), 1)
+        self.note("invoices", "Invoices need a dashboard with a tax number.")
+        self.assertEqual(self.prompt("the dashboard tax number looks wrong today"), "")
+        self.assertEqual(len(self.lines(self.prompt("the dashboard lists no invoices with a tax number"))), 1)
 
     def test_two_forms_of_one_word_count_as_one_word(self):
-        self.note("board", "A dashboard fact.")
-        self.assertEqual(self.prompt("dashboard dashboards broken"), "")
-        self.assertEqual(len(self.lines(self.prompt("dashboards facts broken"))), 1)
+        self.note("board", "A dashboard build cache fact.")
+        self.assertEqual(self.prompt("dashboard dashboards build cache broken"), "")
+        self.assertEqual(len(self.lines(self.prompt("dashboards build cache facts broken"))), 1)
 
     def test_the_parts_of_a_contraction_do_not_count(self):
-        self.note("friday", "Don't deploy the dashboard on Friday")
-        self.assertEqual(self.prompt("don't touch the dashboard"), "")
-        self.assertEqual(len(self.lines(self.prompt("don't deploy the dashboard"))), 1)
+        self.note("friday", "Don't deploy the billing dashboard build on Friday")
+        self.assertEqual(self.prompt("don't touch the billing dashboard build"), "")
+        self.assertEqual(len(self.lines(self.prompt("don't deploy the billing dashboard build"))), 1)
         contractions = ("ain't aren't couldn't didn't doesn't don't hadn't hasn't haven't isn't mightn't mustn't "
                         "needn't shan't shouldn't wasn't weren't wouldn't can't we've we'll we're I'm he'd it's")
         self.note("invoices", f"Invoices: {contractions}")
@@ -128,50 +129,62 @@ class RecallTest(HookCase):
         self.assertEqual(self.prompt(f"{contractions} zebra".replace("'", "\u2019")), "")
 
     def test_won_counts_as_a_word(self):
-        self.note("deals", "A won deal needs an invoice.")
-        self.assertEqual(len(self.lines(self.prompt("which deals are won"))), 1)
+        self.note("deals", "A won deal needs a signed invoice.")
+        self.assertEqual(len(self.lines(self.prompt("which signed invoice deals are won"))), 1)
 
     def test_words_after_the_first_4000_characters_do_not_count(self):
         self.note("reload")
-        self.assertEqual(self.prompt("a " * 2000 + "dashboard reload"), "")
-        self.assertEqual(len(self.lines(self.prompt("a " * 1990 + "dashboard reload"))), 1)
+        self.assertEqual(self.prompt("a " * 2000 + WORDS), "")
+        self.assertEqual(len(self.lines(self.prompt("a " * 1986 + WORDS))), 1)
 
     def test_words_after_the_first_40_different_words_do_not_count(self):
         self.note("reload")
         words = [f"w{i}" for i in range(40)]
-        self.assertEqual(self.prompt(" ".join([*words, "dashboard reload"])), "")
-        self.assertEqual(len(self.lines(self.prompt(" ".join([*words[:38], "dashboard reload"])))), 1)
+        self.assertEqual(self.prompt(" ".join([*words, WORDS])), "")
+        self.assertEqual(len(self.lines(self.prompt(" ".join([*words[:36], WORDS])))), 1)
 
     def test_a_match_in_the_body_only_prints_nothing(self):
-        self.note("other", "Another thing.", "dashboard reload")
-        self.assertEqual(self.prompt("dashboard reload"), "")
+        self.note("other", "Another thing.", WORDS)
+        self.assertEqual(self.prompt(WORDS), "")
         self.note("reload")
-        self.assertEqual(len(self.lines(self.prompt("dashboard reload"))), 1)
+        self.assertEqual(len(self.lines(self.prompt(WORDS))), 1)
 
     def test_short_prompt_prints_nothing(self):
-        self.note("reload", "Yes, do it: reload the dashboard.")
-        self.assertEqual(self.prompt("yes do it"), "")
-        self.assertEqual(len(self.lines(self.prompt("reload the dashboard"))), 1)
+        self.note("reload", "Yes, do it now please: reload the preview dashboard server.")
+        self.assertEqual(self.prompt("yes do it now please"), "")
+        self.assertEqual(len(self.lines(self.prompt("reload the preview dashboard server"))), 1)
 
     def test_recall_output_is_at_most_1800_characters(self):
         for i in range(3):
-            self.note(f"{i}" * 200, "dashboard reload " + "d" * 400)
-        out = self.prompt("dashboard reload")
+            self.note(f"{i}" * 200, f"{WORDS} " + "d" * 400)
+        out = self.prompt(WORDS)
         self.assertLessEqual(len(self.context(out)), 1800)
         self.assertEqual([line.split(" (~/")[0] for line in self.lines(out)],
-                         ["- dashboard reload " + "d" * 283] * 2)
+                         [f"- {WORDS} " + "d" * 271] * 2)
 
     def test_own_hook_text_is_not_a_query(self):
         self.note("reload")
         for tag in ("hook_context", "system-reminder"):
             with self.subTest(tag=tag):
-                self.assertEqual(self.prompt(f"<{tag}>dashboard\nreload</{tag}> hello there"), "")
-        self.assertEqual(len(self.lines(self.prompt("<hook_context>x</hook_context> dashboard reload"))), 1)
+                self.assertEqual(self.prompt(f"<{tag}>dashboard\nreload active runs</{tag}> hello there"), "")
+        self.assertEqual(len(self.lines(self.prompt(f"<hook_context>x</hook_context> {WORDS}"))), 1)
 
     def test_harness_messages_print_nothing(self):
         self.note("reload")
-        self.assertEqual(self.prompt("<task-notification>\ndashboard reload</task-notification>"), "")
-        self.assertEqual(len(self.lines(self.prompt("dashboard reload"))), 1)
+        self.assertEqual(self.prompt(f"<task-notification>\n{WORDS}</task-notification>"), "")
+        self.assertEqual(len(self.lines(self.prompt(WORDS))), 1)
+
+    def test_tuned_examples(self):
+        self.note("reload", "A reload of the preview server drops the open sessions.")
+        self.note("export", "The nightly export job writes the report file to a new folder.")
+        self.note("colors", "The chart colors of the page come from one theme file.")
+
+        def found(text, session):
+            return "".join(line.split(" (")[1].split(",")[0].rsplit("/", 1)[1]
+                           for line in self.lines(self.prompt(text, session=session)))
+
+        self.assertEqual(found("did the reload of the preview server drop my sessions", "match"), "reload.md")
+        self.assertEqual(found("can you check the report file and show me the new page", "none"), "")
 
     def test_recall_hides_private_notes_in_scratch_and_work(self):
         self.note("secret", side="private", project="journal")
@@ -233,8 +246,8 @@ class SessionTest(HookCase):
 
     def test_a_note_that_did_not_fit_is_shown_by_the_next_prompt(self):
         for i in range(3):
-            self.note(f"{i}" * 200, "invoice number " + "d" * 400)
-        shown = [len(self.lines(self.prompt("invoice number"))) for _ in range(3)]
+            self.note(f"{i}" * 200, "invoice number tax format " + "d" * 400)
+        shown = [len(self.lines(self.prompt("invoice number tax format"))) for _ in range(3)]
         self.assertEqual(shown, [2, 1, 0])
 
     def test_a_note_is_not_marked_when_its_text_was_not_printed(self):
@@ -325,7 +338,7 @@ class FailureTest(HookCase):
 
     def test_log_has_no_prompt_text(self):
         self.note("reload")
-        self.assertEqual(len(self.lines(self.prompt("zebrafish dashboard reload"))), 1)
+        self.assertEqual(len(self.lines(self.prompt(f"zebrafish {WORDS}"))), 1)
         text = (self.home / ".local/state/rig/mem/log/claude.jsonl").read_text()
         self.assertIn("reload.md", text)
         self.assertNotIn("zebrafish", text)
@@ -393,8 +406,8 @@ class StatusTest(HookCase):
         self.assertIn("30 days: 2 of 5 notes shown, 1 opened, 1 search, 3 never shown\n", self.status())
 
     def test_status_in_a_work_folder_names_nothing_private(self):
-        self.note("secret", "A zebra fact.", side="private", project="journal")
-        self.prompt("zebra fact", cwd=self.home / "journal")
+        self.note("secret", "A zebra stripe pattern fact.", side="private", project="journal")
+        self.prompt("zebra stripe pattern fact", cwd=self.home / "journal")
         out = self.status()
         self.assertIn("30 days: 0 of 0 notes shown", out)
         self.assertIn("1 note;", out)
