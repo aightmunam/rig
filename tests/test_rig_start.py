@@ -311,11 +311,12 @@ class StartTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(tmp.name)
         self.addCleanup(tmp.cleanup)
-        self.env = {k: v for k, v in os.environ.items() if k != "FORCE_COLOR"}
-        self.env.update(HOME=str(self.tmp), COLUMNS="80", NO_COLOR="1", PYTHON_COLORS="0", PYTHONPATH=str(SRC))
+        self.env = {k: v for k, v in os.environ.items() if k not in ("FORCE_COLOR", "PYTHONPATH")}
+        self.env.update(HOME=str(self.tmp), COLUMNS="80", NO_COLOR="1", PYTHON_COLORS="0")
 
     def run_python(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, *args], cwd=self.tmp, env=self.env, capture_output=True, text=True)
+        return subprocess.run([sys.executable, *args], cwd=self.tmp, env={**self.env, "PYTHONPATH": str(SRC)},
+                              capture_output=True, text=True)
 
     def run_rig(self, *args: str) -> subprocess.CompletedProcess:
         if "RIG_BIN" not in os.environ:
