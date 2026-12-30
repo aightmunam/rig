@@ -6,6 +6,7 @@ import re
 import time
 from collections import namedtuple
 from enum import Enum
+from itertools import takewhile
 from pathlib import Path
 
 from rig.errors import RigError
@@ -119,11 +120,18 @@ def parse(text: str) -> tuple:
         return {}, text
     end = lines.index("---", 1)
     fields = {}
-    for line in lines[1:end]:
-        key, colon, value = line.partition(":")
+    for number in range(1, end):
+        key, colon, value = lines[number].partition(":")
         if colon and not key.startswith((" ", "\t")):
-            fields[key] = unquote(value.strip())
+            value = value.strip()
+            fields[key] = block(lines[number + 1:end]) if re.fullmatch(r"[>|][-+]?", value) else unquote(value)
     return fields, "\n".join(lines[end + 1:])
+
+
+def block(lines: list) -> str:
+    """The indented lines of a YAML block value, joined."""
+    held = takewhile(lambda line: not line.strip() or line.startswith((" ", "\t")), lines)
+    return " ".join(filter(None, map(str.strip, held)))
 
 
 def unquote(value: str) -> str:

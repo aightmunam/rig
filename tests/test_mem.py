@@ -396,6 +396,17 @@ class SearchTest(MemCase):
         notes = load_notes(self.home, read_folders(self.home))
         self.assertEqual({n.path.stem: n.description for n in notes}, dict.fromkeys(shapes, "Fact text"))
 
+    def test_a_yaml_block_description_is_the_joined_lines(self):
+        from rig.mem.access import read_folders
+        from rig.mem.notes import load_notes
+
+        styles = {"folded": ">", "literal": "|", "strip": ">-", "keep": "|+"}
+        for name, style in styles.items():
+            self.write(f"memory/shared/{name}.md",
+                       f"---\ndescription: {style}\n  Fact\n\n  text\nmetadata:\n  type: user\n---\nBody.\n")
+        notes = load_notes(self.home, read_folders(self.home))
+        self.assertEqual({n.path.stem: n.description for n in notes}, dict.fromkeys(styles, "Fact text"))
+
     def test_bad_folder_list_stops_the_search(self):
         path = self.home / "memory/private/folders.txt"
         cases = {
@@ -546,6 +557,19 @@ class NoteScopeCommandTest(MemCase):
         r = self.mem("scope", "link.md", "private")
         self.assertEqual((r.returncode, r.stdout), (0, "moved to private\n"), r.stderr)
 
+    def test_work_session_cannot_reach_a_note_through_a_private_folder_link(self):
+        self.project_notes()
+        self.link("memory/private/projects/secret", self.home / "memory/shared/projects/app")
+        missing = self.mem("scope", "~/memory/private/projects/secret/gone.md", "private")
+        forms = ("~/memory/private/projects/secret/note.md",
+                 os.path.relpath(self.home.resolve() / "memory/private/projects/secret/note.md", self.cwd.resolve()))
+        for path in forms:
+            with self.subTest(path=path):
+                r = self.mem("scope", path, "private")
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (1, "", missing.stderr))
+        self.assertEqual((self.count("shared/projects/app"), (self.home / "memory/shared/projects/app/note.md").is_file()),
+                         (1, True))
+
 
 class CheckScopeTest(MemCase):
     def test_check_leaves_private_notes_out_of_a_work_folder(self):
@@ -567,6 +591,14 @@ class CheckScopeTest(MemCase):
         self.write("memory/shared/projects/app/MEMORY.md", "- [Note](note.md)\n")
         self.write("thoughts/global/hidden/page-map.md",
                    "| T | https://x.net/wiki/spaces/A/pages/33 | 2026-05-01 | none |\n")
+        r = self.mem("check")
+        self.assertEqual((r.returncode, r.stdout),
+                         (0, "~/memory/shared/projects/app/note.md: missing path ~/Developer/gone.md\n"), r.stderr)
+
+    def test_check_leaves_out_a_missing_private_root_in_a_work_folder(self):
+        self.folder_list(FOLDERS + "private ~/Developer/hidden\n")
+        self.write("memory/shared/projects/app/note.md", "`~/Developer/hidden` and `~/Developer/gone.md`.")
+        self.write("memory/shared/projects/app/MEMORY.md", "- [Note](note.md)\n")
         r = self.mem("check")
         self.assertEqual((r.returncode, r.stdout),
                          (0, "~/memory/shared/projects/app/note.md: missing path ~/Developer/gone.md\n"), r.stderr)

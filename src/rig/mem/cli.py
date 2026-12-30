@@ -39,6 +39,13 @@ def thought_pages(home, folders):
             yield path, scope
 
 
+def hidden(path, home, folders, allowed) -> bool:
+    """Whether the path, or a folder on the way to it, has a scope that is not allowed."""
+    from rig.mem.notes import page_scope
+
+    return any(page_scope(place, home, folders) not in allowed for place in (path, *path.parents))
+
+
 def rank(docs, query: str, limit: int) -> list:
     """Return (path, snippet) of the best matches in docs, best first."""
     import re
@@ -115,9 +122,8 @@ def check(args) -> int:
         name = shown(note.path, home) + label(note.scope, access)
         for path in sorted(set(re.findall(r"~/[\w./+@-]*\w", text.replace(str(home), "~")))):
             target = home / path[2:]
-            hidden = Scope.PRIVATE not in access.search and any(
-                page_scope(place, home, folders) is not Scope.SHARED for place in (target, *target.parents))
-            if "..." not in path and not os.path.exists(target) and not hidden:
+            secret = Scope.PRIVATE not in access.search and hidden(target, home, folders, access.search)
+            if "..." not in path and not os.path.exists(target) and not secret:
                 print(f"{name}: missing path {path}")
         if note.repo and not any(link in (read_text(index) or "")
                                  for index, link in index_links(Path(location(note.path)), home)):
@@ -140,14 +146,14 @@ def check(args) -> int:
 def scope(args) -> int:
     from rig.errors import RigError
     from rig.mem.access import expand
-    from rig.mem.notes import NoSuchNote, Scope, move_note, page_scope
+    from rig.mem.notes import NoSuchNote, Scope, move_note
 
     home, folders, access = session()
     side = Scope(args.side)
     path = expand(args.note, home)
     try:
         real = os.path.realpath(path)
-        if os.path.islink(path) and page_scope(path, home, folders) not in access.search:
+        if hidden(path.absolute(), home, folders, access.search):
             raise NoSuchNote()
     except OSError:
         raise NoSuchNote() from None
