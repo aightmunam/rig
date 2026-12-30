@@ -17,12 +17,18 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parent.parent / "src"
 sys.path.insert(0, str(SRC))
 
-from rig.errors import RigError
-from rig.mem.access import ACCESS, Folder, mem_home, read_folders
-from rig.mem.cli import shown
-from rig.mem.hooks import repo_name
-from rig.mem.notes import below, claude_name, load_notes, private_roots
-from rig.mem.recall import recall, recall_text
+try:
+    from rig.errors import RigError
+    from rig.mem.access import ACCESS, Folder, mem_home, read_folders
+    from rig.mem.cli import shown
+    from rig.mem.hooks import repo_name
+    from rig.mem.notes import below, claude_name, load_notes, private_roots
+    from rig.mem.recall import recall, recall_text
+except Exception:
+    if __name__ != "__main__":
+        raise
+    traceback.print_exc()
+    sys.exit(2)
 
 TYPED_SOURCES = {"t3-code": ("sdk",), "cli": ("typed", "queued", "suggestion_accepted")}
 EVAL = Path.home() / ".local/state/rig/mem/eval"
@@ -37,7 +43,7 @@ MIN_USEFUL = 0.5
 MIN_QUIET = 0.8
 
 
-def share(part: int, whole: int) -> float:
+def share(part: float, whole: float) -> float:
     return part / whole if whole else 0.0
 
 
@@ -48,6 +54,31 @@ def score(rows: list) -> dict:
     useful = share(sum(returned), len(returned))
     quiet = share(sum(not row["useful"] for row in no_need), len(no_need))
     return {"useful": useful, "quiet": quiet, "pass": useful >= MIN_USEFUL and quiet >= MIN_QUIET}
+
+
+def real_mix_useful(rows: list, need_share: float) -> float:
+    """The useful share of the returned notes when need_share of the prompts need a note."""
+    returned = useful = 0.0
+    for need, weight in ((True, need_share), (False, 1 - need_share)):
+        kind = [row["useful"] for row in rows if row["need"] == need]
+        returned += weight * share(sum(len(marks) for marks in kind), len(kind))
+        useful += weight * share(sum(sum(marks) for marks in kind), len(kind))
+    return share(useful, returned)
+
+
+def repeats(rows: list) -> int:
+    """How many useful notes were returned for an earlier prompt of the same session."""
+    seen, count = set(), 0
+    for row in sorted(rows, key=lambda row: row["time"]):
+        pairs = [(row["session"], note) for note in row["notes"]]
+        count += sum(useful and pair in seen for useful, pair in zip(row["useful"], pairs))
+        seen.update(pairs)
+    return count
+
+
+def useful_among(rows: list, field: str) -> int:
+    """How many useful notes a field of their row names."""
+    return sum(useful and note in row[field] for row in rows for useful, note in zip(row["useful"], row["notes"]))
 
 
 class SetupError(Exception):
@@ -126,15 +157,15 @@ def prompt_repo(cwd: Path, home: Path, folders) -> str:
 
 
 def candidates(home: Path, seed: int) -> list:
-    """Each typed prompt of a shared folder once, in the sample order of the seed."""
+    """Each typed prompt of a shared folder once, with its earliest time, in the sample order of the seed."""
     folders = read_folders(home)
     found = {}
     for path in sorted(home.glob(".claude/projects/*/*.jsonl")):
         for line in session_lines(path):
             text = typed_text(line)
-            cwd = str(line.get("cwd") or "")
-            if (text and text not in found and moment(line.get("timestamp")) and shared_cwd(cwd, home, folders)
-                    and not throwaway(Path(cwd))):
+            cwd, time = str(line.get("cwd") or ""), moment(line.get("timestamp"))
+            if (text and time and (text not in found or time < moment(found[text]["time"]))
+                    and shared_cwd(cwd, home, folders) and not throwaway(Path(cwd))):
                 found[text] = {"id": digest(text)[:16], "prompt": text, "repo": prompt_repo(Path(cwd), home, folders),
                                "time": line["timestamp"], "session": path.stem}
     return sorted(found.values(), key=lambda c: digest(f"{seed}\0{c['prompt']}"))
@@ -174,14 +205,15 @@ def shared_notes(home: Path) -> list:
     return [n for n in load_notes(home, read_folders(home)) if n.scope in ACCESS[Folder.WORK].recall]
 
 
-def ranking_hash() -> str:
-    return hashlib.sha256(RANKING.read_bytes()).hexdigest()
+def file_hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def note_time(path: Path) -> datetime:
-    """When a note was made: the birth time of its file where the system has it, else the last edit."""
+def note_times(path: Path) -> tuple:
+    """When a note was made and last edited. Made is the birth time where the system has it, else the last edit."""
     found = path.stat()
-    return datetime.fromtimestamp(getattr(found, "st_birthtime", found.st_mtime), UTC)
+    return tuple(datetime.fromtimestamp(seconds, UTC)
+                 for seconds in (getattr(found, "st_birthtime", found.st_mtime), found.st_mtime))
 
 
 def rows_path(name: str) -> Path:
@@ -203,7 +235,7 @@ def flag(value) -> bool:
 SET_FIELDS = {"id": text, "prompt": text, "repo": text, "time": moment, "session": text}
 NOTE_FIELDS = {"path": text, "name": text, "description": text}
 LABEL_FIELDS = {"id": text, "notes": strings}
-RUN_FIELDS = {"id": text, "notes": strings, "newer": strings, "ranking": text}
+RUN_FIELDS = {"id": text, "notes": strings, "newer": strings, "edited": strings, "ranking": text, "labels": text}
 MARK_FIELDS = {"id": text, "note": text, "useful": flag}
 
 
@@ -247,7 +279,7 @@ def listed_notes() -> set:
 
 
 def labelled_prompts(name: str) -> tuple:
-    """The (line number, row) pairs of the prompts that count, and the label of each id."""
+    """The (line number, row) pairs of the prompts that score takes, and the label of each id."""
     prompts = filled_rows(name, SET_FIELDS)
     listed = listed_notes()
     labels = {}
@@ -276,21 +308,29 @@ def sample_set(name: str, count: int) -> None:
 
 
 def run_set(name: str) -> None:
-    """Write for each prompt the notes that the prompt hook would show."""
+    """Write for each prompt the notes that the prompt hook would show if the prompt were the first of its session.
+
+    The hook leaves out the notes that the session saw before, and shows the next ones that fit. run does not.
+    """
     target = rows_path(f"{name}-run")
     if name == "final":
         if target.exists():
             raise SetupError(f"{target} exists. final runs one time only, it is not for tuning")
-        labelled_prompts(name)
+    labelled_prompts(name)
+    hashes = {"ranking": file_hash(RANKING), "labels": file_hash(rows_path(f"{name}-labels"))}
     home = mem_home()
     listed = listed_notes()
     notes = [n._replace(repo=hook_repo(n.repo)) for n in shared_notes(home) if str(n.path) in listed]
-    ranking = ranking_hash()
+    if gone := len(listed - {str(n.path) for n in notes}):
+        raise SetupError(f"{rows_path('notes')}: {gone} of {len(listed)} notes are not among the shared notes now")
     rows = []
     for _, row in filled_rows(name, SET_FIELDS):
         _, used = recall_text(recall(notes, row["prompt"], row["repo"]), lambda path: shown(path, home))
-        newer = [str(n.path) for n in used if note_time(n.path) > moment(row["time"])]
-        rows.append({"id": row["id"], "notes": [str(n.path) for n in used], "newer": newer, "ranking": ranking})
+        times = {str(n.path): note_times(n.path) for n in used}
+        asked = moment(row["time"])
+        rows.append({"id": row["id"], "notes": list(times),
+                     "newer": [path for path, (made, _) in times.items() if made > asked],
+                     "edited": [path for path, (_, edited) in times.items() if edited > asked], **hashes})
     write_rows(target, rows)
     print(f"{name}: {len(rows)} prompts, {sum(len(row['notes']) for row in rows)} notes returned")
 
@@ -306,15 +346,26 @@ def first_of_each_kind(prompts: list, labels: dict) -> list:
     return [prompt for kind in kinds for prompt in kind[:FINAL_PER_KIND]]
 
 
-def score_set(name: str) -> int:
-    prompts, labels = labelled_prompts(name)
-    ids = labels.keys()
-    run, ranking = {}, ranking_hash()
+def current_run(name: str, ids) -> dict:
+    """The run row of each id. A run of another ranking or of other labels is refused."""
+    ranking, labels = file_hash(RANKING), file_hash(rows_path(f"{name}-labels"))
+    run = {}
     for number, row in read_rows(f"{name}-run", RUN_FIELDS, ids):
+        place = f"{rows_path(f'{name}-run')}:{number}"
         if row["ranking"] != ranking:
             fix = "the result is for another ranking" if name == "final" else f"run {name} again"
-            raise SetupError(f"{rows_path(f'{name}-run')}:{number}: recall.py is different now, {fix}")
+            raise SetupError(f"{place}: recall.py is different now, {fix}")
+        if row["labels"] != labels:
+            raise SetupError(f"{place}: " + ("the labels changed after the only run" if name == "final" else
+                                             f"the labels are different now, run {name} again"))
         run[row["id"]] = row
+    return run
+
+
+def scored_rows(name: str, prompts: list, labels: dict) -> list:
+    """The run row of each prompt, with its session, its time, its need and the marks of its notes."""
+    ids = labels.keys()
+    run = current_run(name, ids)
     if name == "final":
         marks = {(row["id"], row["note"]): row["useful"]
                  for _, row in read_rows("final-marks", MARK_FIELDS, ids, ("id", "note"))}
@@ -326,16 +377,44 @@ def score_set(name: str) -> int:
         if name == "final" and any((key, note) not in marks for note in run[key]["notes"]):
             raise SetupError(f"{rows_path(name)}:{number}: a returned note has no mark in final-marks.jsonl")
         useful = [marks[key, note] if name == "final" else note in wanted for note in run[key]["notes"]]
-        newer = sum(good and note in run[key]["newer"] for good, note in zip(useful, run[key]["notes"]))
-        scored.append({"need": bool(wanted), "useful": useful, "newer": newer})
+        scored.append({**run[key], "session": row["session"], "time": moment(row["time"]),
+                       "need": bool(wanted), "useful": useful})
+    return scored
+
+
+def final_facts(scored: list, labels: dict) -> list:
+    """How the result of final changes at the real mix of prompts, and without the sessions of tune."""
+    needs = [bool(label["notes"]) for label in labels.values() if not label.get("skip")]
+    tuned = {row["session"] for _, row in filled_rows("tune", SET_FIELDS)}
+    fresh = [row for row in scored if row["session"] not in tuned]
+    facts = [f"useful {real_mix_useful(scored, share(sum(needs), len(needs))):.2f} at the real mix, "
+             f"{sum(needs)} of {len(needs)} prompts need a note"]
+    if not fresh:
+        return [*facts, "0 prompts are from no session of tune"]
+    result = score(fresh)
+    return [*facts, f"{len(fresh)} prompts ({sum(row['need'] for row in fresh)} need a note) are from no session of "
+                    f"tune: useful {result['useful']:.2f}, quiet {result['quiet']:.2f}"]
+
+
+def score_set(name: str) -> int:
+    prompts, labels = labelled_prompts(name)
+    scored = scored_rows(name, prompts, labels)
     result = score(scored)
-    print(f"{name}: useful {result['useful']:.2f} (bar {MIN_USEFUL:.2f}), quiet {result['quiet']:.2f} "
-          f"(bar {MIN_QUIET:.2f}): {'pass' if result['pass'] else 'FAIL'}")
     need = [row for row in scored if row["need"]]
-    print(f"{name}: {sum(len(row['useful']) for row in scored)} notes returned, "
-          f"{sum(any(row['useful']) for row in need)} of {len(need)} prompts that need a note got a useful one")
-    print(f"{name}: {sum(row['newer'] for row in scored)} of {sum(sum(row['useful']) for row in scored)} useful notes "
-          "are newer than their prompt, so they can come from its session")
+    useful = sum(sum(row["useful"]) for row in scored)
+    facts = [f"useful {result['useful']:.2f} (bar {MIN_USEFUL:.2f}), quiet {result['quiet']:.2f} "
+             f"(bar {MIN_QUIET:.2f}): {'pass' if result['pass'] else 'FAIL'}",
+             *(final_facts(scored, labels) if name == "final" else []),
+             f"{sum(len(row['useful']) for row in scored)} notes returned, "
+             f"{sum(any(row['useful']) for row in need)} of {len(need)} prompts that need a note got a useful one",
+             f"{repeats(scored)} of {useful} useful notes are repeats in their session, "
+             "which the prompt hook does not show",
+             f"{useful_among(scored, 'newer')} of {useful} useful notes are newer than their prompt, "
+             "so they can come from its session",
+             f"{useful_among(scored, 'edited')} of {useful} useful notes were edited after their prompt",
+             f"skipped prompts: {sum(label.get('skip', False) for label in labels.values())}"]
+    for fact in facts:
+        print(f"{name}: {fact}")
     return 0 if result["pass"] else 1
 
 

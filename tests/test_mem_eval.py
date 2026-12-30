@@ -5,6 +5,8 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -19,17 +21,21 @@ def row(need, *useful):
     return {"need": need, "useful": list(useful)}
 
 
-def asked(key, prompt="A question?", time="2026-12-01T10:00:00.000Z"):
-    return {"id": key, "prompt": prompt, "repo": "", "time": time, "session": "s"}
+def asked(key, prompt="A question?", time="2026-12-01T10:00:00.000Z", session="s"):
+    return {"id": key, "prompt": prompt, "repo": "", "time": time, "session": session}
 
 
 def listed(*paths):
     return [{"path": path, "name": "", "description": ""} for path in paths]
 
 
-def returned(key, *notes, newer=()):
-    ranking = hashlib.sha256((ROOT / "src/rig/mem/recall.py").read_bytes()).hexdigest()
-    return {"id": key, "notes": list(notes), "newer": [n for n in notes if n in newer], "ranking": ranking}
+def file_hash(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def returned(key, *notes, newer=(), edited=()):
+    return {"id": key, "notes": list(notes), "newer": [n for n in notes if n in newer],
+            "edited": [n for n in notes if n in edited], "ranking": file_hash(ROOT / "src/rig/mem/recall.py")}
 
 
 class ScoreTest(unittest.TestCase):
@@ -157,7 +163,9 @@ class CommandTest(EvalCase):
                 for name in patches:
                     stack.enter_context(mock.patch.object(os, name))
                 self.run_eval("sample", "tune", "2")
+                self.label("tune")
                 self.run_eval("run", "tune")
+                (self.eval / "tune-labels.jsonl").unlink()
                 modes = {path.name: path.stat().st_mode & 0o777 for path in self.eval.iterdir()}
                 self.assertEqual(modes, {"tune.jsonl": 0o600, "notes.jsonl": 0o600, "tune-run.jsonl": 0o600})
 
@@ -184,8 +192,16 @@ class CommandTest(EvalCase):
                               f"---\ndescription: {description}\n---\n"))
 
     def put(self, name, *rows):
+        """Write a file of the evaluation. The rows of a run get the hash of the labels that are there."""
         self.eval.mkdir(exist_ok=True)
-        (self.eval / f"{name}.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+        labels = self.eval / f"{name.removesuffix('-run')}-labels.jsonl"
+        if name.endswith("-run") and labels.exists():
+            rows = [{"labels": file_hash(labels), **row} for row in rows]
+        (self.eval / f"{name}.jsonl").write_text(
+            "".join((row if isinstance(row, str) else json.dumps(row)) + "\n" for row in rows))
+
+    def label(self, name, *notes):
+        self.put(f"{name}-labels", *[{"id": row["id"], "notes": list(notes)} for row in self.read(name)])
 
     def test_run_writes_the_notes_of_the_prompt_hook_and_runs_final_one_time(self):
         reload = self.note("reload", "A dashboard reload kills the active runs.")
@@ -203,14 +219,21 @@ class CommandTest(EvalCase):
         self.assertIn("not for tuning", output)
         self.assertEqual(len(self.read("final-run")), 50)
 
-    def scored(self, name, *prompts, newer=()):
-        """Write the files of a set from one (label, returned notes) pair for each prompt."""
+    def scored(self, name, *prompts, newer=(), edited=(), asked_in=None):
+        """Write the files of a set from one (label, returned notes) pair for each prompt.
+
+        asked_in gives the session and the hour of a prompt by its number. The others are from a session of tune.
+        """
         ids = [f"p{number}" for number in range(len(prompts))]
         self.put("notes", *listed("a.md", "b.md", "c.md"))
-        self.put(name, *[asked(i) for i in ids])
+        self.put("tune", asked("t0"))
+        places = [(asked_in or {}).get(number, ("s", 10)) for number in range(len(prompts))]
+        self.put(name, *[asked(i, session=session, time=f"2026-12-01T{hour:02}:00:00.000Z")
+                         for i, (session, hour) in zip(ids, places)])
         self.put(f"{name}-labels", *[{"id": i, "notes": label} if label is not None else
                                      {"id": i, "notes": [], "skip": True} for i, (label, _) in zip(ids, prompts)])
-        self.put(f"{name}-run", *[returned(i, *notes, newer=newer) for i, (_, notes) in zip(ids, prompts)])
+        self.put(f"{name}-run", *[returned(i, *notes, newer=newer, edited=edited)
+                                 for i, (_, notes) in zip(ids, prompts)])
 
     def test_score_tune_counts_a_note_that_the_label_names(self):
         self.scored("tune", (["a.md"], ["a.md", "b.md"]), ([], []), (None, ["c.md"]))
@@ -241,12 +264,8 @@ class CommandTest(EvalCase):
             path.unlink()
         for file, rows in files.items():
             if rows is not None:
-                (self.eval / f"{file}.jsonl").write_text(
-                    "".join((row if isinstance(row, str) else json.dumps(row)) + "\n" for row in rows))
-        try:
-            code, output = self.run_eval(command, name)
-        except Exception as e:
-            code, output = type(e).__name__, ""
+                self.put(file, *rows)
+        code, output = self.run_eval(command, name)
         self.assertEqual(code, 2)
         self.assertIn(place, output)
         self.assertNotIn("secret", output)
@@ -260,6 +279,7 @@ class CommandTest(EvalCase):
             "no label file": ("score", "tune", {"tune-labels": None}, "tune-labels.jsonl"),
             "empty label file": ("score", "tune", {"tune-labels": []}, "tune-labels.jsonl is empty"),
             "no run file": ("score", "tune", {"tune-run": None}, "tune-run.jsonl"),
+            "no label file at the run": ("run", "tune", {"tune-labels": None}, "tune-labels.jsonl is missing"),
             "no set file": ("run", "tune", {"tune": None}, "tune.jsonl"),
             "unknown id in the labels": ("score", "tune", {"tune-labels": [label, {"id": "zz", "notes": []}]},
                                          "tune-labels.jsonl:2"),
@@ -278,10 +298,7 @@ class CommandTest(EvalCase):
     def test_a_returned_note_of_final_with_no_mark_is_a_setup_error(self):
         self.scored("final", *[(["a.md"], ["a.md"])] * 25, *[([], [])] * 25)
         self.put("final-marks", *[{"id": f"p{number}", "note": "a.md", "useful": True} for number in range(24)])
-        try:
-            code, output = self.run_eval("score", "final")
-        except Exception as e:
-            code, output = type(e).__name__, ""
+        code, output = self.run_eval("score", "final")
         self.assertEqual(code, 2)
         self.assertIn("final-marks.jsonl", output)
 
@@ -298,6 +315,7 @@ class CommandTest(EvalCase):
         self.assertLess(str(other), str(same))
         with mock.patch.dict(os.environ, {"RIG_MEM_HOME": str(eval_home), "HOME": str(self.home.resolve())}):
             self.run_eval("sample", "tune", "1")
+            self.label("tune")
             self.run_eval("run", "tune")
         self.assertEqual([row["repo"] for row in self.read("tune")], ["dotfiles"])
         self.assertEqual([row["notes"] for row in self.read("tune-run")], [[str(same), str(other)]])
@@ -320,18 +338,23 @@ class CommandTest(EvalCase):
 
     def test_score_prints_where_the_two_shares_can_flatter(self):
         self.scored("tune", (["a.md", "b.md"], ["a.md", "b.md", "c.md"]), (["a.md"], ["c.md"]), (["a.md"], []),
-                    ([], ["a.md"]), (None, ["a.md"]), newer=("b.md", "c.md"))
+                    ([], ["a.md"]), (None, ["a.md"]), newer=("b.md", "c.md"),
+                    edited=("a.md", "b.md", "c.md"))
         code, output = self.run_eval("score", "tune")
         self.assertEqual(code, 1)
         self.assertEqual(output.split("\n")[1:], [
             "tune: 5 notes returned, 1 of 3 prompts that need a note got a useful one",
-            "tune: 1 of 2 useful notes are newer than their prompt, so they can come from its session", ""])
+            "tune: 0 of 2 useful notes are repeats in their session, which the prompt hook does not show",
+            "tune: 1 of 2 useful notes are newer than their prompt, so they can come from its session",
+            "tune: 2 of 2 useful notes were edited after their prompt",
+            "tune: skipped prompts: 1", ""])
 
     def test_run_names_the_notes_that_are_newer_than_their_prompt(self):
         reload = self.note("reload", "A dashboard reload kills the active runs.")
         self.put("notes", *listed(reload))
         self.put("tune", asked("p0", "Why did the dashboard reload stop my runs?", time="2001-01-01T00:00:00.000Z"),
                  asked("p1", "Why did the dashboard reload stop my runs?", time="2091-01-01T00:00:00.000Z"))
+        self.label("tune")
         self.run_eval("run", "tune")
         self.assertEqual([row.get("newer") for row in self.read("tune-run")], [[reload], []])
 
@@ -345,6 +368,7 @@ class CommandTest(EvalCase):
         reload = self.note("reload", "A dashboard reload kills the active runs.")
         self.session("a", "Why did the dashboard reload stop my runs?")
         self.run_eval("sample", "tune", "1")
+        self.label("tune")
         self.note("later", "The dashboard reload does not kill the active runs now.")
         self.run_eval("run", "tune")
         self.assertEqual([row["notes"] for row in self.read("tune-run")], [[reload]])
@@ -362,7 +386,7 @@ class CommandTest(EvalCase):
         mark = {"id": "p0", "note": "a.md", "useful": True}
         tune = {"notes": listed("a.md"), "tune": [asked("p0")], "tune-labels": [label], "tune-run": [run]}
         ids = [f"p{number}" for number in range(50)]
-        final = {"notes": listed("a.md"), "final": [asked(i) for i in ids],
+        final = {"notes": listed("a.md"), "tune": [asked("p0")], "final": [asked(i) for i in ids],
                  "final-labels": [{"id": i, "notes": ["a.md"] if number < 25 else []} for number, i in enumerate(ids)],
                  "final-run": [returned(i) for i in ids]}
         for file, files in {"tune": {**tune, "tune": [asked("p0")] * 2},
@@ -377,7 +401,7 @@ class CommandTest(EvalCase):
     def test_a_result_of_another_ranking_is_a_setup_error(self):
         note = self.note("reload", "A dashboard reload kills the active runs.")
         code = self.write("recall.py", "MIN_WORDS = 2\n")
-        with mock.patch.object(mem_eval, "RANKING", code, create=True):
+        with mock.patch.object(mem_eval, "RANKING", code):
             for name, advice in {"tune": "run tune again", "final": "for another ranking"}.items():
                 with self.subTest(name):
                     self.put("notes", *listed(note))
@@ -424,10 +448,7 @@ class CommandTest(EvalCase):
 
     def test_an_unexpected_error_does_not_exit_like_a_score_below_a_bar(self):
         with mock.patch.object(mem_eval, "score_set", side_effect=KeyError("a secret note")):
-            try:
-                code, output = self.run_eval("score", "tune")
-            except Exception as e:
-                code, output = type(e).__name__, ""
+            code, output = self.run_eval("score", "tune")
         self.assertEqual(code, 2)
         self.assertIn("KeyError", output)
         self.assertNotIn("secret", output)
@@ -445,5 +466,98 @@ class CommandTest(EvalCase):
         os.utime(reload, (3944678400, 3944678400))
         self.put("notes", *listed(reload))
         self.put("tune", asked("p0", "Why did the dashboard reload stop my runs?", time="2091-01-01T00:00:00.000Z"))
+        self.label("tune")
         self.run_eval("run", "tune")
-        self.assertEqual([(row["notes"], row["newer"]) for row in self.read("tune-run")], [([reload], [])])
+        self.assertEqual([(row["newer"], row["edited"]) for row in self.read("tune-run")], [([], [reload])])
+
+    def test_score_final_gives_the_useful_share_at_the_real_mix(self):
+        need = [(["a.md"], ["a.md", "b.md"])] * 5 + [(["a.md"], ["a.md"])] * 20
+        none = [([], ["b.md"])] * 5 + [([], [])] * 95
+        self.scored("final", *need, *none, *[(None, ["b.md"])] * 7)
+        self.put("final-marks", *[{"id": f"p{number}", "note": note, "useful": note == "a.md" and number < 18}
+                                  for number, (_, notes) in enumerate([*need, *none]) for note in notes])
+        code, output = self.run_eval("score", "final")
+        self.assertEqual((code, output.split("\n")[:2]), (0, [
+            "final: useful 0.51 (bar 0.50), quiet 0.80 (bar 0.80): pass",
+            "final: useful 0.36 at the real mix, 25 of 125 prompts need a note"]))
+        self.scored("final", *[(["a.md"], [])] * 25, *[([], [])] * 25)
+        self.assertIn("\nfinal: useful 0.00 at the real mix, 25 of 50 prompts need a note\n",
+                      self.run_eval("score", "final")[1])
+
+    def test_score_counts_the_useful_notes_that_their_session_saw_before(self):
+        useful, wrong = (["a.md"], ["a.md"]), ([], ["a.md"])
+        self.scored("tune", useful, wrong, useful, useful, (None, ["a.md"]),
+                    asked_in={0: ("x", 12), 1: ("x", 9), 2: ("y", 12), 3: ("z", 12), 4: ("z", 9)})
+        self.assertIn("\ntune: 1 of 3 useful notes are repeats in their session, ", self.run_eval("score", "tune")[1])
+
+    def test_run_names_the_notes_that_were_edited_after_their_prompt(self):
+        reload = self.note("reload", "A dashboard reload kills the active runs.")
+        os.utime(reload, (1790000000, 1790000000))
+        self.put("notes", *listed(reload))
+        self.put("tune", asked("p0", "Why did the dashboard reload stop my runs?", time="2026-09-21T14:13:19+00:00"),
+                 asked("p1", "Why did the dashboard reload stop my runs?", time="2026-09-21T14:13:21+00:00"))
+        self.label("tune")
+        self.run_eval("run", "tune")
+        self.assertEqual([row.get("edited") for row in self.read("tune-run")], [[reload], []])
+
+    def test_a_result_of_other_labels_is_a_setup_error(self):
+        note = self.note("reload", "A dashboard reload kills the active runs.")
+        self.put("tune", asked("t0"))
+        for name, advice in {"tune": "run tune again", "final": "the labels changed after the only run"}.items():
+            with self.subTest(name):
+                self.put("notes", *listed(note))
+                self.put(name, *[asked(f"p{number}") for number in range(51)])
+                labels = [{"id": f"p{number}", "notes": [note] * (number % 2)} for number in range(51)]
+                self.put(f"{name}-labels", *labels)
+                self.put("final-marks")
+                self.run_eval("run", name)
+                self.assertEqual(self.run_eval("score", name)[0], 1)
+                self.put(f"{name}-labels", *labels[:-1], {**labels[-1], "skip": True})
+                code, output = self.run_eval("score", name)
+                self.assertEqual(code, 2)
+                self.assertIn(f"{name}-run.jsonl:1: ", output)
+                self.assertIn(advice, output)
+
+    def test_score_final_gives_the_shares_of_the_sessions_that_tune_does_not_have(self):
+        need, none = (["a.md"], ["a.md"]), ([], [])
+        prompts = [*[need] * 25, ([], ["a.md"]), *[none] * 24]
+        marks = [{"id": f"p{number}", "note": "a.md", "useful": number not in (1, 25)} for number in range(26)]
+        self.scored("final", *prompts, asked_in={number: ("new", 10) for number in (0, 1, 2, 25, 26)})
+        self.put("final-marks", *marks)
+        self.assertIn("\nfinal: 5 prompts (3 need a note) are from no session of tune: useful 0.50, quiet 0.50\n",
+                      self.run_eval("score", "final")[1])
+        self.scored("final", *prompts)
+        self.assertIn("\nfinal: 0 prompts are from no session of tune\n", self.run_eval("score", "final")[1])
+
+    def test_a_prompt_of_two_sessions_keeps_the_row_with_the_earliest_time(self):
+        def ask(name, time):
+            self.session(name, {"timestamp": time, "message": {"content": "Which port is free?"}})
+
+        self.plant(0, 5)
+        ask("a", "2026-11-03T08:00:00+00:00")
+        self.run_eval("sample", "tune", "6")
+        before = self.read("tune")
+        ask("b", "2026-11-03T09:00:00+02:00")
+        ask("c", "2026-11-03T08:30:00+00:00")
+        self.run_eval("sample", "tune", "9")
+        self.assertEqual(self.read("tune"), before)
+        now = mem_eval.sample(self.home, 9, mem_eval.SEED)
+        self.assertEqual([row["prompt"] for row in now], [row["prompt"] for row in before])
+        self.assertEqual([row["session"] for row in now if row["prompt"] == "Which port is free?"], ["b"])
+
+    def test_a_listed_note_that_is_gone_is_a_setup_error_with_the_count(self):
+        reload = self.note("reload", "A dashboard reload kills the active runs.")
+        self.assert_setup_error("run", "tune", {
+            "notes": listed(reload, "/x/secret-1.md", "/x/secret-2.md"), "tune": [asked("p0")],
+            "tune-labels": [{"id": "p0", "notes": []}]}, "notes.jsonl: 2 of 3 notes are not among the shared notes")
+        self.assertFalse((self.eval / "tune-run.jsonl").exists())
+
+
+class ImportTest(MemCase):
+    def test_a_broken_rig_module_does_not_exit_like_a_score_below_a_bar(self):
+        tool = self.write("tools/mem_eval.py", (ROOT / "tools/mem_eval.py").read_text())
+        self.write("src/rig/__init__.py", "")
+        self.write("src/rig/errors.py", "def broken(\n")
+        result = subprocess.run([sys.executable, str(tool), "score", "tune"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("SyntaxError", result.stderr)
