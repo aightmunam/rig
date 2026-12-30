@@ -6,6 +6,7 @@ import signal
 import sys
 import time
 from collections import namedtuple
+from contextlib import suppress
 from pathlib import Path
 
 from rig.mem.access import ACCESS, folder_of, mem_home, read_folders
@@ -120,6 +121,16 @@ def time_out(signum, frame):
     raise HookTimeout
 
 
+def print_now(output: str) -> None:
+    """Print the output, or raise with nothing left in the buffer for the exit of Python to flush."""
+    try:
+        print(output, flush=True)
+    except OSError:
+        with suppress(OSError):
+            sys.stdout.close()
+        raise
+
+
 def hook(argv: list) -> int:
     word = argv[0] if argv else ""
     cli = argv[2] if argv[1:2] == ["--cli"] and len(argv) == 3 else ""
@@ -132,7 +143,7 @@ def hook(argv: list) -> int:
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
         if output:
-            print(output, flush=True)
+            print_now(output)
         for act in later:
             act()
     except Exception as e:

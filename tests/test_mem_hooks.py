@@ -27,7 +27,7 @@ DAY = 86400
 
 
 class HookCase(MemCase):
-    def run_mem(self, *args, stdin="", env=None, cwd=None):
+    def run_mem(self, *args, stdin="", env=None, cwd=None, stdout=subprocess.PIPE):
         base = {k: v for k, v in os.environ.items() if not k.startswith("RIG_MEM_")}
         base.update(HOME=str(self.home), **(env or {}))
         if "RIG_BIN" in os.environ:
@@ -35,15 +35,16 @@ class HookCase(MemCase):
         else:
             cmd = [sys.executable, "-m", "rig"]
             base["PYTHONPATH"] = str(ROOT / "src")
-        r = subprocess.run([*cmd, "mem", *args], cwd=cwd or self.home, env=base, input=stdin, capture_output=True,
-                           text=True, timeout=20)
+        r = subprocess.run([*cmd, "mem", *args], cwd=cwd or self.home, env=base, input=stdin, stdout=stdout,
+                           stderr=subprocess.PIPE, text=True, timeout=20)
         self.assertEqual(r.stderr, "")
         return r
 
-    def hook(self, word, cli="claude", stdin=None, env=None, session="s1", cwd=None, **payload):
+    def hook(self, word, cli="claude", stdin=None, env=None, session="s1", cwd=None, stdout=subprocess.PIPE,
+             **payload):
         if stdin is None:
             stdin = json.dumps({"session_id": session, "cwd": str(cwd or self.cwd), **payload})
-        r = self.run_mem("hook", word, "--cli", cli, stdin=stdin, env=env)
+        r = self.run_mem("hook", word, "--cli", cli, stdin=stdin, env=env, stdout=stdout)
         self.assertEqual(r.returncode, 0)
         return r.stdout
 
@@ -115,6 +116,20 @@ class RecallTest(HookCase):
         self.note("board", "A dashboard fact.")
         self.assertEqual(self.prompt("dashboard dashboards broken"), "")
         self.assertEqual(len(self.lines(self.prompt("dashboards facts broken"))), 1)
+
+    def test_the_parts_of_a_contraction_do_not_count(self):
+        self.note("friday", "Don't deploy the dashboard on Friday")
+        self.assertEqual(self.prompt("don't touch the dashboard"), "")
+        self.assertEqual(len(self.lines(self.prompt("don't deploy the dashboard"))), 1)
+        contractions = ("ain't aren't couldn't didn't doesn't don't hadn't hasn't haven't isn't mightn't mustn't "
+                        "needn't shan't shouldn't wasn't weren't wouldn't can't we've we'll we're I'm he'd it's")
+        self.note("invoices", f"Invoices: {contractions}")
+        self.assertEqual(self.prompt(f"{contractions} zebra"), "")
+        self.assertEqual(self.prompt(f"{contractions} zebra".replace("'", "\u2019")), "")
+
+    def test_won_counts_as_a_word(self):
+        self.note("deals", "A won deal needs an invoice.")
+        self.assertEqual(len(self.lines(self.prompt("which deals are won"))), 1)
 
     def test_words_after_the_first_4000_characters_do_not_count(self):
         self.note("reload")
@@ -231,6 +246,16 @@ class SessionTest(HookCase):
         with (mock.patch.dict(os.environ, {"RIG_MEM_HOME": str(self.home), "RIG_MEM_OFF": ""}),
               mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", failing)):
             self.assertEqual(hook(["prompt", "--cli", "claude"]), 0)
+        self.assertEqual(self.errors(), ["BrokenPipeError"])
+        self.assertEqual(self.shows(), 1)
+
+    def test_a_hook_whose_reader_is_gone_exits_0(self):
+        read, write = os.pipe()
+        os.close(read)
+        try:
+            self.prompt(stdout=write)
+        finally:
+            os.close(write)
         self.assertEqual(self.errors(), ["BrokenPipeError"])
         self.assertEqual(self.shows(), 1)
 

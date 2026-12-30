@@ -28,6 +28,7 @@ if in into is it its just let lets like make may me might more most must my need
 one only or other our out over own please same shall she should so some such sure than thank thanks that the their
 them then there these they this those through to too under until up us use very want was way we well were what when
 where which while who whom why will with would yes you your
+ain aren couldn didn doesn don hadn hasn haven isn ll mightn mustn needn re shan shouldn ve wasn weren wouldn
 """.split())
 
 
