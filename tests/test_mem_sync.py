@@ -347,7 +347,7 @@ class SyncTest(SyncCase):
         self.other_machine(bare, "shared/projects/a/remote.md")
         fix = self.refused(bare, "secretname").stderr
         command = re.search(r"`([^`]* reset [^`]*)`", fix)[1]
-        resets = re.findall(r"`([^`]* reset [^`]*)`", (ROOT / "docs/mem.md").read_text())
+        resets = re.findall(r"`([^`]* reset [^`]*)`", (ROOT / "docs/mem-sync.md").read_text())
         self.assertEqual(set(resets), {command})
         subprocess.run(["sh", "-c", command], check=True)
         self.run_sync()
