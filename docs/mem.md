@@ -142,6 +142,12 @@ A shell command that only talks about a private path, for example in a commit me
 
 The guard stops accidents and is not a sandbox.
 A `cd` in one step, a script that opens a file, or a wide search such as `rg x ~` can still reach private files.
+It also does not find:
+
+- A shell word with no `/`, such as `rg x secret` in the parent folder of `secret`.
+- A path typed with another upper or lower case.
+- A glob or brace form of a path, such as `~/mem*/private` or `~/{memory,x}/private`.
+- A path in a command so long that the check takes more than 1 second.
 
 In each folder, `guard` logs a call that names a note that exists, below `~/memory/shared`, `~/memory/private` or in a Claude note folder.
 A call of `Write`, `Edit`, `NotebookEdit`, `apply_patch` or `Glob` does not open a note, and a denied call opens none.

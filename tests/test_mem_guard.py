@@ -151,6 +151,9 @@ class FormTest(GuardCase):
             f"echo 'open quote {note}",
             f"cat <<END\nit's {note}\nEND",
             f"ls {note},",
+            f"cat {{{note},x}}",
+            f"cat {{x,{note}}}",
+            "printf '{~/journal'\"\\n}\"",
             "cat ../../memory/private/a.md",
             "ls ../../memory",
             "ls ~/journal",
@@ -168,6 +171,10 @@ class FormTest(GuardCase):
             'ls "../../My Diary"',
             'cat "~/My Diary/day.md',
             "python3 <<END\nopen('~/My Diary/day.md')\nEND",
+            'bash -c "cat ~/My\\ Diary/day.md"',
+            "bash -c 'cat \"$HOME\"/My\\ Diary/day.md'",
+            "echo it's; cat ~/My\\ Diary/day.md; echo it's",
+            'bash -c "cat {~/My\\ Diary/day.md,x}"',
         ) + [("Read", {"file_path": "~/My Diary/day.md"}), ("Grep", {"pattern": "x", "path": "~/My Diary"})])
         self.assert_each("", bash('cat "~/My Diaryx/day.md"'))
 
@@ -183,6 +190,7 @@ class FormTest(GuardCase):
             ("Glob", {"pattern": "~/memory/*"}),
             ("Glob", {"pattern": "memory/private/*.md", "path": "~"}),
             ("apply_patch", {"command": "*** Update File: ../../memory/private/a.md"}),
+            ("apply_patch", {"command": "*** Update File: doc.md\n*** Move to: ~/memory/private/a.md\n@@"}),
         ])
         self.assert_each("deny", [("Read", {"file_path": "private"}), ("Grep", {"pattern": "x", "path": "private"}),
                                   ("apply_patch", {"command": "*** Add File: folders.txt"})],

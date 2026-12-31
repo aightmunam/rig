@@ -14,10 +14,11 @@ FIELDS = ("command", "file_path", "path", "notebook_path", "pattern")
 PATH_FIELDS = ("file_path", "path", "notebook_path")
 NOT_OPENING = ("Write", "Edit", "NotebookEdit", "apply_patch", "Glob")
 PATH_CHARS = 4096
-PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", re.M)
+PATCH_FILE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$", re.M)
 HOME_VARIABLE = re.compile(r"\$\{HOME\}|\$HOME")
-BETWEEN_WORDS = re.compile(r"""[\s"'=<>();|&`,:@\[\]]+""")
+BETWEEN_WORDS = re.compile(r"""[\s"'=<>();|&`,:@\[\]{}]+""")
 SHELL_WORD = re.compile(r"""(?:\\.|"[^"]*"|'[^']*'|[^\s"'\\;|&<>()=`])+""", re.S)
+ESCAPED_WORD = re.compile(r"""(?:\\.|[^\s\\=<>();|&`,:@\[\]{}])+""", re.S)
 QUOTING = re.compile(r"""\\(.)|["']""", re.S)
 BETWEEN_QUOTES = re.compile(r"""["'=<>();|&`\n]+""")
 
@@ -31,7 +32,7 @@ def named_paths(tool: str, tool_input: dict) -> str:
 def words_of(text: str) -> set:
     """Each part of a free text that can be a path, also one with a space in it."""
     plain = BETWEEN_WORDS.split(text)
-    unquoted = (QUOTING.sub(r"\1", word) for word in SHELL_WORD.findall(text))
+    unquoted = (QUOTING.sub(r"\1", word) for form in (SHELL_WORD, ESCAPED_WORD) for word in form.findall(text))
     spaced = (part.strip() for part in BETWEEN_QUOTES.split(text))
     return {word for word in (*plain, *unquoted, *spaced) if "/" in word}
 
