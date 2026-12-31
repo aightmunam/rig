@@ -2565,6 +2565,16 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("redirects to http://verify.invalid/x, which is not local", r.stderr)
         self.assertIn("\nfix: make the app redirect to 127.0.0.1 or localhost", r.stderr)
 
+    def test_call_names_a_request_that_cannot_be_sent(self):
+        tree = self.answering_run({})
+        for args in (("/é",), ("/", "-H", "X: a€"), ("/", "-H", "X: a\nb")):
+            with self.subTest(args=args):
+                r = run_rig("call", "p", "GET", *args, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertRegex(
+                    r.stderr, r"\Aerror: GET http://.+ is not a valid request: .+\nfix: "
+                )
+
     def test_call_appends_to_existing_proof(self):
         tree = self.run_checkout()
         self.up_r1(tree)

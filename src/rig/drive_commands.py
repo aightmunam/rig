@@ -221,6 +221,11 @@ def send(request: urllib.request.Request) -> tuple[int, list[tuple[str, str]], b
             f"{request.get_method()} {request.full_url} failed: {e}",
             "check the app with rig doctor",
         ) from e
+    except ValueError as e:
+        raise RigError(
+            f"{request.get_method()} {request.full_url} is not a valid request: {e}",
+            "percent-encode the path, and use only Latin-1 text with no newline in a header",
+        ) from e
 
 
 def parsed(body: str) -> object:
