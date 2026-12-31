@@ -101,6 +101,17 @@ class SyncCase(MemCase):
         self.assertRegex(r.stderr, rf"{reason}: [1-9]")
         return r
 
+    def change_note(self, text):
+        self.write("memory/shared/projects/a/secretname.md", text)
+
+    def commit_note(self, text):
+        self.change_note(text)
+        self.commit()
+
+    def push_note(self, text):
+        self.commit_note(text)
+        git(self.memory_repo, "push", "-q", "origin", "HEAD:master")
+
     def reset(self):
         for name in (".git", "shared"):
             shutil.rmtree(self.memory_repo / name, ignore_errors=True)
@@ -210,28 +221,17 @@ class SyncTest(SyncCase):
         self.refused(bare, "secretname")
 
     def test_sync_refuses_a_shared_path_that_the_folder_list_hides(self):
-        def changed(repo):
-            self.write("memory/shared/projects/a/secretname.md", "x\n")
-
-        def committed(repo):
-            changed(repo)
-            self.commit()
-
-        def pushed(repo):
-            committed(repo)
-            git(repo, "push", "-q", "origin", "HEAD:master")
-
-        def removed_again(repo):
-            committed(repo)
-            (repo / "shared/projects/a/secretname.md").unlink()
+        def removed_again(text):
+            self.commit_note(text)
+            (self.memory_repo / "shared/projects/a/secretname.md").unlink()
             self.commit()
 
         for word in ("private", "exclude"):
-            for form in (changed, committed, pushed, removed_again):
+            for form in (self.change_note, self.commit_note, self.push_note, removed_again):
                 with self.subTest(f"{word} {form.__name__}"):
                     self.private_line(word=word)
                     bare = self.repo()
-                    form(self.memory_repo)
+                    form("x\n")
                     self.refused(bare, "secretname")
                 self.reset()
 
@@ -261,22 +261,11 @@ class SyncTest(SyncCase):
                 shutil.rmtree(self.memory_repo / "private/projects")
 
     def test_sync_refuses_a_shared_note_that_the_private_side_has_too(self):
-        def changed(repo):
-            self.write("memory/shared/projects/a/secretname.md", "again\n")
-
-        def committed(repo):
-            changed(repo)
-            self.commit()
-
-        def pushed(repo):
-            committed(repo)
-            git(repo, "push", "-q", "origin", "HEAD:master")
-
-        for form in (changed, committed, pushed):
+        for form in (self.change_note, self.commit_note, self.push_note):
             with self.subTest(form.__name__):
                 self.write("memory/private/projects/a/secretname.md", "x\n")
                 bare = self.repo()
-                form(self.memory_repo)
+                form("again\n")
                 self.assertIn("merge the two", self.refused(bare, "secretname").stderr)
             self.reset()
 
