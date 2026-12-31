@@ -709,6 +709,7 @@ class RigTest(unittest.TestCase):
             (tree / "venv").mkdir(parents=True)
             skill.mkdir()
             (skill / "rig.toml").write_text(toml, encoding="utf-8")
+            (skill / "my file.toml").touch()
             (skill / "serve.py").write_text("", encoding="utf-8")
             (skill / "broker.py").write_text("", encoding="utf-8")
             (skill / "compose.yaml").write_text(compose, encoding="utf-8")
@@ -900,7 +901,12 @@ class RigTest(unittest.TestCase):
             with self.subTest(url=url):
                 toml = demo + f'env = {{ DATABASE_URL = "{url}" }}\n'
                 self.assertEqual(self.check_problems(toml), [])
-        for value in ("{skill}:{tree}", "--c={skill}/rig.toml", "cat {skill}/serve.py; ls"):
+        for value in (
+            "{skill}:{tree}",
+            "--c={skill}/rig.toml",
+            "--c={skill}/my file.toml",
+            "cat {skill}/serve.py; ls",
+        ):
             with self.subTest(value=value):
                 self.assertEqual(self.check_problems(demo + f'env = {{ X = "{value}" }}\n'), [])
 

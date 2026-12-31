@@ -205,6 +205,9 @@ def template_problems(cfg: Config, subs: dict[str, str]) -> list[str]:
             continue
         problems += [f"{key}: {p}" for p in url_problems(text)]
         if "{skill}" in template and not Path(text).exists():
+            prefix, sep, value = text.partition("=")
+            if sep and prefix.startswith("-") and Path(value).exists():
+                continue
             problems += [
                 f"{key}: {path} does not exist in the skill dir"
                 for path in (expand(t, subs) for t in SKILL_PATH.findall(template))
