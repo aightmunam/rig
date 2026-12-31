@@ -262,6 +262,28 @@ class RigTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("app exited 0", r.stderr)
 
+    def test_worker_exit_soon_after_ready_fails_up(self):
+        tree = self.worker_checkout(self.WORKER.replace("time.sleep(600)", "time.sleep(0.3)"))
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("app exited 0 after its ready probes passed", r.stderr)
+
+    def test_ready_polls_start_fast_and_slow_down(self):
+        self.worker_checkout()
+        cfg = config.load_config(self.tmp / "verify" / "demo")
+        plan = mock.Mock(subs={"run": str(self.tmp)}, app=(mock.Mock(), [], ""))
+        proc = mock.Mock(**{"poll.return_value": None})
+        failing = [{"started": "no"}] * 6 + [{}]
+        waits = {
+            "wait_probes": lambda: run_commands.wait_probes(cfg, mock.Mock(), plan),
+            "wait_ready": lambda: run_commands.wait_ready(cfg, mock.Mock(shape=config.AppShape.TOOL), proc, plan),
+        }
+        for name, wait in waits.items():
+            with (self.subTest(name), mock.patch.object(run_commands, "not_ready", side_effect=failing),
+                  mock.patch.object(run_commands.time, "sleep") as sleep):
+                wait()
+                self.assertEqual([c.args[0] for c in sleep.call_args_list], [0.1, 0.2, 0.4, 0.8, 1, 1])
+
     def test_call_without_app_port_names_key(self):
         tree, _ = self.worker_up()
         r = run_rig("call", "p", "GET", "/x", cwd=tree, env=self.env)

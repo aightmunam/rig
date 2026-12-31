@@ -8,7 +8,7 @@ import shlex
 import subprocess
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -298,20 +298,32 @@ def spawn_app(plan: LaunchPlan, lane: Lane, state: RunState) -> tuple[subprocess
     return proc, state
 
 
+def ready_delays() -> Iterator[float]:
+    """The seconds between ready polls: short at first for a fast app, then 1 s to keep the probes of a slow app cheap."""
+    yield from (0.1, 0.2, 0.4, 0.8)
+    while True:
+        yield 1
+
+
+WORKER_GRACE = 0.5
+
+
 def wait_probes(cfg: Config, state: RunState, plan: LaunchPlan) -> None:
     deadline = time.monotonic() + cfg.ready_timeout
     headers = call_headers(cfg, plan.subs, deadline - time.monotonic())
+    delays = ready_delays()
     while failing := not_ready(cfg, state, plan.subs, headers, deadline):
         if time.monotonic() >= deadline:
             raise StartFailed(f"not ready after {cfg.ready_timeout}s, failing: {failing}",
                               f"read the logs in {plan.subs['run']}, then rig up", "ready")
-        time.sleep(1)
+        time.sleep(next(delays))
 
 
 def wait_ready(cfg: Config, state: RunState, proc: subprocess.Popen, plan: LaunchPlan) -> None:
     app, app_log = plan.app[0], Path(plan.subs["run"]) / "app.log"
     deadline = time.monotonic() + cfg.ready_timeout
     headers = call_headers(cfg, plan.subs, deadline - time.monotonic())
+    delays = ready_delays()
     while failing := not_ready(cfg, state, plan.subs, headers, deadline):
         if proc.poll() is not None:
             raise StartFailed(f"app exited {proc.returncode} during startup, last lines of {app_log}:\n"
@@ -320,7 +332,11 @@ def wait_ready(cfg: Config, state: RunState, proc: subprocess.Popen, plan: Launc
         if time.monotonic() >= deadline:
             raise StartFailed(f"app not ready after {cfg.ready_timeout}s, failing: {failing}\n{tail(app_log, APP_LOG_TAIL_LINES)}",
                               "read the app log, then rig up", app.name, None, app_log)
-        time.sleep(1)
+        time.sleep(next(delays))
+    if state.shape is AppShape.WORKER:
+        # A worker can print its ready text and then exit. Give it time to do so before the check below.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=WORKER_GRACE)
     if state.shape is AppShape.WORKER and proc.poll() is not None:
         raise StartFailed(f"app exited {proc.returncode} after its ready probes passed, last lines of {app_log}:\n"
                           f"{tail(app_log, APP_LOG_TAIL_LINES)}",
