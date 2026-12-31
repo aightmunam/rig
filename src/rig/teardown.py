@@ -9,7 +9,7 @@ from rig.domain.app import Config
 from rig.domain.run import Phase, RunState, for_lane, move
 from rig.domain.slots import slot_project
 from rig.errors import RigError
-from rig.lanes import Lane, compose_mark, holds_app, running_setup, stateless_slot
+from rig.lanes import Lane, compose_mark, holds_app, owns_project, running_setup, stateless_slot
 from rig.process import (
     APP_PID,
     SETUP_PID,
@@ -114,7 +114,7 @@ def compose_down_argv(
     else:
         slot = stateless_slot(lane)
         project = slot_project(cfg, slot) if slot is not None else None
-        if slot is None or not project or not compose_mark(cfg.repo, project).is_file():
+        if slot is None or not project or not owns_project(lane, project):
             return None, None
         compose = compose_argv(cfg, "cleanup", slot)
     return project, [*compose, "down", "-v", "--remove-orphans"]

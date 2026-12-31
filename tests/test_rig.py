@@ -1823,6 +1823,33 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     def docker_lines(self) -> list[str]:
         return self.docker_log.read_text().splitlines() if self.docker_log.exists() else []
 
+    def test_cleanup_skips_a_project_owned_by_another_lane(self):
+        tree = self.run_checkout(replace={"verify-demo": "verify-demo-1"})
+        mark = self.tmp / "cache" / "demo" / "compose" / "verify-demo-1"
+        mark.parent.mkdir(parents=True)
+        mark.write_text("lane-b")
+        self.write_lane_state("lane-b", "UP", None, 1)
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.docker_lines(), [])
+        self.assertTrue(mark.exists())
+
+    def test_up_forgets_a_reclaimed_project_before_dependency_sync(self):
+        tree = self.run_checkout('deps = { check = ["false"], sync = ["false"] }\n')
+        mark = self.tmp / "cache" / "demo" / "compose" / "verify-demo"
+        mark.parent.mkdir(parents=True)
+        mark.write_text("main")
+        self.env["FAKE_DOCKER_PS"] = "old"
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertIn("dependency sync", r.stderr)
+        self.assertIn(self.COMPOSE_DOWN, self.docker_log.read_text())
+        self.assertFalse(mark.exists())
+        run_rig("cleanup", cwd=tree, env=self.env)
+        self.env["FAKE_DOCKER_PS"] = "foreign"
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertIn("rig did not start", r.stderr)
+        self.assertEqual(self.docker_log.read_text().count(self.COMPOSE_DOWN), 1)
+
     def test_up_downs_leftover_project_of_an_earlier_up(self):
         tree = self.run_checkout()
         self.up_ok(tree)
@@ -1844,7 +1871,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         tree = self.run_checkout()
         mark = self.tmp / "cache" / "demo" / "compose" / "verify-demo"
         mark.parent.mkdir(parents=True)
-        mark.touch()
+        mark.write_text("main")
         docker = self.script(
             "down-fails",
             'case " $* " in *" ps "*) echo abc123;; '
@@ -2274,7 +2301,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         # rig started this project, so its cleanup stops it.
         mark = self.tmp / "cache" / "demo" / "compose" / "verify-demo"
         mark.parent.mkdir()
-        mark.touch()
+        mark.write_text("main")
         r = run_rig("cleanup", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(self.COMPOSE_DOWN, self.docker_log.read_text())

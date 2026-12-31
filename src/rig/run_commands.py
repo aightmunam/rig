@@ -48,6 +48,7 @@ from rig.lanes import (
     holds_app,
     is_live,
     lane_states,
+    owns_project,
     read_state,
     readable_lane_states,
     readable_state,
@@ -125,7 +126,7 @@ def up(ctx: Ctx) -> Result:
             raise
 
 
-def down_leftover(cfg: Config, slot: int) -> None:
+def down_leftover(cfg: Config, lane: Lane, slot: int) -> None:
     project = slot_project(cfg, slot)
     if project is None:
         return
@@ -134,8 +135,9 @@ def down_leftover(cfg: Config, slot: int) -> None:
     r = run_bounded([*compose, "ps", "-a", "-q"], "compose ps", COMPOSE_TIMEOUT, fix, env=env)
     if r.returncode != 0:
         raise RigError(exit_text("compose ps", r), fix)
+    owned = owns_project(lane, project)
     if r.stdout.strip():
-        if not compose_mark(cfg.repo, project).is_file():
+        if not owned:
             raise RigError(
                 f"compose project {project} has containers that rig did not start",
                 "change compose.project in rig.toml, or stop them yourself: "
@@ -151,6 +153,8 @@ def down_leftover(cfg: Config, slot: int) -> None:
         )
         if r.returncode != 0:
             raise RigError(exit_text("compose down", r), fix)
+    if owned:
+        compose_mark(cfg.repo, project).unlink(missing_ok=True)
 
 
 def claim(
@@ -170,7 +174,7 @@ def claim(
     slot, dead = leased
     if dead is not None:
         reclaim(cfg, *others[dead.lane])
-    down_leftover(cfg, slot)
+    down_leftover(cfg, lane, slot)
     base_ctx = placeholders(
         cfg,
         checkout,
@@ -388,7 +392,7 @@ def start_compose(cfg: Config, lane: Lane, argv: list[str], state: RunState) -> 
     if state.compose_project:
         mark = compose_mark(state.repo, state.compose_project)
         mark.parent.mkdir(parents=True, exist_ok=True)
-        mark.touch()
+        mark.write_text(lane.name, encoding="utf-8")
     write_state(lane, state)
     r = run_bounded(
         argv,

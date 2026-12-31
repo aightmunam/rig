@@ -48,6 +48,13 @@ def compose_mark(repo: str, project: str) -> Path:
     return cache_root() / repo / "compose" / project
 
 
+def owns_project(lane: Lane, project: str) -> bool:
+    try:
+        return compose_mark(lane.repo, project).read_bytes() == lane.name.encode()
+    except FileNotFoundError:
+        return False
+
+
 def read_state(lane: Lane) -> RunState | None:
     path = lane.state_path
     if not path.is_file():
