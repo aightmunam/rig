@@ -680,7 +680,6 @@ class RigTest(unittest.TestCase):
             self.TOOL + 'ready = { name = "h", host_cmd = ["sh", "-c", "read x || echo eof"], '
             'contains = "eof", timeout = 3 }\n'
         )
-        self.addCleanup(run_rig, "cleanup", cwd=tree, env=self.env)
         read_end, write_end = os.pipe()
         self.addCleanup(os.close, write_end)
         r = subprocess.run(
@@ -1958,12 +1957,6 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(json.loads(self.state_file.read_text())["pid"], started)
 
     def test_up_bounds_a_hanging_ready_probe(self):
-        docker = self.tmp / "hang-docker"
-        docker.write_text(
-            '#!/bin/sh\ncase "$*" in *exec*) sleep 30;; esac\nexit 0\n', encoding="utf-8"
-        )
-        docker.chmod(0o755)
-        self.env["RIG_DOCKER"] = str(docker)
         tree = self.run_checkout(
             replace={
                 'ready = { name = "listing", url = "{base}/", contains = "Directory listing", '
@@ -1974,7 +1967,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             }
         )
         start = time.monotonic()
-        r = run_rig("up", cwd=tree, env=self.env)
+        r = run_rig("up", cwd=tree, env=self.hanging_docker("exec"))
         elapsed = time.monotonic() - start
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("app not ready after 1", r.stderr)
@@ -3731,16 +3724,7 @@ settle_timeout = 1
         tree = self.queue_checkout()
         config = self.tmp / "verify/demo/rig.toml"
         config.write_text('venv = "poetry"\n' + config.read_text())
-        venv = self.tmp / "poetry-venv"
-        venv.mkdir()
-        bin_dir = self.tmp / "poetry-bin"
-        bin_dir.mkdir()
-        poetry = bin_dir / "poetry"
-        poetry.write_text(
-            f"#!/usr/bin/env python3\nimport time\ntime.sleep(30)\nprint({str(venv)!r})\n"
-        )
-        poetry.chmod(0o755)
-        env = {**self.env, "PATH": str(bin_dir) + os.pathsep + self.env["PATH"]}
+        env = self.fake_poetry("exec sleep 30")
         start = time.monotonic()
         r = run_rig("wait-settle", "--timeout", "0.75", cwd=tree, env=env)
         self.assertLess(time.monotonic() - start, HANG_LIMIT, r.stdout + r.stderr)
