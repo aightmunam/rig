@@ -986,12 +986,15 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         (self.tmp / "verify" / "demo" / "compose.yaml").write_text("", encoding="utf-8")
         return tree
 
+    def script(self, name: str, text: str) -> Path:
+        path = self.tmp / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"#!/bin/sh\n{text}\n", encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
     def fake_poetry(self, body: str) -> dict[str, str]:
-        bin_dir = self.tmp / "bin"
-        bin_dir.mkdir()
-        poetry = bin_dir / "poetry"
-        poetry.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
-        poetry.chmod(0o755)
+        bin_dir = self.script("bin/poetry", body).parent
         return {**self.env, "PATH": f"{bin_dir}{os.pathsep}{self.env['PATH']}"}
 
     def test_check_names_venv_when_poetry_has_none(self):
@@ -1806,13 +1809,11 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         mark = self.tmp / "cache" / "demo" / "compose" / "verify-demo"
         mark.parent.mkdir(parents=True)
         mark.touch()
-        docker = self.tmp / "down-fails"
-        docker.write_text(
-            '#!/bin/sh\ncase " $* " in *" ps "*) echo abc123;; '
-            '*" down "*) echo volume is in use; exit 1;; esac\n',
-            encoding="utf-8",
+        docker = self.script(
+            "down-fails",
+            'case " $* " in *" ps "*) echo abc123;; '
+            '*" down "*) echo volume is in use; exit 1;; esac',
         )
-        docker.chmod(0o755)
         self.env["RIG_DOCKER"] = str(docker)
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
@@ -1901,14 +1902,8 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_concurrent_up_starts_one_app(self):
         tree = self.run_checkout()
-        fakebin = self.tmp / "slow-lsof"
-        fakebin.mkdir()
-        lsof = fakebin / "lsof"
-        lsof.write_text(
-            f'#!/bin/sh\nsleep 0.5\nexec {shutil.which("lsof")} "$@"\n', encoding="utf-8"
-        )
-        lsof.chmod(0o755)
-        env = {**self.env, "PATH": f"{fakebin}{os.pathsep}{self.env['PATH']}"}
+        lsof = self.script("slow-lsof/lsof", f'sleep 0.5\nexec {shutil.which("lsof")} "$@"')
+        env = {**self.env, "PATH": f"{lsof.parent}{os.pathsep}{self.env['PATH']}"}
         procs = [
             subprocess.Popen(
                 [*rig_cmd(), "up", "--json", "--run", f"r{i}"],
@@ -1971,11 +1966,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertTrue(r.stdout.startswith("doctor ok pid="), r.stdout)
 
     def hanging_docker(self, arg: str) -> dict[str, str]:
-        docker = self.tmp / "hang-docker"
-        docker.write_text(
-            f'#!/bin/sh\ncase " $* " in *" {arg} "*) sleep 30;; esac\nexit 0\n', encoding="utf-8"
-        )
-        docker.chmod(0o755)
+        docker = self.script("hang-docker", f'case " $* " in *" {arg} "*) sleep 30;; esac')
         return {**self.env, "RIG_DOCKER": str(docker)}
 
     def run_patched_rig(
@@ -2504,9 +2495,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         tree = self.db_checkout()
         self.write_state_file("UP", None)
         (self.state_file.parent / "payload").write_text("{}")
-        bad = self.tmp / "bad-output"
-        bad.write_text("#!/bin/sh\nprintf '\\377ok\\n'\n")
-        bad.chmod(0o755)
+        bad = self.script("bad-output", "printf '\\377ok\\n'")
         rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
         rig_toml.write_text(rig_toml.read_text() + f'publish = {{ name = "b", cmd = ["{bad}"] }}\n')
         env = {**self.env, "RIG_DOCKER": str(bad)}
@@ -2542,9 +2531,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     def test_db_runs_in_its_cwd(self):
         tree = self.db_checkout()
         (tree / "sub").mkdir()
-        fake = self.tmp / "pwd-docker"
-        fake.write_text("#!/bin/sh\npwd -P\n")
-        fake.chmod(0o755)
+        fake = self.script("pwd-docker", "pwd -P")
         env = {**self.env, "RIG_DOCKER": str(fake)}
         rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
         text = rig_toml.read_text()
@@ -3306,9 +3293,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
             f'compose = {{ project = "p", file = "c.yml" }}\ndoctor = [{doctor}]\n',
             encoding="utf-8",
         )
-        fake = self.tmp / "probe-docker"
-        fake.write_text(f"#!/bin/sh\n{docker}\n", encoding="utf-8")
-        fake.chmod(0o755)
+        fake = self.script("probe-docker", docker)
         cfg = config.load_config(skill)
         run = run_domain.ToolRun(
             **{
