@@ -3644,6 +3644,24 @@ settle_timeout = 1
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout, "Traceback: bad port\n")
 
+    def test_closed_output_pipe_is_not_a_failure(self):
+        tree = self.demo_checkout()
+        for name in ("info", "check"):
+            with self.subTest(name=name):
+                reader, writer = os.pipe()
+                os.close(reader)
+                r = subprocess.run(
+                    [*rig_cmd(), name],
+                    check=False,
+                    cwd=tree,
+                    env=rig_env(self.env),
+                    stdout=writer,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                os.close(writer)
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+
     def test_logs_tails_app_log(self):
         tree = self.demo_checkout()
         self.write_state_file("UP", None)

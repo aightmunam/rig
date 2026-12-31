@@ -8,7 +8,7 @@ from pathlib import Path
 
 import rig
 from rig.checkout import current_lane, lane_name, resolve_checkout
-from rig.command import Command, Ctx, Group, check_owner, emit
+from rig.command import Command, Ctx, Group, Result, check_owner, emit
 from rig.config import cache_root, load_config, private_dir, verify_root
 from rig.drive_commands import (
     call,
@@ -215,7 +215,14 @@ def main(argv: list[str] | None = None) -> int:
             private_dir(cache_root() / checkout.repo)
         if args.lane is None and args.command.owner_check:
             check_owner(checkout, Lane(config.repo, lane), args.command.name)
-        return emit(args.command.run(Ctx(checkout, config, args, lane)), args.json)
+        result: Result = args.command.run(Ctx(checkout, config, args, lane))
+        try:
+            emit(result, args.json)
+            sys.stdout.flush()
+        except BrokenPipeError:
+            # The reader stopped early, as head does. Python flushes stdout again at exit.
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return result.code
     except (RigError, OSError) as e:
         if isinstance(e, OSError):
             e = RigError(
