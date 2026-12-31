@@ -3,6 +3,7 @@ import errno
 import importlib
 import json
 import os
+import shutil
 import stat
 import time
 import unittest
@@ -11,6 +12,7 @@ from unittest import mock
 
 from tests.test_mem import FOLDERS, MemCase
 from tests.test_mem_hooks import HookCase
+from tests.test_thoughts import git
 
 
 def files(folder):
@@ -198,7 +200,125 @@ class LinkTest(LinkTools, MemCase):
             self.assertEqual(files(self.folder(f"Developer/{project}")), {"n.md": "x\n"})
 
 
+    def private_line(self, name, project="Developer/app"):
+        self.folder_list(FOLDERS + f"private ~/.claude/projects/{self.project(project)}/memory/{name}\n")
+
+    def test_different_indexes_are_joined(self):
+        self.private_line("secret.md")
+        self.write("memory/shared/projects/Developer-app/MEMORY.md", "- [a](a.md)\n- [s](./secret.md)\n- [o](o.md)")
+        self.write("memory/shared/projects/Developer-app/a.md", "a\n")
+        self.memory("MEMORY.md", "- [o](o.md)\n- [b](b.md)\n- [s](secret.md#x)\n")
+        self.memory("b.md", "b\n")
+        self.memory("secret.md", "s\n")
+        for _ in range(2):
+            self.run_link("link")
+            self.assertTrue(self.folder().is_symlink())
+            self.assertEqual(files(self.moved("Developer-app")), {
+                "MEMORY.md": "- [a](a.md)\n- [o](o.md)\n- [b](b.md)\n", "a.md": "a\n", "b.md": "b\n"})
+        self.assertEqual(files(self.moved("Developer-app", "private")), {"secret.md": "s\n"})
+
+    def test_note_conflict_moves_nothing_and_is_reported_on_each_run(self):
+        self.private_line("secret.md")
+        target = {"MEMORY.md": "- [n](n.md)\n", "n.md": "old\n"}
+        source = {"MEMORY.md": "- [a](a.md)\n- [s](secret.md)\n", "a.md": "a\n", "n.md": "new\n",
+                  "secret.md": "s\n"}
+        for name, text in target.items():
+            self.write(f"memory/shared/projects/Developer-app/{name}", text)
+        for name, text in source.items():
+            self.memory(name, text)
+        for _ in range(2):
+            self.assertIn("n.md", self.run_link("link", code=2).stderr)
+            self.assertEqual((files(self.folder()), files(self.moved("Developer-app"))), (source, target))
+            self.assertFalse(self.moved("Developer-app", "private").exists())
+        (self.folder() / "n.md").unlink()
+        self.run_link("link")
+        self.assertTrue(self.folder().is_symlink())
+
+    def test_file_in_the_place_of_a_folder_is_a_conflict(self):
+        self.write("memory/shared/projects/Developer-app/sub", "a file\n")
+        self.memory("a.md", "a\n")
+        self.memory("sub/n.md", "n\n")
+        self.run_link("link", code=2)
+        self.assertEqual(files(self.folder()), {"a.md": "a\n", "sub/n.md": "n\n"})
+
+    def test_real_folder_without_a_note_is_linked_when_its_project_exists(self):
+        self.write("memory/shared/projects/Developer-app/n.md", "n\n")
+        self.memory("MEMORY.md", "- [n](n.md)\n")
+        self.run_link("link")
+        self.assertTrue(self.folder().is_symlink())
+
+    def test_stopped_link_is_finished(self):
+        for project in ("gone", "empty"):
+            self.write(f"memory/shared/projects/Developer-{project}/n.md", "x\n")
+            self.folder(f"Developer/{project}").parent.mkdir(parents=True)
+        self.write("memory/shared/projects/Developer-elsewhere/n.md", "x\n")
+        self.folder("Developer/empty").mkdir()
+        self.folder("Developer/other").mkdir(parents=True)
+        self.folder("Developer/none").parent.mkdir(parents=True)
+        self.run_link("link")
+        for project in ("gone", "empty"):
+            self.assertEqual((project, files(self.folder(f"Developer/{project}"))), (project, {"n.md": "x\n"}))
+            self.assertTrue(self.folder(f"Developer/{project}").is_symlink())
+        self.assertEqual((self.folder("Developer/other").is_symlink(), self.folder("Developer/other").is_dir()),
+                         (False, True))
+        self.assertFalse(os.path.lexists(self.folder("Developer/none")))
+        self.assertFalse(self.folder("Developer/elsewhere").parent.exists())
+
+    def test_folder_below_an_excluded_folder_is_not_linked(self):
+        folder = self.memory("n.md", "x\n").parent
+        self.folder_list(FOLDERS + f"exclude {folder.parent}\n")
+        self.run_link("link")
+        self.assertEqual((folder.is_symlink(), files(folder)), (False, {"n.md": "x\n"}))
+
+    def test_file_that_appears_during_the_move_is_never_overwritten(self):
+        self.memory("n.md", "new\n")
+        link, _ = self.load()
+        source, target = self.folder() / "n.md", self.moved("Developer-app") / "n.md"
+        real = Path.mkdir
+
+        def mkdir(path, *args, **kwargs):
+            real(path, *args, **kwargs)
+            if path == target.parent:
+                target.write_text("late\n")
+
+        with mock.patch.object(Path, "mkdir", mkdir):
+            self.assertEqual(link.move_files([(source, target)]), [(source, target)])
+        self.assertEqual((source.read_text(), target.read_text()), ("new\n", "late\n"))
+
+    def test_source_that_changes_during_the_move_is_kept(self):
+        self.memory("n.md", "old\n")
+        link, _ = self.load()
+        source, target = self.folder() / "n.md", self.moved("Developer-app") / "n.md"
+        real = os.link
+
+        def slow(one, other, **kwargs):
+            real(one, other, **kwargs)
+            source.unlink()
+            source.write_text("newer\n")
+
+        with mock.patch.object(link.os, "link", slow):
+            self.assertEqual(link.move_files([(source, target)]), [(source, target)])
+        self.assertEqual((source.read_text(), target.read_text()), ("newer\n", "old\n"))
+
+    def test_scope_waits_for_a_running_link(self):
+        link, _ = self.load()
+        note = self.write("memory/shared/projects/Developer-app/n.md", "x\n")
+        with link.locked(self.home):
+            r = self.run_link("scope", str(note), "private", code=2)
+        self.assertIn("fix:", r.stderr)
+        self.assertTrue(note.exists())
+        self.run_link("scope", str(note), "private")
+        self.assertFalse(note.exists())
+
+
 class StartHookTest(LinkTools, HookCase):
+    def test_start_hook_without_a_folder_list_moves_nothing(self):
+        self.memory("n.md", "x\n")
+        (self.home / "memory/private/folders.txt").unlink()
+        self.start()
+        self.assertEqual((self.folder().is_symlink(), files(self.folder())), (False, {"n.md": "x\n"}))
+        self.assertEqual(list((self.home / "memory").rglob("*.md")), [])
+
     def test_start_hook_links_a_new_project(self):
         self.write("memory/profile.md", "I like short answers.\n")
         self.memory("n.md", "x\n")
@@ -257,6 +377,119 @@ class UnlinkTest(LinkTools, MemCase):
         r = self.run_link("unlink", code=2)
         self.assertIn(str(other), r.stderr)
         self.assertEqual(((self.folder() / "n.md").read_text(), other.read_text()), ("shared\n", "private\n"))
+
+    def test_note_that_scope_made_private_stays_private(self):
+        private = self.moved("Developer-app", "private") / "n.md"
+        self.memory("n.md", "secret\n")
+        self.memory("open.md", "open\n")
+        self.memory("MEMORY.md", "- [n](n.md)\n- [o](open.md)\n")
+        self.run_link("link")
+        self.run_link("scope", str(self.moved("Developer-app") / "n.md"), "private")
+        opened = {"MEMORY.md": "- [o](open.md)\n", "open.md": "open\n"}
+        for _ in range(2):
+            r = self.run_link("unlink")
+            self.assertIn("notes that stay private: 1, in ~/memory/private/projects", r.stdout)
+            self.assertFalse(self.folder().is_symlink())
+            self.assertEqual((files(self.folder()), private.read_text()), (opened, "secret\n"))
+        self.run_link("link")
+        self.assertTrue(self.folder().is_symlink())
+        self.assertEqual((files(self.moved("Developer-app")), private.read_text()), (opened, "secret\n"))
+
+    def test_only_note_that_scope_made_private_stays_private(self):
+        private = self.moved("Developer-app", "private") / "n.md"
+        self.memory("n.md", "secret\n")
+        self.run_link("link")
+        self.run_link("scope", str(self.moved("Developer-app") / "n.md"), "private")
+        for command in ("unlink", "link", "unlink", "link"):
+            self.run_link(command)
+            self.assertEqual(private.read_text(), "secret\n")
+        self.assertEqual(files(self.home / "memory/shared"), {})
+        self.assertTrue(self.folder().is_symlink())
+
+    def test_note_stays_private_when_its_project_becomes_shared(self):
+        self.memory("n.md", "secret\n", "journal")
+        self.run_link("link")
+        self.folder_list(FOLDERS.replace("private ~/journal", "shared ~/journal"))
+        for command in ("unlink", "link"):
+            self.run_link(command)
+            self.assertEqual(files(self.moved("journal", "private")), {"n.md": "secret\n"})
+
+    def test_unlink_without_a_private_note_says_nothing_about_one(self):
+        self.memory("n.md", "x\n")
+        self.run_link("link")
+        self.assertEqual(self.run_link("unlink").stdout, "")
+
+    def test_stopped_unlink_is_finished(self):
+        def missing(folder):
+            folder.unlink()
+
+        def empty(folder):
+            missing(folder)
+            folder.mkdir()
+
+        def half(folder):
+            empty(folder)
+            os.rename(self.moved("Developer-app") / "a.md", folder / "a.md")
+
+        def written_since(folder):
+            half(folder)
+            (folder / "MEMORY.md").write_text("- [c](c.md)\n")
+
+        for stop in (missing, empty, half, written_since):
+            with self.subTest(stop.__name__):
+                self.private_note()
+                stop(self.folder())
+                self.run_link("unlink")
+                index = "- [c](c.md)\n- [a](a.md)\n" if stop is written_since else "- [a](a.md)\n"
+                self.assertEqual(files(self.folder()),
+                                 {"MEMORY.md": index, "a.md": "a\n", "secret.md": "s\n"})
+                self.assertEqual([p for p in (self.home / "memory").rglob("*.md")], [])
+                shutil.rmtree(self.folder())
+
+    def private_note(self):
+        self.folder_list(FOLDERS + f"private ~/.claude/projects/{self.project('Developer/app')}/memory/secret.md\n")
+        for name, text in (("a.md", "a\n"), ("secret.md", "s\n"), ("MEMORY.md", "- [a](a.md)\n")):
+            self.memory(name, text)
+        self.run_link("link")
+
+    def test_unlink_of_a_real_folder_reports_a_conflict_until_it_is_solved(self):
+        self.memory("n.md", "here\n")
+        self.write("memory/shared/projects/Developer-app/a.md", "a\n")
+        other = self.write("memory/shared/projects/Developer-app/n.md", "there\n")
+        for _ in range(2):
+            self.assertIn(str(other), self.run_link("unlink", code=2).stderr)
+            self.assertEqual((files(self.folder()), files(other.parent)),
+                             ({"n.md": "here\n"}, {"a.md": "a\n", "n.md": "there\n"}))
+        (self.folder() / "n.md").unlink()
+        self.run_link("unlink")
+        self.assertEqual(files(self.folder()), {"a.md": "a\n", "n.md": "there\n"})
+
+    def test_unlink_leaves_an_excluded_folder_alone(self):
+        folder = self.memory("a.md", "a\n").parent
+        self.folder_list(FOLDERS + f"exclude {folder}\n")
+        note = self.write("memory/shared/projects/Developer-app/n.md", "x\n")
+        self.run_link("unlink")
+        self.assertEqual((files(folder), note.read_text()), ({"a.md": "a\n"}, "x\n"))
+
+    def test_failed_unlink_puts_the_link_back(self):
+        self.memory("n.md", "x\n")
+        self.run_link("link")
+        link = importlib.import_module("rig.mem.link")
+        folders = importlib.import_module("rig.mem.access").read_folders(self.home)
+        with mock.patch.object(link.os, "link", side_effect=OSError("no")), mock.patch("sys.stderr"):
+            self.assertEqual(link.unlink(self.home, folders), 2)
+        self.assertTrue(self.folder().is_symlink())
+        self.assertEqual(files(self.folder()), {"n.md": "x\n"})
+
+    def test_unlink_warns_about_the_next_sync(self):
+        self.memory("n.md", "x\n")
+        self.run_link("link")
+        memory = self.home / "memory"
+        git(memory, "init", "-q")
+        self.assertNotIn("sync", self.run_link("unlink").stdout)
+        git(memory, "remote", "add", "origin", "/nowhere")
+        self.run_link("link")
+        self.assertIn("the next rig mem sync deletes", self.run_link("unlink").stdout)
 
     def test_unlink_of_a_link_without_notes_leaves_a_folder(self):
         self.link(f".claude/projects/{self.project('Developer/app')}/memory",

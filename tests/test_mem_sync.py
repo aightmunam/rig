@@ -5,7 +5,7 @@ import shutil
 import unittest
 from unittest import mock
 
-from tests.test_mem import MemCase
+from tests.test_mem import FOLDERS, MemCase
 from tests.test_thoughts import Remote, git
 
 SHARED = [".gitignore", "profile.md", "shared/projects/a/n.md"]
@@ -146,6 +146,129 @@ class SyncTest(SyncCase):
             shutil.rmtree(self.memory_repo / name, ignore_errors=True)
         for path in self.memory_repo.glob("*secretname*"):
             shutil.rmtree(path) if path.is_dir() else path.unlink()
+
+    def private_line(self, path="~/memory/shared/projects/a/secretname.md", word="private"):
+        self.folder_list(FOLDERS + f"{word} {path}\n")
+
+    def test_sync_refuses_a_note_that_claude_wrote_again_after_link(self):
+        bare = self.repo()
+        folder = self.memory("secretname.md", "x\n").parent
+        self.memory("open.md", "x\n")
+        self.private_line(folder / "secretname.md")
+        self.assertEqual(self.mem("link", mem_home=self.home).returncode, 0)
+        self.run_sync()
+        self.assertNotIn("secretname", "".join(self.pushed(bare)))
+        (folder / "secretname.md").write_text("again\n")
+        self.refused(bare, "secretname")
+
+    def test_sync_refuses_a_shared_path_that_the_folder_list_hides(self):
+        def changed(repo):
+            self.write("memory/shared/projects/a/secretname.md", "x\n")
+
+        def committed(repo):
+            changed(repo)
+            self.commit()
+
+        def pushed(repo):
+            committed(repo)
+            git(repo, "push", "-q", "origin", "HEAD:master")
+
+        def removed_again(repo):
+            committed(repo)
+            (repo / "shared/projects/a/secretname.md").unlink()
+            self.commit()
+
+        for word in ("private", "exclude"):
+            for form in (changed, committed, pushed, removed_again):
+                with self.subTest(f"{word} {form.__name__}"):
+                    self.private_line(word=word)
+                    bare = self.repo()
+                    form(self.memory_repo)
+                    self.refused(bare, "secretname")
+                self.reset()
+
+    def test_sync_refuses_an_unpushed_note_that_scope_made_private(self):
+        bare = self.repo()
+        note = self.write("memory/shared/projects/a/secretname.md", "x\n")
+        self.commit()
+        self.assertEqual(self.mem("scope", str(note), "private", mem_home=self.home).returncode, 0)
+        self.refused(bare, "secretname")
+
+    def test_sync_pushes_the_deletion_of_a_note_that_became_private(self):
+        def by_scope(note):
+            r = self.mem("scope", str(note), "private", cwd=self.home, mem_home=self.home)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+        def committed(note):
+            by_scope(note)
+            self.commit()
+
+        for line in (False, True):
+            for form in (by_scope, committed):
+                with self.subTest(f"{form.__name__} line={line}"):
+                    self.folder_list(FOLDERS)
+                    bare = self.repo()
+                    note = self.write("memory/shared/projects/a/secretname.md", "x\n")
+                    self.run_sync()
+                    self.assertIn("shared/projects/a/secretname.md", self.pushed(bare))
+                    if line:
+                        self.private_line()
+                    form(note)
+                    self.run_sync()
+                    self.assertEqual(self.pushed(bare), SHARED)
+                self.reset()
+                shutil.rmtree(self.memory_repo / "private/projects")
+
+    def test_sync_pushes_the_deletion_of_a_path_outside_the_shared_side(self):
+        bare = self.repo()
+        self.write("memory/secretname.md", "x\n")
+        self.commit()
+        git(self.memory_repo, "push", "-q", "origin", "HEAD:master")
+        (self.memory_repo / "secretname.md").unlink()
+        self.run_sync()
+        self.assertEqual(self.pushed(bare), SHARED)
+
+    def test_sync_refuses_a_folder_list_that_cannot_be_read(self):
+        bare = self.repo()
+        head = git(bare, "rev-parse", "master")
+        self.folder_list("nonsense\n")
+        self.assertIn("folders.txt", self.run_sync(code=2).stderr)
+        self.assertEqual((git(bare, "rev-parse", "master"), git(self.memory_repo, "rev-parse", "HEAD")), (head, head))
+
+    def test_sync_finds_a_private_path_that_only_a_merge_commit_brings_in(self):
+        bare = self.repo()
+        self.run_sync()
+        repo = self.memory_repo
+        git(repo, "checkout", "-q", "-b", "side")
+        self.write("memory/shared/projects/a/side.md", "x\n")
+        self.commit()
+        git(repo, "checkout", "-q", "master")
+        git(repo, "merge", "-q", "--no-ff", "--no-commit", "side")
+        self.write("memory/secretname.md", "x\n")
+        self.commit("merge")
+        (repo / "secretname.md").unlink()
+        self.commit()
+        self.refused(bare, "secretname")
+
+    def test_sync_finds_a_private_path_that_only_the_first_commit_has(self):
+        self.write("memory/.gitignore", "private/\n")
+        self.write("memory/secretname.md", "x\n")
+        empty = self.home.parent / "empty.git"
+        git(self.home.parent, "init", "-q", "--bare", str(empty))
+        git(self.memory_repo, "init", "-q", "-b", "master")
+        git(self.memory_repo, "remote", "add", "origin", str(empty))
+        self.commit()
+        (self.memory_repo / "secretname.md").unlink()
+        self.commit()
+        self.assertRegex(self.run_sync(code=2).stderr, r"paths outside the shared side: 1\b")
+        self.assertEqual(git(empty, "for-each-ref"), "")
+
+    def test_git_failure_has_a_fix(self):
+        self.repo()
+        self.write("memory/.git/config", "[broken\n")
+        r = self.run_sync(code=2)
+        self.assertRegex(r.stderr, r"\Aerror: .*\n(.*\n)*fix: ")
+        self.assertNotIn("Traceback", r.stderr)
 
     def test_sync_refuses_an_unpushed_commit_with_a_private_path(self):
         bare = self.repo()

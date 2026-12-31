@@ -8,12 +8,19 @@ import sys
 from pathlib import Path
 
 from rig import thoughts
-from rig.errors import RigError
+from rig.errors import ConfigError, RigError
+from rig.mem.access import read_folders
+from rig.mem.notes import Scope, scope_of
 from rig.mem.state import state_dir
 
 ALLOWED_FILES = (".gitignore", "profile.md")
 SHARED_PREFIX = "shared/"
 LINK_MODES = ("120000", "160000")
+DELETED_MODE = "000000"
+REPAIR = ("`git -C ~/memory status` and `git -C ~/memory log --stat @{upstream}..` show them, and also look for notes "
+          "below ~/memory/shared that your folder list makes private. Move each one out of the repo, such a note with "
+          "`rig mem scope <note> private` from ~. If a commit that is not pushed holds one, run "
+          "`git -C ~/memory reset --soft @{upstream}`")
 NOTIFY = [arg.replace('"rig thoughts"', '"rig mem"') for arg in thoughts.OSASCRIPT_NOTIFY]
 
 
@@ -33,19 +40,31 @@ def has_ref(repo: Path, ref: str) -> bool:
                           capture_output=True).returncode == 0
 
 
+def remotes(repo: Path) -> list[str]:
+    try:
+        return git(repo, "remote").decode().split()
+    except (thoughts.SyncFailed, OSError) as e:
+        raise RigError(f"git cannot read ~/memory: {e}", "run `git -C ~/memory status` and correct what it says") from None
+
+
 def tracked(repo: Path):
+    """Each path of the index that is not deleted, and whether it is a link."""
+    deleted = set(records(git(repo, "ls-files", "-d", "-z")))
     for record in records(git(repo, "ls-files", "-s", "-z")):
         meta, path = record.split("\t", 1)
-        yield path, meta.split()[0] in LINK_MODES
+        if path not in deleted:
+            yield path, meta.split()[0] in LINK_MODES
 
 
 def changed(repo: Path):
     for record in records(git(repo, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")):
         path = record[3:]
-        yield path, path.endswith("/") or os.path.islink(repo / path)
+        if os.path.lexists(repo / path):
+            yield path, path.endswith("/") or os.path.islink(repo / path)
 
 
 def unpushed(repo: Path):
+    """Each path that a commit to push holds the text of, and whether it is a link."""
     if not has_ref(repo, "HEAD"):
         return
     upstream = "origin/" + git(repo, "symbolic-ref", "--short", "HEAD").decode().strip()
@@ -53,14 +72,27 @@ def unpushed(repo: Path):
     parts = records(git(repo, "diff-tree", "--stdin", "--root", "-m", "-r", "--no-renames",
                         "--no-commit-id", "--raw", "-z", data=commits))
     for meta, path in zip(parts[::2], parts[1::2]):
-        yield path, meta.split()[1] in LINK_MODES
+        mode = meta.split()[1]
+        if mode != DELETED_MODE:
+            yield path, mode in LINK_MODES
 
 
-def outside_paths(repo: Path) -> list[str]:
-    """The paths that a push of this repo must not carry."""
+def may_leave(path: str, home: Path, folders) -> bool:
+    if path in ALLOWED_FILES:
+        return True
+    repo = home / "memory"
+    if not path.startswith(SHARED_PREFIX) or scope_of(repo / path, home, folders) is not Scope.SHARED:
+        return False
+    made_private = repo / "private" / path.removeprefix(SHARED_PREFIX)
+    return os.path.lexists(repo / path) or not os.path.lexists(made_private)
+
+
+def outside_paths(home: Path, folders) -> list[str]:
+    """The paths that a push of ~/memory must not carry."""
+    repo = home / "memory"
     found = (*tracked(repo), *changed(repo), *unpushed(repo))
     return sorted({path for path, is_link in found
-                   if is_link or not (path in ALLOWED_FILES or path.startswith(SHARED_PREFIX))})
+                   if is_link or not may_leave(path, home, folders)})
 
 
 def settings(home: Path, check=None) -> thoughts.Settings:
@@ -72,27 +104,29 @@ def sync_shared(home: Path, message: str | None) -> int:
     repo = home / "memory"
     if not (repo / ".git").is_dir():
         raise RigError("~/memory is not a git repo", "run `git init ~/memory`, add a remote and push once")
-    if "origin" not in git(repo, "remote").decode().split():
+    if "origin" not in remotes(repo):
         print("no remote")
         return 0
-    refused = []
+    fixes = []
 
     def check() -> str | None:
-        bad = outside_paths(repo)
+        try:
+            bad = outside_paths(home, read_folders(home))
+        except ConfigError as e:
+            fixes.append(e.fix)
+            return e.msg
         if not bad:
             return None
-        refused.append(len(bad))
+        fixes.append(REPAIR)
         return f"paths outside the shared side: {len(bad)}"
 
     state = thoughts.sync(settings(home, check), message)
     if state.ok:
         return 0
     print(f"error: rig mem sync failed at {state.step}: {state.error}", file=sys.stderr)
-    if not refused:
+    if not fixes:
         return state.exit_code
-    print("fix: `git -C ~/memory status` and `git -C ~/memory log --stat @{upstream}..` show them. Move each "
-          "one out of the repo. If a commit that is not pushed holds one, run "
-          "`git -C ~/memory reset --soft @{upstream}`", file=sys.stderr)
+    print(f"fix: {fixes[0]}", file=sys.stderr)
     return 2
 
 

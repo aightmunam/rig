@@ -208,7 +208,7 @@ def move_note(real: str, side: Scope, home, folders, visible: tuple) -> bool:
         raise RigError(f"the {side.value} side already has a note with this name",
                        "rename one of the two notes, then run this again")
     target.parent.mkdir(parents=True, exist_ok=True)
-    drop_index_lines(source, home)
+    drop_index_lines(source, Path(memory, *parts[:3]))
     os.rename(source, target)
     return True
 
@@ -221,13 +221,21 @@ def index_links(note: Path, home):
             yield folder / "MEMORY.md", f"({note.relative_to(folder)})"
 
 
-def drop_index_lines(note: Path, home) -> None:
-    for index, link in index_links(note, home):
-        if not index.is_file():
-            continue
-        lines = index.read_bytes().splitlines(keepends=True)
-        kept = [line for line in lines if link.encode() not in line]
-        if kept != lines:
-            new = index.with_name(".MEMORY.md.new")
-            new.write_bytes(b"".join(kept))
-            os.replace(new, index)
+def write_index(index: Path, lines: list) -> None:
+    new = index.with_name(".MEMORY.md.new")
+    new.write_bytes(b"".join(lines))
+    os.replace(new, index)
+
+
+def drop_index_lines(note: Path, project: Path) -> None:
+    """Remove the lines that link to a note from each MEMORY.md of its folder and the folders above, up to project."""
+    for folder in note.parents:
+        index = folder / "MEMORY.md"
+        if index.is_file():
+            link = re.compile(rb"\((?:\./)*" + re.escape(os.fsencode(note.relative_to(folder))) + rb"(?:#[^)]*)?\)")
+            lines = index.read_bytes().splitlines(keepends=True)
+            kept = [line for line in lines if not link.search(line)]
+            if kept != lines:
+                write_index(index, kept)
+        if folder == project:
+            return

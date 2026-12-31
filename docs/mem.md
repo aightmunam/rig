@@ -22,7 +22,7 @@ It can also keep the notes of Claude in `~/memory` and sync the shared ones with
 | `rig mem install [--check] [claude\|codex\|gemini ...]` | Adds the hooks to the config of the agent CLIs. See [Install the hooks](#install-the-hooks). |
 | `rig mem uninstall` | Removes those hooks. |
 | `rig mem link [--dry-run]` | Moves the note folders of Claude to `~/memory` and leaves links. See [Link the notes of Claude](#link-the-notes-of-claude). |
-| `rig mem unlink` | Puts the note folders of Claude back. |
+| `rig mem unlink` | Puts the note folders of Claude back. A note that would become shared there stays private in `~/memory`. |
 | `rig mem sync [-m <message>]` | Pushes and pulls the shared side of `~/memory`. See [Sync the shared side](#sync-the-shared-side). |
 | `rig mem status` | Shows the state of the folder list, the profile, the links, the sync and the hooks, and what the hooks did. It names no path and no note. |
 | `rig mem hook start\|prompt\|compact --cli claude\|codex\|gemini` | Answers one hook of an agent CLI. See [Hooks](#hooks). |
@@ -32,7 +32,7 @@ Exit codes:
 
 - `0`: a result, a finished check, or a note on the wanted side.
 - `1`: `search` found nothing, `scope` found no such note, `install --check` found a hook that is not in order, or a `git` step of `sync` failed.
-- `2`: wrong usage, a bad folder list, a note that `scope` or `link` cannot move, a page that `check` could not read, a config that `install` cannot change, or a `sync` that is refused.
+- `2`: wrong usage, a bad folder list, a note that `scope` or `link` cannot move, a page that `check` could not read, a config that `install` cannot change, a `sync` that is refused, or a `scope`, `link` or `unlink` while another one of them runs.
 - `75`: `sync` waited too long for another sync.
 
 `status` and `hook` always exit with `0`.
@@ -65,6 +65,10 @@ The link in the line is the path from the folder of that `MEMORY.md`, for exampl
 3. Below `~/memory/shared`: shared.
 4. In a Claude note folder of a `shared` path, or of a folder below it: shared.
 5. All else: private.
+
+A Claude folder name has a `-` for each `/`, so rule 4 cannot tell a folder below a path from a folder with a longer name.
+When `~/x/app` is `shared` and `~/x/app-secret` is not in the list, the Claude notes of `~/x/app-secret` count as shared.
+Add the line `private ~/x/app-secret` to keep them private.
 
 A page of `~/thoughts` is private when it is below a `private` path or in a private Claude note folder. Else it is shared.
 
@@ -155,18 +159,30 @@ Claude then reads and writes the same notes through the link.
 
 - A project is shared when the [scope rules](#scope-of-a-note) say so for its note folder. A note with its own `private` line goes to the private side, also in a shared project.
 - The project name is the Claude folder name without the part for your home folder. The notes of sessions in `~` itself go to `_home`.
-- A folder with no note, and a folder with an `exclude` path, stay where they are.
-- When the target folder exists, `link` merges the two. It never writes over a file: when two different files have one name, it keeps both where they are, says so and exits with `2`.
+- A folder with an `exclude` path stays where it is.
+- A folder with no note stays too, unless its project is in `~/memory`. Then the folder gets its link, also when it is missing. So a second `link` finishes one that stopped.
+- When the target folder exists, `link` merges the two. It adds to `MEMORY.md` the lines that the target does not have.
+- `link` never writes over a file. When two different notes have one name, it moves nothing in that folder, names both and exits with `2`. It does this on each run until you rename or merge one of them.
 - With no folder list, `link` does nothing.
 
 After the install, the start of each Claude session links the note folders of new projects.
 
 A note of a private project is then below `~/memory/private`.
 In a folder that sees shared notes only, [the guard](#the-guard) denies a tool call that names it, also from the project that wrote it.
+This is the case for each folder that is not in the folder list: its notes are private, and the guard denies Claude its own notes there.
+To correct this, add a `shared` or a `private` line for that folder.
 
 `unlink` puts a real folder with the notes of both sides in the place of each link.
-There, the rules see a note by its Claude folder again, so a note that you moved with `scope` can change its side.
+It does the same for each project of `~/memory` that has a Claude project folder and no link, so a second `unlink` finishes one that stopped.
+It never writes over a file: when two different notes have one name, it moves nothing in that folder, names both and exits with `2`.
+
+A private note stays in `~/memory/private/projects/<project>/` when the rules would call it shared in the Claude folder, for example a note that you moved with `scope`.
+`unlink` prints how many stay. A later `link` keeps them private.
+
 The next Claude session links the folders again, unless you run `uninstall` first.
+
+`unlink` takes the shared notes out of `~/memory/shared`, so the next `rig mem sync` deletes them from the remote, and then from your other machines.
+Turn off each schedule of `rig mem sync` before you run `unlink`. When `~/memory` has a remote, `unlink` prints a warning about this.
 
 ## Sync the shared side
 
@@ -191,14 +207,25 @@ git push -u origin HEAD
 Then run `rig mem sync`, for example each hour. It commits, fetches, merges and pushes like [`rig thoughts sync`](thoughts.md), with its own lock, state and log in `~/.local/state/rig/mem/sync/`.
 With no remote, it prints `no remote` and does nothing.
 
-`sync` refuses with exit code `2` when a tracked, changed, new or not yet pushed path is not in the list above.
-A link and a git repo inside `shared/` are refused too.
+`sync` refuses with exit code `2` when a tracked, changed, new or not yet pushed path is one of these:
+
+- a path that is not in the list above
+- a path below `shared/` that is not shared by the [scope rules](#scope-of-a-note), for example one with a `private` or an `exclude` line
+- a note in a commit that is not pushed, when `scope` has moved that note to the private side since then
+- a link, or a git repo inside `shared/`
+
+It also refuses when it cannot read the folder list. A deleted path is never refused.
 It checks before its commit and again before each push. The error gives the count of bad paths, and no name.
 
-To repair, look at `git -C ~/memory status` and `git -C ~/memory log --stat @{upstream}..`.
-Move each bad path out of the repo. A commit that was not pushed still holds it, so also run `git -C ~/memory reset --soft @{upstream}`.
+To repair a refused `sync`:
 
-A conflict in `profile.md` or `.gitignore` leaves a `.conflict` copy next to the file. That name is not in the list, so merge the two texts and delete the copy.
+1. Look at `git -C ~/memory status` and `git -C ~/memory log --stat @{upstream}..`. Look also for notes below `~/memory/shared` that your folder list makes private.
+2. Move each bad path out of the repo. For a note, run `rig mem scope <note> private` from `~`, because other folders do not see a private note.
+3. A commit that was not pushed still holds the path, so run `git -C ~/memory reset --soft @{upstream}`.
+4. Run `rig mem sync` again.
+
+A conflict in `profile.md` or `.gitignore` leaves a `.conflict` copy next to the file. That name is not in the list, so `sync` refuses to push.
+Merge the two texts and delete the copy. The merge commit that was not pushed still holds the copy, so also do step 3 and step 4.
 
 A note that you move to the private side with `scope` leaves the shared side, but stays in the git history of the remote.
 

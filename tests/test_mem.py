@@ -496,6 +496,13 @@ class NoteScopeCommandTest(MemCase):
                          ["- [Other](other.md)\n", "- [Top](note.md)\n", "- [Note](app/sub/note.md)\n"])
         self.assertEqual((self.count("private/projects/app/sub"), self.count("shared")), (1, 0))
 
+    def test_scope_command_drops_each_form_of_a_line(self):
+        note = self.write("memory/shared/projects/app/n.md", "x")
+        index = self.write("memory/shared/projects/app/MEMORY.md",
+                           "- [N](n.md)\n- [N](./n.md)\n- [N](n.md#x)\n- [Other](an.md)\n- [Other](n.mdx)\n")
+        self.assertEqual(self.mem("scope", str(note), "private", cwd=self.home).returncode, 0)
+        self.assertEqual(index.read_text(), "- [Other](an.md)\n- [Other](n.mdx)\n")
+
     def test_scope_command_never_overwrites_a_note(self):
         self.project_notes()
         target = self.write("memory/private/projects/app/note.md", "Other text.")

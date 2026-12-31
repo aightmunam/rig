@@ -147,6 +147,7 @@ def check(args) -> int:
 def scope(args) -> int:
     from rig.errors import RigError
     from rig.mem.access import expand
+    from rig.mem.link import busy, locked
     from rig.mem.notes import NoSuchNote, Scope, move_note
 
     home, folders, access = session()
@@ -159,7 +160,10 @@ def scope(args) -> int:
     except OSError:
         raise NoSuchNote() from None
     try:
-        moved = move_note(real, side, home, folders, access.search)
+        with locked(home) as mine:
+            if not mine:
+                raise busy()
+            moved = move_note(real, side, home, folders, access.search)
     except OSError as e:
         raise RigError(f"cannot move the note: {e.strerror}", "check the permissions of ~/memory") from None
     print(f"moved to {side.value}" if moved else f"already {side.value}")
@@ -176,10 +180,10 @@ def link(args) -> int:
 
 
 def unlink(args) -> int:
-    from rig.mem.access import mem_home
     from rig.mem.link import unlink
 
-    return unlink(mem_home())
+    home, folders, _ = session()
+    return unlink(home, folders)
 
 
 def sync(args) -> int:
