@@ -56,13 +56,14 @@ When `complexipy` fails, make the function simpler:
 | `src/rig/__init__.py` | The entry point: the package docstring and `cli`. |
 | `src/rig/thoughts.py` | `rig thoughts`. `main()` in `cli.py` loads it only for that command. |
 | `src/rig/mem/` | `rig mem`. `main()` in `cli.py` loads it only for that command. |
-| `tools/` | Scripts that a developer runs by hand: `mem_eval.py` measures the recall, and `mem_probe.py` proves that hook text reaches a model. |
+| `tools/` | Scripts that a developer runs by hand: `mem_eval.py` measures the recall, and `mem_probe.py` proves that hook text reaches a model. `release.py` checks the version of a release tag and prints its notes, also in the release workflow. |
+| `CHANGELOG.md` | The release notes of each version. |
 | `tests/test_rig.py`, `tests/test_rig_start.py` | Tests for the modules of `src/rig/` except `thoughts.py` and `mem/`. |
 | `tests/test_thoughts.py` | Tests for `src/rig/thoughts.py`. |
 | `tests/test_mem.py` | Tests for the search, check and scope commands and the scope rules of `rig mem`. |
 | `tests/test_mem_hooks.py`, `tests/test_mem_guard.py` | Tests for the hooks and the guard. |
 | `tests/test_mem_install.py`, `tests/test_mem_link.py`, `tests/test_mem_sync.py` | Tests for `rig mem install`, `link` and `sync`. |
-| `tests/test_mem_eval.py`, `tests/test_mem_probe.py` | Tests for the scripts in `tools/`. |
+| `tests/test_mem_eval.py`, `tests/test_mem_probe.py`, `tests/test_release.py` | Tests for the scripts in `tools/`. |
 | `tests/parallel.py` | The test runner: one process for each CPU, one task for each test. |
 | `tests/fixtures/rig/` | The `demo` config and the `fake-docker` script. |
 | `docs/` | Long reference pages. The README links to each page. |
@@ -138,30 +139,49 @@ rig uses `MAJOR.MINOR.PATCH`. While the major version is `0`:
 
 ### Release steps
 
+A pushed `v*` tag publishes the release: `.github/workflows/release.yml` runs the suite on the tagged commit, builds the files and creates the GitHub release.
+
 1. Run the full suite on the release tree. It must print `OK`.
 2. Set the same version in `flake.nix` (`version`), `pyproject.toml` (`version`) and the 3 install lines of `README.md` (`vX.Y.Z`).
-3. Commit with the subject `Release X.Y.Z`.
-4. Tag the commit `vX.Y.Z`, then push `main` and the tag. Get the user's OK before the push to `main`.
-5. Wait for the `test` workflow on the release commit to pass.
-6. Run `nix build "git+ssh://git@github.com/aightmunam/rig?ref=refs/tags/vX.Y.Z"`, then run `result/bin/rig --help`.
-7. Write the release notes (see below) in a file outside the repo.
-8. Run `gh release create vX.Y.Z --title X.Y.Z --notes-file <notes> --verify-tag`.
-9. Update each downstream pin, for example a home-manager flake input, to the new tag.
+3. Add the `CHANGELOG.md` entry of the version, with the date of the release (see below).
+4. Run `python3 tools/release.py check vX.Y.Z`. It must print `ok vX.Y.Z`.
+5. Commit with the subject `Release X.Y.Z`.
+6. Merge to `main`. Get the user's OK before the push to `main`.
+7. Make an annotated tag on the release commit on `main`: `git tag -a vX.Y.Z -m X.Y.Z <commit>`.
+8. Push the tag: `git push origin vX.Y.Z`. This publishes the release, so get the user's OK for it.
+9. Wait for the `release` workflow to pass.
+10. In a new empty dir, run `gh release download vX.Y.Z -R aightmunam/rig`, then `shasum -a 256 -c SHA256SUMS`.
+11. Install the downloaded wheel in a clean Python 3.14 venv, then run `rig --help` and `rig mem --help` with the `rig` of that venv.
+12. Run `nix build "git+ssh://git@github.com/aightmunam/rig?ref=refs/tags/vX.Y.Z"`, then run `result/bin/rig --help`.
+13. Update each downstream pin, for example a home-manager flake input, to the new tag.
+
+### When the release workflow fails
+
+The workflow publishes no release when the suite, the check or the build fails. Read the log with `gh run view <run> --log-failed`.
+
+- For a failure that the tagged commit did not cause, such as a network error, run `gh run rerun <run> --failed`.
+- For a failure in the tagged commit, fix it on `main`. Then, with the user's OK, delete the tag (`git tag -d vX.Y.Z` and `git push origin :refs/tags/vX.Y.Z`) and do steps 6 to 9 again.
+- When the `publish` job failed, run `gh release view vX.Y.Z` first. With the user's OK, delete a draft or a release with missing files (`gh release delete vX.Y.Z`), then rerun the failed job.
+
+Do not move or delete the tag of a release that users can download. Release a new `PATCH` version.
 
 ### Write the release notes
 
+The notes of a release are its entry in `CHANGELOG.md`. The newest entry comes first. The workflow publishes the text below the heading.
+
+- Write the heading as `## X.Y.Z - YYYY-MM-DD`.
 - Start with one sentence that says what the release lets a user do.
 - Use these sections, in this order. Leave out a section that is empty.
-  - `## Added`: new commands, flags, config keys, probe kinds and app shapes.
-  - `## Changed`: a change to a behavior that the last release had.
-  - `## Fixed`: a bug of the last release that this release fixes.
-  - `## Compatibility`: say if a config or the run state of the last release still works. Give the steps to move to the new release when it does not.
+  - `### Added`: new commands, flags, config keys, probe kinds and app shapes.
+  - `### Changed`: a change to a behavior that the last release had.
+  - `### Fixed`: a bug of the last release that this release fixes.
+  - `### Compatibility`: say if a config or the run state of the last release still works. Give the steps to move to the new release when it does not.
 - Write one line for each change. Name the command, the flag or the config key in backticks.
 - List only what a user sees. Leave out refactors, tests and changes to `AGENTS.md`.
 - Put a feature that is new in this release under `Added`, also its details. Do not put it under `Changed`.
-- Read `git log vPREV..vX.Y.Z` to find each change. Check each line against the code or the docs of the tag before you publish.
+- Read `git log vPREV..HEAD` to find each change. Check each line against the code or the docs before you commit.
 - Link a docs page at the tag, for example `https://github.com/aightmunam/rig/blob/vX.Y.Z/docs/config.md`, not at `main`.
-- To fix the notes after you publish, run `gh release edit vX.Y.Z --notes-file <notes>`.
+- To fix the notes after the release, edit `CHANGELOG.md` on `main`, save the output of `python3 tools/release.py notes vX.Y.Z` to a file outside the repo, and run `gh release edit vX.Y.Z --notes-file <file>`.
 
 ## Write commits
 
