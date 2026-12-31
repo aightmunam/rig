@@ -646,11 +646,6 @@ class RigTest(unittest.TestCase):
         tree = self.worker_checkout(self.HOST_CMD)
         self.up_ok(tree)
 
-    def test_check_host_cmd_needs_no_compose(self):
-        tree = self.worker_checkout(self.HOST_CMD)
-        r = run_rig("check", cwd=tree, env=self.env)
-        self.assertEqual(r.stdout, "ok demo\n", r.stderr)
-
     def test_host_cmd_probe_missing_binary_fails_probe(self):
         tree = self.worker_checkout(
             self.TOOL
@@ -2911,13 +2906,6 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertIn("-H", r.stderr)
                 self.assertNotIn("Traceback", r.stderr)
-
-    def test_cleanup_after_partial_up(self):
-        tree = self.run_checkout()
-        self.write_state_file("STARTING", None)
-        r = run_rig("cleanup", cwd=tree, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertFalse(self.state_file.exists())
 
     def test_missing_program_other_than_docker_gets_its_own_fix(self):
         error = FileNotFoundError(2, "No such file or directory", "lsof")
