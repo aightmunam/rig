@@ -65,19 +65,24 @@ def mem_off() -> bool:
     return bool(os.environ.get("RIG_MEM_OFF"))
 
 
+def checkout_of(folder: Path, gitdir: str) -> Path:
+    """The main checkout of a folder whose .git file names gitdir."""
+    path = Path(os.path.realpath(folder / gitdir))
+    if path.parent.name != "worktrees":
+        return folder
+    common = path.parent.parent
+    return common.parent if common.name == ".git" else common
+
+
 def main_checkout(cwd: Path) -> Path | None:
     """The main checkout of a folder, also from a worktree."""
     for folder in (cwd, *cwd.parents):
         dot_git = folder / ".git"
         if dot_git.is_dir():
             return folder
-        text = read_text(dot_git) if dot_git.is_file() else None
+        text = read_text(dot_git)
         if text and text.startswith("gitdir:"):
-            gitdir = Path(os.path.realpath(folder / text[len("gitdir:") :].strip()))
-            if gitdir.parent.name != "worktrees":
-                return folder
-            common = gitdir.parent.parent
-            return common.parent if common.name == ".git" else common
+            return checkout_of(folder, text.removeprefix("gitdir:").strip())
     return None
 
 
