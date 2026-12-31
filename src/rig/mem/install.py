@@ -180,6 +180,41 @@ def backup(path: Path, data: bytes, mode: int) -> None:
         out.write(data)
 
 
+def swap(path: Path, target: Path, data: bytes | None, new: bytes | None) -> bool:
+    """Back up target and write new to it, or delete it for None.
+
+    Return False, and change nothing, when target no longer holds data.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    mode = 0o600 if data is None else stat.S_IMODE(target.stat().st_mode)
+    fd, temporary = tempfile.mkstemp(prefix=".rig-mem-", dir=target.parent)
+    try:
+        with open(fd, "wb") as out:
+            os.fchmod(fd, mode)
+            out.write(new or b"")
+        if read_bytes(target) != data:
+            return False
+        if data is not None:
+            backup(path, data, mode)
+        if new is None:
+            target.unlink()
+        else:
+            os.replace(temporary, target)
+        return True
+    finally:
+        with suppress(FileNotFoundError):
+            os.unlink(temporary)
+
+
+def refuse_read_only(path: Path, target: Path, data: bytes | None) -> None:
+    """Refuse a config that rig could replace but not write. data is None for no file."""
+    if data is not None and not os.access(target, os.W_OK):
+        raise RigError(
+            f"{path} leads to a read-only file: {target}",
+            "add the hooks where that file is made, or replace it with a writable file",
+        )
+
+
 def rewrite(
     path: Path,
     entries: list[Wanted],
@@ -196,30 +231,10 @@ def rewrite(
         drop = drop_empty and data is not None and new == {} and not path.is_symlink()
         if new == config and not drop:
             return False
-        if data is not None and not os.access(target, os.W_OK):
-            raise RigError(
-                f"{path} leads to a read-only file: {target}",
-                "add the hooks where that file is made, or replace it with a writable file",
-            )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        mode = 0o600 if data is None else stat.S_IMODE(target.stat().st_mode)
-        fd, temporary = tempfile.mkstemp(prefix=".rig-mem-", dir=target.parent)
-        try:
-            with open(fd, "wb") as out:
-                os.fchmod(fd, mode)
-                out.write((json.dumps(new, indent=2, ensure_ascii=False) + "\n").encode())
-            if read_bytes(target) != data:
-                continue
-            if data is not None:
-                backup(path, data, mode)
-            if drop:
-                target.unlink()
-            else:
-                os.replace(temporary, target)
+        refuse_read_only(path, target, data)
+        text = json.dumps(new, indent=2, ensure_ascii=False) + "\n"
+        if swap(path, target, data, None if drop else text.encode()):
             return True
-        finally:
-            with suppress(FileNotFoundError):
-                os.unlink(temporary)
     raise RigError(
         f"{path} changed {tries} times while rig wrote it", "close the CLI, then run this again"
     )
