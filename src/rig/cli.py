@@ -196,16 +196,12 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run_thoughts(argv: list[str]) -> int:
-    from rig import thoughts
-
-    return thoughts.main(argv)
-
-
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["thoughts"]:
-        return run_thoughts(argv[1:])
+        from rig import thoughts
+
+        return thoughts.main(argv[1:])
     args = build_parser().parse_args(argv)
     try:
         checkout = resolve_checkout(Path.cwd(), os.environ.get("RIG_REPO"))

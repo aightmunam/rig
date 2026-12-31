@@ -17,15 +17,6 @@ from rig.errors import ConfigError, RigError
 from rig.lanes import Lane
 from rig.process import OUTPUT_TAIL
 
-
-def _step_templates(step: Step, key: str) -> list[tuple[str, str]]:
-    return [(f"{key}.cwd", step.cwd), *((f"{key}.cmd[{i}]", t) for i, t in enumerate(step.cmd))]
-
-
-def _probe_templates(probe: Probe, key: str) -> list[tuple[str, str]]:
-    return [(f"{key}.{k}", t) for k, t in probe.templates()]
-
-
 NOT_TEMPLATES = {
     "repo",
     "skill_dir",
@@ -48,9 +39,9 @@ def _walk(key: str, value: object) -> list[tuple[str, str]]:
     if isinstance(value, str):
         return [(key, value)]
     if isinstance(value, Step):
-        return _step_templates(value, key)
+        return [(f"{key}.cwd", value.cwd), *_walk(f"{key}.cmd", value.cmd)]
     if isinstance(value, get_args(Probe)):
-        return _probe_templates(value, key)
+        return [(f"{key}.{k}", t) for k, t in value.templates()]
     if isinstance(value, Mode):
         return _walk(f"{key}.env", value.env) + _walk(f"{key}.app", value.app)
     if isinstance(value, dict):

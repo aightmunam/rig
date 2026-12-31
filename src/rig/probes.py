@@ -150,17 +150,6 @@ BODIES: dict[type[Probe], Body] = {
 }
 
 
-def probe_body(
-    probe: Probe,
-    subs: dict[str, str],
-    cfg: Config,
-    deadline: float | None,
-    state: RunState,
-    headers: dict[str, str],
-) -> str:
-    return BODIES[type(probe)](probe, subs, cfg, deadline, state, headers)
-
-
 def failing_probes(
     cfg: Config,
     state: RunState,
@@ -172,7 +161,7 @@ def failing_probes(
     failing = {}
     for p in probes:
         try:
-            body = probe_body(p, ctx, cfg, deadline, state, headers)
+            body = BODIES[type(p)](p, ctx, cfg, deadline, state, headers)
         except NoBody as e:
             failing[p.name] = f"<{e}>"[:200]
             continue
