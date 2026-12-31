@@ -620,7 +620,7 @@ def git_out(cwd: Path, *args: str) -> str:
             check=False,
             capture_output=True,
             text=True,
-            env=git_env(),
+            env={**git_env(), "LC_ALL": "C"},
         )
     except OSError as e:
         raise GitError(str(e)) from None
@@ -806,8 +806,11 @@ def checkout_checks(s: Settings, cwd: Path) -> list[Check]:
     try:
         checkout, common = main_checkout(cwd)
         tracked = git_out(checkout, "ls-files", "thoughts").splitlines()
-    except GitError:
-        return []
+    except GitError as e:
+        # A broken link to the git dir gives the same words, but names that dir.
+        if "not a git repository (or any" in str(e):
+            return []
+        return [Check(name, False, str(e)) for name in ("links", "exclude", "tracked")]
     bad = [
         name
         for name, target in link_targets(s, checkout.name).items()

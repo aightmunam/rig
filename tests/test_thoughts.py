@@ -991,6 +991,17 @@ class ThoughtsTest(unittest.TestCase):
         exit_code, checks = self.status(plain, central)
         self.assertEqual((exit_code, list(checks)), (0, ["last_sync", "unsynced", "conflicts"]))
 
+    def test_status_fails_when_git_cannot_read_the_checkout(self):
+        code, central = self.synced_checkout()
+        tree = self.tmp / "wt"
+        git(code, "worktree", "add", "-q", str(tree), "-b", "feature")
+        shutil.rmtree(code / ".git/worktrees")
+        exit_code, checks = self.status(tree, central)
+        self.assertEqual(
+            (exit_code, [checks.get(name) for name in ("links", "exclude", "tracked")]),
+            (1, [False] * 3),
+        )
+
 
 class PureTest(unittest.TestCase):
     def test_default_message_one_path(self):
