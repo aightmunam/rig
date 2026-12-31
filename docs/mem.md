@@ -63,8 +63,8 @@ A line that links only this note goes.
 A line that also links other notes, such as `- Trees: [oak](oak.md) needs sun; [elm](elm.md)`, keeps them when all of these are true:
 
 - `; ` splits the line into parts, and each part links exactly one note.
-- Each part after the first starts with its link.
-- The parts that stay do not have the file name of the note that leaves, without `.md`, as a word.
+- Each part after the first starts with the link of its note.
+- The parts that stay do not have the file name of a note that leaves, without `.md`, as a word.
 
 `rig mem` then removes the parts of the note that leaves. It also removes the text before the first link (`Trees: `), because that text can be about any of the notes.
 The line above becomes `- [elm](elm.md)` when `oak.md` moves.
@@ -72,6 +72,9 @@ The line above becomes `- [elm](elm.md)` when `oak.md` moves.
 Else `rig mem` cannot tell which text is about which note, so it removes the whole line.
 `scope` and `link` then print the index and the other notes of the line, and you add a line for each of them again.
 The link of a session start prints nothing. `rig mem check` lists such a note as `not in MEMORY.md`.
+
+A link whose path has a `)` is not seen as a link to another note, so that note can lose its line with no message.
+A `MEMORY.md` that itself moves to the private side keeps its lines.
 
 ## Scope of a note
 

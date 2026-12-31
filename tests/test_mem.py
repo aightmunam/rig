@@ -643,7 +643,9 @@ class IndexLineTest(MemCase):
                 ("no newline", b"+ [oak](oak.md) sun; [elm](elm.md)", "oak.md", b"+ [elm](elm.md)"),
                 ("not utf-8", b"- [oak](oak.md) sun\xff; [elm](elm.md) \xfe\n", "oak.md", b"- [elm](elm.md) \xfe\n"),
                 ("longer word", b"- [oak](oak.md) sun; [elm](elm.md) oak-like\n", "oak.md",
-                 b"- [elm](elm.md) oak-like\n")):
+                 b"- [elm](elm.md) oak-like\n"),
+                ("title", b"- [oak](oak.md 'Oak') sun; [elm](elm.md \"Elm (old)\") dry\n", "oak.md",
+                 b"- [elm](elm.md \"Elm (old)\") dry\n")):
             with self.subTest(name):
                 self.assertEqual(self.scope(text, note), (expected, "moved to private\n"))
 
@@ -659,9 +661,24 @@ class IndexLineTest(MemCase):
                 ("two links", b"- [oak](oak.md) sun, [elm](./elm.md#a); [fir](fir.md)\n", "elm.md, fir.md"),
                 ("text before a link", b"- [oak](oak.md) sun; by the [elm](elm.md)\n", "elm.md"),
                 ("backticks", b"- [oak](oak.md) `sun; shade`; [elm](elm.md)\n", "elm.md"),
+                ("external link first", b"- [oak](oak.md) sun; [site](https://x.net/a.md) sun [elm](elm.md)\n",
+                 "elm.md"),
+                ("title", b"- [oak](oak.md) sun, [elm](elm.md \"Elm\")\n", "elm.md"),
+                ("title of the note", b"- [elm](elm.md) by [oak](oak.md \"sun\")\n", "elm.md"),
                 ("named", b"- [oak](oak.md) sun; [elm](elm.md) near the Oak\n", "elm.md")):
             with self.subTest(name):
                 self.assertEqual(self.scope(b"keep\n" + text), (b"keep\n", "moved to private\n" + lost(names)))
+
+    def test_a_line_goes_when_the_note_is_the_second_link_of_a_part(self):
+        out = self.scope(b"- [oak](oak.md) sun; [elm](elm.md), [fir](fir.md) tall\n", "fir.md")
+        self.assertEqual(out, (b"", "moved to private\n" + lost("oak.md, elm.md")))
+
+    def test_a_part_that_also_links_a_file_that_leaves_is_named(self):
+        notes = importlib.import_module("rig.mem.notes")
+        index = self.write("app/MEMORY.md", "- [oak](oak.md) sun; [elm](elm.md) by [t](table.csv)\n")
+        gone = {}
+        notes.drop_notes([Path("oak.md"), Path("table.csv")], index.parent, gone, index.parent)
+        self.assertEqual((index.read_text(), gone), ("", {index: {"elm.md": None}}))
 
     def test_a_line_without_another_note_is_removed_without_a_message(self):
         out = self.scope(b"- [oak](oak.md) sun, see [site](https://x.net/a.md)\n")

@@ -13,9 +13,11 @@ from pathlib import Path
 from rig.errors import RigError
 
 INDEX_NAMES = ("MEMORY.md", "README.md")
-# A link to a note: its text, with one level of brackets, and the path of the note.
-NOTE_LINK = re.compile(rb"\[(?:[^\[\]]|\[[^\[\]]*\])*\]\((?:\./)*([^)#]*\.md)(?:#[^)]*)?\)")
-LINK_TARGET = re.compile(rb"\]\((?:\./)*([^)#]*\.md)(?:#[^)]*)?\)")
+LINK_TEXT = rb"\[(?:[^\[\]]|\[[^\[\]]*\])*"
+NOTE_PATH = rb"((?:(?!://)[^)#])*?\.md)"
+ANCHOR_OR_TITLE = rb"(?:#[^)]*|\s+[\"'(][^)]*)?"
+LINK_TARGET = re.compile(rb"\]\((?:\./)*" + NOTE_PATH + ANCHOR_OR_TITLE + rb"\)")
+NOTE_LINK = re.compile(LINK_TEXT + LINK_TARGET.pattern)
 
 Note = namedtuple("Note", "path name description body scope repo edited")
 
@@ -185,7 +187,7 @@ def move_note(real: str, side: Scope, home, folders, visible: tuple, lost: dict)
     """Move a note of ~/memory to a side. Return False when it is there already.
 
     A note whose scope is not in visible is the same as a note that does not exist.
-    lost takes the other notes of the index lines that go, as in drop_index_lines.
+    lost takes the other notes of the index lines that go, as in drop_notes.
     """
     def seen(path: Path) -> bool:
         return path.is_file() and scope_of(path, home, folders) in visible
@@ -213,7 +215,7 @@ def move_note(real: str, side: Scope, home, folders, visible: tuple, lost: dict)
         raise RigError(f"the {side.value} side already has a note with this name",
                        "rename one of the two notes, then run this again")
     target.parent.mkdir(parents=True, exist_ok=True)
-    drop_index_lines(source, Path(memory, *parts[:3]), lost, home.joinpath("memory", *parts[:3]))
+    drop_notes([Path(*parts[3:])], Path(memory, *parts[:3]), lost, home.joinpath("memory", *parts[:3]))
     os.rename(source, target)
     return True
 
@@ -238,62 +240,61 @@ def write_index(index: Path, lines: list) -> None:
 
 def note_links(text: bytes) -> list:
     """The path of each note that the text links."""
-    return [os.fsdecode(target) for target in LINK_TARGET.findall(text) if b"://" not in target]
+    return [os.fsdecode(target) for target in LINK_TARGET.findall(text)]
 
 
-def without_note(line: bytes, own: str, stem: str) -> bytes | None:
-    """The line without its parts about the note own, or None when rig cannot tell which text is about it.
+def without_notes(line: bytes, own: list, names: list) -> bytes | None:
+    """The line without the parts that leave, or None when rig cannot tell which text is about which note.
 
     A part ends at "; " and links one note. The text before the first link goes too: it can be about any of them.
+    own has the paths of the notes that leave. A part that stays must not hold one of the names.
     """
     body = line.rstrip(b"\r\n")
     marker = re.match(rb"[ \t]*(?:(?:[-*+]|\d+\.)[ \t]+)?", body)[0]
     parts = body[len(marker):].split(b"; ")
-    first = next((link for link in NOTE_LINK.finditer(parts[0]) if b"://" not in link[1]), None)
+    first = NOTE_LINK.search(parts[0])
     if not first or any(len(note_links(part)) != 1 for part in parts) or not all(map(NOTE_LINK.match, parts[1:])):
         return None
     parts[0] = parts[0][first.start():]
-    stay = b"; ".join(part for part in parts if note_links(part) != [own])
-    if re.search(rf"(?<![\w-]){re.escape(stem)}(?![\w-])", stay.decode("utf-8", "surrogateescape"), re.IGNORECASE):
+    stay = b"; ".join(part for part in parts if note_links(part)[0] not in own)
+    text = stay.decode("utf-8", "surrogateescape")
+    if any(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text, re.IGNORECASE) for name in names):
         return None
     return marker + stay + line[len(body):]
 
 
-def drop_index_lines(note: Path, project: Path, lost: dict, place: Path, leaving=()) -> None:
-    """Take a note out of each MEMORY.md of its folder and the folders above, up to project.
+def drop_notes(leaving: list, project: Path, lost: dict, place: Path, skip=()) -> None:
+    """Take notes out of each MEMORY.md of their folders and the folders above, up to project.
 
+    leaving has the paths of the notes from project. An index in skip stays as it is.
     A line that also links another note keeps that one, or goes as a whole. For a line that goes, lost gets the
-    other notes that no line links now, by the path of the index below place. leaving has the paths, from project,
-    of notes that move too: lost does not name them.
+    other notes that no line links now, by the path of the index below place.
     """
-    for folder in note.parents:
-        index = folder / "MEMORY.md"
-        if index.is_file():
-            own = note.relative_to(folder)
-            link = re.compile(rb"\((?:\./)*" + re.escape(os.fsencode(own)) + rb"(?:#[^)]*)?\)")
-            lines = index.read_bytes().splitlines(keepends=True)
-            kept, gone = [], []
-            for line in lines:
-                if not link.search(line):
-                    kept.append(line)
-                    continue
-                others = [name for name in note_links(line) if name != str(own)]
-                if not others:
-                    continue
-                rest = without_note(line, str(own), note.stem)
-                if rest is None:
-                    gone += others
-                else:
-                    kept.append(rest)
-            if kept != lines:
-                write_index(index, kept)
-            apart = {os.path.normpath(project / path).casefold() for path in leaving}
-            names = [name for name in unlisted(index, gone)
-                     if os.path.normpath(folder / name).casefold() not in apart]
-            if names:
-                lost.setdefault(place / index.relative_to(project), {}).update(dict.fromkeys(names))
-        if folder == project:
-            return
+    names = [path.stem for path in leaving if path.name not in INDEX_NAMES]
+    apart = {str(path).casefold() for path in leaving}
+    for folder in dict.fromkeys(parent for path in leaving for parent in path.parents):
+        index = project / folder / "MEMORY.md"
+        if index in skip or not index.is_file():
+            continue
+        own = [str(path.relative_to(folder)) for path in leaving if path.is_relative_to(folder)]
+        paths = b"|".join(re.escape(os.fsencode(path)) for path in own)
+        link = re.compile(rb"\((?:\./)*(?:" + paths + rb")" + ANCHOR_OR_TITLE + rb"\)")
+        lines = index.read_bytes().splitlines(keepends=True)
+        kept, gone = [], []
+        for line in lines:
+            if not link.search(line):
+                kept.append(line)
+                continue
+            others = [name for name in note_links(line) if os.path.normpath(folder / name).casefold() not in apart]
+            rest = without_notes(line, own, names) if others else b""
+            if rest is None:
+                gone += others
+            elif rest:
+                kept.append(rest)
+        if kept != lines:
+            write_index(index, kept)
+        if gone := unlisted(index, gone):
+            lost.setdefault(place / folder / "MEMORY.md", {}).update(dict.fromkeys(gone))
 
 
 def unlisted(index: Path, names) -> list:

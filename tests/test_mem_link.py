@@ -374,6 +374,38 @@ class JoinedLineTest(LinkTools, MemCase):
         self.index("- [s](secret.md) hush, [h](hidden.md) mum; [elm](elm.md)\n")
         self.assertEqual(self.linked(), ("", self.lost("elm.md")))
 
+    def test_a_part_that_names_another_private_note_is_unclear(self):
+        self.memory("hidden.md", "h\n")
+        self.index("- [s](secret.md) hush; [elm](elm.md) near hidden\n")
+        self.assertEqual(self.linked(), ("", self.lost("elm.md")))
+
+    def test_a_part_that_links_another_private_note_with_a_title_is_unclear(self):
+        self.memory("hidden.md", "h\n")
+        self.index('- [s](secret.md) hush; [elm](elm.md) by [h](hidden.md "mum")\n')
+        self.assertEqual(self.linked(), ("", self.lost("elm.md")))
+
+    def private_sub(self):
+        """A subfolder that is private with its index. Return the text of that index."""
+        self.folder_list(FOLDERS + f"private {self.folder()}/sub\n")
+        self.memory("sub/secret.md", "s\n")
+        text = "- [s](secret.md) hush, [top](../top.md)\n"
+        self.memory("sub/MEMORY.md", text)
+        return text
+
+    def test_an_index_that_goes_private_keeps_its_lines(self):
+        text = self.private_sub()
+        self.assertEqual(self.run_link("link").stdout, "")
+        self.assertEqual((self.moved("Developer-app", "private") / "sub/MEMORY.md").read_text(), text)
+        self.assertFalse((self.moved("Developer-app") / "sub/MEMORY.md").exists())
+
+    def test_the_shared_copy_of_an_index_that_goes_private_loses_the_note(self):
+        text = self.private_sub()
+        shared = self.write("memory/shared/projects/Developer-app/sub/MEMORY.md",
+                            "- [s](secret.md) hush, [elm](elm.md)\n")
+        out = self.run_link("link").stdout
+        self.assertEqual((shared.read_text(), out), ("", self.lost("elm.md").replace("/MEMORY", "/sub/MEMORY")))
+        self.assertEqual((self.moved("Developer-app", "private") / "sub/MEMORY.md").read_text(), text)
+
     def test_two_copies_that_lose_one_note_name_the_index_once(self):
         self.target("- [s](secret.md) hush, [elm](elm.md)\n")
         self.index("- [s](secret.md) hush and [elm](elm.md)\n")
@@ -402,6 +434,7 @@ class StartHookTest(LinkTools, HookCase):
         self.assertEqual(self.start(env={"RIG_MEM_HOME": str(self.home)}), "")
         self.assertEqual((self.folder().is_symlink(), files(self.folder())), (True, {"MEMORY.md": ""}))
         self.assertEqual(self.errors(), [])
+
     def test_start_hook_works_with_a_link_of_a_folder_that_is_no_longer_shared(self):
         self.write("memory/profile.md", "I like short answers.\n")
         self.memory("n.md", "x\n")

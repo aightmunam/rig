@@ -10,8 +10,8 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from rig.errors import RigError
-from rig.mem.notes import (INDEX_NAMES, Scope, below, claude_name, drop_index_lines, lost_lines, scope_of,
-                           shared_project, write_index)
+from rig.mem.notes import (INDEX_NAMES, Scope, below, claude_name, drop_notes, lost_lines, scope_of, shared_project,
+                           write_index)
 from rig.mem.state import state_dir
 
 HOME_PROJECT = "_home"
@@ -152,7 +152,7 @@ def remove_empty(folder: Path) -> None:
 def link_folder(home: Path, move: Move, lost: dict) -> list:
     """Link one note folder. Return the (source, target) pairs that stay where they are.
 
-    lost takes the other notes of the index lines that go, as in drop_index_lines.
+    lost takes the other notes of the index lines that go, as in drop_notes.
     """
     target, private = (projects_dir(home, side) / move.project for side in (move.side, Scope.PRIVATE))
     fresh = bool(move.files) and not os.path.lexists(target)
@@ -162,9 +162,8 @@ def link_folder(home: Path, move: Move, lost: dict) -> list:
     if kept:
         return kept
     leaving = [path.relative_to(move.folder) for path in move.apart]
-    for path in leaving:
-        for project in (move.folder, target):
-            drop_index_lines(project / path, project, lost, target, leaving)
+    for project in (move.folder, target):
+        drop_notes(leaving, project, lost, target, skip=move.apart)
     kept = move_files(apart) or ([] if fresh else move_files(rest))
     if kept:
         return kept
