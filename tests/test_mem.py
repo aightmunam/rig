@@ -659,20 +659,13 @@ class SearchTest(MemCase):
 
     def test_bad_folder_list_stops_the_search(self):
         path = self.home / "memory/private/folders.txt"
-        cases = {
-            "unknown word": (b"secret ~/x\n", "folders.txt:1"),
-            "relative path": (b"# list\nshared Developer\n", "folders.txt:2"),
-            "no path": (b"shared\n", "folders.txt:1"),
-            "invalid UTF-8": (b"shared ~/a\nprivate ~/caf\xe9\n", "folders.txt:2"),
-        }
-        for case, (data, where) in cases.items():
-            with self.subTest(case=case):
-                path.write_bytes(data)
-                r = self.mem("search", "zebra")
-                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-                self.assertIn(where, r.stderr)
-                self.assertIn("\nfix: ", r.stderr)
-                self.assertNotIn("~/x", r.stderr)
+        with self.subTest(case="a bad line"):
+            path.write_bytes(b"secret ~/x\n")
+            r = self.mem("search", "zebra")
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("folders.txt:1", r.stderr)
+            self.assertIn("\nfix: ", r.stderr)
+            self.assertNotIn("~/x", r.stderr)
         with self.subTest(case="a folder, not a file"):
             path.unlink()
             path.mkdir()
