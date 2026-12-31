@@ -527,7 +527,7 @@ class CommandTest(EvalCase):
             ],
         )
 
-    def test_run_names_the_notes_that_are_newer_than_their_prompt(self):
+    def test_run_names_the_notes_that_are_newer_or_edited_after_their_prompt(self):
         reload = self.note("reload", "A dashboard reload kills the active runs.")
         self.put("notes", *listed(reload))
         self.put(
@@ -545,7 +545,10 @@ class CommandTest(EvalCase):
         )
         self.label("tune")
         self.run_eval("run", "tune")
-        self.assertEqual([row.get("newer") for row in self.read("tune-run")], [[reload], []])
+        self.assertEqual(
+            [(row["newer"], row["edited"]) for row in self.read("tune-run")],
+            [([reload], [reload]), ([], [])],
+        )
 
     def test_a_label_path_that_is_not_in_the_note_list_is_a_setup_error(self):
         self.assert_setup_error(
@@ -758,27 +761,6 @@ class CommandTest(EvalCase):
             "\ntune: 1 of 3 useful notes are repeats in their session, ",
             self.run_eval("score", "tune")[1],
         )
-
-    def test_run_names_the_notes_that_were_edited_after_their_prompt(self):
-        reload = self.note("reload", "A dashboard reload kills the active runs.")
-        os.utime(reload, (1790000000, 1790000000))
-        self.put("notes", *listed(reload))
-        self.put(
-            "tune",
-            asked(
-                "p0",
-                "Why did the dashboard reload kill my active runs?",
-                time="2026-09-21T14:13:19+00:00",
-            ),
-            asked(
-                "p1",
-                "Why did the dashboard reload kill my active runs?",
-                time="2026-09-21T14:13:21+00:00",
-            ),
-        )
-        self.label("tune")
-        self.run_eval("run", "tune")
-        self.assertEqual([row.get("edited") for row in self.read("tune-run")], [[reload], []])
 
     def test_a_result_of_other_labels_is_a_setup_error(self):
         note = self.note("reload", "A dashboard reload kills the active runs.")
