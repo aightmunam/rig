@@ -422,32 +422,12 @@ def sync(s: Settings, message: str | None) -> SyncState:
         return record(
             s,
             read_state(s),
-            SyncState(
-                time=now(),
-                ok=False,
-                exit_code=1,
-                step=Step.LOCK.value,
-                error=f"not a git repo: {s.repo / '.git'} is missing",
-                head=None,
-                pushed=None,
-                committed=False,
-                conflicts=[],
-                alerted=False,
-            ),
+            failed(Step.LOCK, f"not a git repo: {s.repo / '.git'} is missing"),
         )
     with open(s.repo / ".git" / "rig-sync.lock", "a") as lock:
         if not acquire(lock, s.lock_wait):
-            state = SyncState(
-                time=now(),
-                ok=False,
-                exit_code=EX_TEMPFAIL,
-                step=Step.LOCK.value,
-                error=f"lock wait timed out after {s.lock_wait:g} s",
-                head=None,
-                pushed=None,
-                committed=False,
-                conflicts=[],
-                alerted=False,
+            state = failed(
+                Step.LOCK, f"lock wait timed out after {s.lock_wait:g} s", exit_code=EX_TEMPFAIL
             )
             append_log(s, state)
             return state
@@ -480,7 +460,13 @@ def sync(s: Settings, message: str | None) -> SyncState:
                 if isinstance(e, SyncFailed)
                 else (Step.RECOVER, str(e), [])
             )
-            new = failed(step, error, s, committed, conflicts + copies)
+            new = failed(
+                step,
+                error,
+                head=head_or_none(s.repo),
+                committed=committed,
+                conflicts=conflicts + copies,
+            )
         return record(s, prev, new)
 
 
@@ -546,17 +532,24 @@ def push_with_retry(s: Settings, branch: str) -> list[str]:
     return copies
 
 
-def failed(step: Step, error: str, s: Settings, committed: bool, conflicts: list[str]) -> SyncState:
+def failed(
+    step: Step,
+    error: str,
+    exit_code: int = 1,
+    head: str | None = None,
+    committed: bool = False,
+    conflicts: list[str] | None = None,
+) -> SyncState:
     return SyncState(
         time=now(),
         ok=False,
-        exit_code=1,
+        exit_code=exit_code,
         step=step.value,
         error=error,
-        head=head_or_none(s.repo),
+        head=head,
         pushed=None,
         committed=committed,
-        conflicts=conflicts,
+        conflicts=conflicts or [],
         alerted=False,
     )
 
