@@ -183,14 +183,14 @@ PYTHONPATH=src python3 -m rig --help
 Run the tests:
 
 ```sh
-python3 -m unittest discover -s tests -t . -v
+python3 -m tests.parallel
 ```
 
 To run the tests against a Nix build, build it and set `RIG_BIN`:
 
 ```sh
 nix build
-RIG_BIN=$PWD/result/bin/rig python3 -m unittest discover -s tests -t . -v
+RIG_BIN=$PWD/result/bin/rig python3 -m tests.parallel
 ```
 
 ## Contributing

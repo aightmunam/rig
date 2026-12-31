@@ -11,12 +11,20 @@ The `verify` skill (`.claude/skills/verify`, a link to `~/.agents/verify/rig`) d
 
 ## Run the tests
 
-1. Run the full suite: `python3 -m unittest discover -s tests -t . -v`.
-2. Run one file: `python3 -m unittest tests.test_rig -v`.
+1. Run the full suite in parallel: `python3 -m tests.parallel`. Add `-j N` to set the number of processes, and `--slowest N` to list the slowest tests.
+2. Run one file: `python3 -m tests.parallel tests.test_rig`. `python3 -m unittest` also works, and runs one test at a time.
 3. To test a nix build, run `nix build`, then set `RIG_BIN=$PWD/result/bin/rig` before step 1.
 
 The tests set `RIG_VERIFY_DIR` and `RIG_CACHE_DIR` to temp dirs, and `RIG_DOCKER` to `tests/fixtures/rig/fake-docker`.
+Each test process claims its own block of ports. Write 18999 (app) and 18998 (db) in a `rig.toml`, and pass it through `use_claimed_ports`.
 Keep this isolation in each new test. A test must not touch `~/.agents/verify`, `~/.cache/rig`, `~/thoughts` or the real Docker.
+
+### Add a test
+
+- `rig up` starts git, lsof and an app, so one run costs seconds. Add an assert to an existing `test_..._from_up_to_cleanup` test before you add a new run.
+- Test a `rig check` problem in-process: add a case to `test_check_names_the_one_problem`.
+- Do not repeat an error case with `--json`. `main()` prints all errors, and `test_json_error_has_fix` tests that.
+- Make a fake hang 30 s or longer, and assert `HANG_LIMIT`. A limit of 1 or 2 s fails on a busy machine.
 
 ## Run ruff and mypy
 
@@ -37,6 +45,7 @@ Fix a type error in the code. Do not add `cast` or `# type: ignore` to hide it.
 | `src/rig/thoughts.py` | `rig thoughts`. `main()` in `cli.py` loads it only for that command. |
 | `tests/test_rig.py` | Tests for the modules of `src/rig/` except `thoughts.py`. |
 | `tests/test_thoughts.py` | Tests for `src/rig/thoughts.py`. |
+| `tests/parallel.py` | The test runner: one process for each CPU, one task for each test. |
 | `tests/fixtures/rig/` | The `demo` config and the `fake-docker` script. |
 | `docs/` | Long reference pages. The README links to each page. |
 
