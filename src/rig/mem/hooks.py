@@ -101,6 +101,12 @@ def check_call(call: Call) -> dict:
     return {"permissionDecision": "deny", "permissionDecisionReason": reason} if reason else {}
 
 
+def link_new_notes(home: Path, folders) -> None:
+    from rig.mem.link import link_all
+
+    link_all(home, folders)
+
+
 def adds_context(handler):
     return lambda call: {"additionalContext": text} if (text := handler(call)) else {}
 
@@ -128,6 +134,8 @@ def run_hook(word: str, cli: str, stdin: str, later: list) -> str:
     log["ms"] = round((time.monotonic() - began) * 1000)
     if log["event"] != "guard":
         later.append(lambda: log_event(home, cli, log))
+    if word == "start" and cli == "claude":
+        later.append(lambda: link_new_notes(home, folders))
     return json.dumps({"hookSpecificOutput": {"hookEventName": event, **answer}}) if answer else ""
 
 
@@ -149,6 +157,7 @@ def hook(argv: list) -> int:
     word = argv[0] if argv else ""
     cli = argv[2] if argv[1:2] == ["--cli"] and len(argv) == 3 else ""
     later = []
+    deadline = time.monotonic() + TIME_LIMIT
     try:
         signal.signal(signal.SIGALRM, time_out)
         signal.setitimer(signal.ITIMER_REAL, TIME_LIMIT)
@@ -158,8 +167,12 @@ def hook(argv: list) -> int:
             signal.setitimer(signal.ITIMER_REAL, 0)
         if output:
             print_now(output)
-        for act in later:
-            act()
+        signal.setitimer(signal.ITIMER_REAL, max(deadline - time.monotonic(), 0.001))
+        try:
+            for act in later:
+                act()
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
     except Exception as e:
         log_event(mem_home(), cli, {"event": word if word in HANDLERS else "unknown", "error": type(e).__name__})
     return 0

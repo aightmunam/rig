@@ -1,0 +1,238 @@
+"""Tests for rig mem sync. Each test runs on a temporary home and a local bare repo."""
+import importlib
+import os
+import shutil
+import unittest
+from unittest import mock
+
+from tests.test_mem import MemCase
+from tests.test_thoughts import Remote, git
+
+SHARED = [".gitignore", "profile.md", "shared/projects/a/n.md"]
+
+
+class SyncCase(MemCase):
+    def setUp(self):
+        super().setUp()
+        root = self.home.parent
+        calls = root / "notify.txt"
+        fake = root / "bin" / "osascript"
+        fake.parent.mkdir()
+        fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{calls}"\n')
+        fake.chmod(0o755)
+        config = root / "gitconfig"
+        config.write_text("[user]\nname = t\nemail = t@t\n[commit]\ngpgsign = false\n")
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "RIG_"))}
+        clean.update(HOME=str(self.home), RIG_MEM_HOME=str(self.home), GIT_CONFIG_GLOBAL=str(config),
+                     GIT_CONFIG_NOSYSTEM="1", PATH=f"{fake.parent}{os.pathsep}{clean['PATH']}")
+        if "RIG_BIN" in os.environ:
+            clean["RIG_BIN"] = os.environ["RIG_BIN"]
+        patch = mock.patch.dict(os.environ, clean, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.notified = calls
+        self.memory_repo = self.home / "memory"
+
+    def repo(self, ignore="private/\n"):
+        """Make ~/memory a clone of a new bare repo, with one note on the shared side."""
+        remote = Remote(self.home.parent / f"git{len(list(self.home.parent.glob('git*')))}")
+        git(self.memory_repo, "init", "-q", "-b", "master")
+        git(self.memory_repo, "remote", "add", "origin", str(remote.bare))
+        git(self.memory_repo, "fetch", "-q", "origin")
+        git(self.memory_repo, "reset", "-q", "origin/master")
+        self.write("memory/.gitignore", ignore)
+        self.write("memory/profile.md", "I like short answers.\n")
+        self.write("memory/shared/projects/a/n.md", "A note.\n")
+        return remote.bare
+
+    def run_sync(self, *args, code=0):
+        r = self.mem("sync", *args, mem_home=self.home)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return r
+
+    def pushed(self, bare):
+        return git(bare, "ls-tree", "-r", "--name-only", "master").splitlines()
+
+    def commit(self, message="by hand"):
+        git(self.memory_repo, "add", "-A")
+        git(self.memory_repo, "commit", "-q", "-m", message)
+
+
+class SyncTest(SyncCase):
+    def test_sync_pushes_the_shared_side(self):
+        bare = self.repo()
+        self.run_sync("-m", "My notes")
+        self.assertEqual(self.pushed(bare), SHARED)
+        self.assertEqual(git(bare, "log", "-1", "--format=%s", "master"), "My notes")
+
+    def refused(self, bare, name):
+        remote, local = git(bare, "rev-parse", "master"), git(self.memory_repo, "rev-list", "--all", "--count")
+        r = self.run_sync(code=2)
+        self.assertEqual(git(bare, "rev-parse", "master"), remote)
+        self.assertEqual(git(self.memory_repo, "rev-list", "--all", "--count"), local)
+        self.assertNotIn(name, r.stdout + r.stderr + self.notified.read_text())
+        self.assertRegex(r.stderr, r"paths outside the shared side: [1-9]")
+
+    def test_sync_refuses_a_path_outside_the_shared_side(self):
+        bare = self.repo(ignore="")
+        self.refused(bare, "folders.txt")
+
+    def test_sync_refuses_each_form_of_a_private_path(self):
+        def untracked(repo):
+            self.write("memory/secretname.md", "x\n")
+
+        def odd_name(repo):
+            self.write('memory/secretname\n"shared/x.md', "x\n")
+
+        def staged(repo):
+            untracked(repo)
+            git(repo, "add", "-A")
+
+        def beside_shared(repo):
+            self.write("memory/shared-secretname.md", "x\n")
+
+        def link(repo):
+            self.link("memory/shared/secretname", self.home / "memory/private/folders.txt")
+
+        def committed_link(repo):
+            link(repo)
+            self.commit()
+
+        def removed_link(repo):
+            committed_link(repo)
+            (repo / "shared/secretname").unlink()
+            self.commit()
+
+        def nested_repo(repo):
+            self.write("memory/shared/secretname/x.md", "x\n")
+            git(repo / "shared/secretname", "init", "-q")
+            git(repo / "shared/secretname", "add", "-A")
+            git(repo / "shared/secretname", "commit", "-q", "-m", "x")
+
+        def committed_nested_repo(repo):
+            nested_repo(repo)
+            self.commit()
+
+        def unpushed_commit(repo):
+            untracked(repo)
+            self.commit()
+
+        def removed_again(repo):
+            unpushed_commit(repo)
+            (repo / "secretname.md").unlink()
+            self.commit()
+
+        def in_a_merge(repo):
+            git(repo, "checkout", "-q", "-b", "side")
+            self.commit()
+            git(repo, "checkout", "-q", "-b", "other", "origin/master")
+            git(repo, "merge", "-q", "--no-ff", "--no-commit", "side")
+            untracked(repo)
+            self.commit("merge")
+            (repo / "secretname.md").unlink()
+            self.commit()
+            git(repo, "branch", "-q", "-M", "master")
+
+        for form in (untracked, odd_name, staged, beside_shared, link, committed_link, removed_link, nested_repo,
+                     committed_nested_repo, unpushed_commit, removed_again, in_a_merge):
+            with self.subTest(form.__name__):
+                bare = self.repo()
+                form(self.memory_repo)
+                self.refused(bare, "secretname")
+            self.reset()
+
+    def reset(self):
+        for name in (".git", "shared"):
+            shutil.rmtree(self.memory_repo / name, ignore_errors=True)
+        for path in self.memory_repo.glob("*secretname*"):
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+
+    def test_sync_refuses_an_unpushed_commit_with_a_private_path(self):
+        bare = self.repo()
+        self.write("memory/secretname.md", "x\n")
+        self.commit()
+        self.refused(bare, "secretname")
+
+    def test_sync_refuses_a_tracked_path_that_is_already_pushed(self):
+        bare = self.repo()
+        self.write("memory/secretname.md", "x\n")
+        self.commit()
+        git(self.memory_repo, "push", "-q", "origin", "HEAD:master")
+        self.refused(bare, "secretname")
+
+    def test_sync_checks_all_commits_without_a_remote_branch(self):
+        self.repo()
+        empty = self.home.parent / "empty.git"
+        git(self.home.parent, "init", "-q", "--bare", str(empty))
+        git(self.memory_repo, "remote", "set-url", "origin", str(empty))
+        git(self.memory_repo, "update-ref", "-d", "refs/remotes/origin/master")
+        self.write("memory/secretname.md", "x\n")
+        self.commit()
+        (self.memory_repo / "secretname.md").unlink()
+        self.commit()
+        self.run_sync(code=2)
+        self.assertEqual(git(empty, "for-each-ref"), "")
+
+    def test_sync_checks_again_after_its_commit(self):
+        bare = self.repo()
+        thoughts = importlib.import_module("rig.thoughts")
+        sync = importlib.import_module("rig.mem.sync")
+        real = thoughts.commit_all
+        head = git(bare, "rev-parse", "master")
+
+        def commit_all(s, message):
+            self.write("memory/secretname.md", "x\n")
+            return real(s, message)
+
+        with mock.patch.object(thoughts, "commit_all", commit_all), mock.patch("sys.stderr"):
+            self.assertEqual(sync.sync_shared(self.home, None), 2)
+        self.assertEqual(git(bare, "rev-parse", "master"), head)
+
+    def test_sync_keeps_its_own_state(self):
+        self.repo()
+        self.run_sync()
+        self.assertEqual(list(self.home.rglob("thoughts-sync.json")),
+                         [self.home / ".local/state/rig/mem/sync/thoughts-sync.json"])
+
+    def test_failed_sync_notifies_as_rig_mem(self):
+        self.repo()
+        git(self.memory_repo, "remote", "set-url", "origin", str(self.home / "gone.git"))
+        self.run_sync(code=1)
+        self.assertIn('with title "rig mem"', self.notified.read_text())
+
+    def test_sync_without_a_remote_does_nothing(self):
+        git(self.memory_repo, "init", "-q", "-b", "master")
+        self.write("memory/secretname.md", "x\n")
+        self.assertEqual(self.run_sync().stdout, "no remote\n")
+        self.assertEqual(git(self.memory_repo, "rev-list", "--all", "--count"), "0")
+
+    def test_sync_without_a_git_repo_is_refused(self):
+        self.assertIn("fix:", self.run_sync(code=2).stderr)
+
+    def test_status_shows_the_last_sync(self):
+        def last():
+            lines = self.mem("status", mem_home=self.home).stdout.splitlines()
+            return [line for line in lines if line.startswith("last sync:")]
+
+        self.assertEqual(last(), ["last sync: never"])
+        self.repo()
+        self.run_sync()
+        self.assertRegex(last()[0], r"^last sync: \d{4}-.* ok$")
+        self.write("memory/secretname.md", "x\n")
+        self.run_sync(code=2)
+        self.assertRegex(last()[0], r"^last sync: \d{4}-.* failed at commit$")
+
+
+class ScopeTest(SyncCase):
+    def test_scope_to_private_warns_about_history(self):
+        self.repo()
+        note = self.write("memory/shared/projects/a/n.md", "A note.\n")
+        self.run_sync()
+        out = self.mem("scope", str(note), "private", mem_home=self.home).stdout
+        self.assertIn("git history", out)
+        moved = self.home / "memory/private/projects/a/n.md"
+        self.assertNotIn("git history", self.mem("scope", str(moved), "shared", mem_home=self.home).stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

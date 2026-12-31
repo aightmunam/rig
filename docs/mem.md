@@ -3,6 +3,14 @@
 `rig mem` searches and checks the notes of your agents and the pages of `~/thoughts`.
 Its hooks give an agent your profile and the notes that fit a prompt, and deny a tool call that names a private path in a work folder.
 The folder that you run it from decides which notes it shows.
+It can also keep the notes of Claude in `~/memory` and sync the shared ones with a private repo of yours.
+
+## Set up
+
+1. Write [the folder list](#the-folder-list) and [the profile](#the-profile).
+2. Run [`rig mem install`](#install-the-hooks) to add the hooks to your agent CLIs.
+3. Run [`rig mem link`](#link-the-notes-of-claude) to move the notes of Claude to `~/memory`.
+4. To keep the shared notes on another machine too, [set up the sync](#sync-the-shared-side).
 
 ## Commands
 
@@ -11,15 +19,21 @@ The folder that you run it from decides which notes it shows.
 | `rig mem search [-n N] <words>...` | Prints two ranked lists, `Memories` and `Thoughts`, with at most `N` results each (default 5). A file matches when its name or its text holds any of the words. |
 | `rig mem check` | Lists each note that names a missing `~/` path or that no `MEMORY.md` of its project lists. Lists each page of `~/thoughts/global/*/page-map.md` that was edited after its "Checked" date. It changes nothing. |
 | `rig mem scope <note> shared\|private` | Moves a note between `~/memory/shared/projects/<project>/` and `~/memory/private/projects/<project>/`. It removes the line of the note from each `MEMORY.md` of the project that the note leaves. |
-| `rig mem status` | Shows the state of the folder list and of the profile, and what the hooks did. It names no path and no note. |
+| `rig mem install [--check] [claude\|codex\|gemini ...]` | Adds the hooks to the config of the agent CLIs. See [Install the hooks](#install-the-hooks). |
+| `rig mem uninstall` | Removes those hooks. |
+| `rig mem link [--dry-run]` | Moves the note folders of Claude to `~/memory` and leaves links. See [Link the notes of Claude](#link-the-notes-of-claude). |
+| `rig mem unlink` | Puts the note folders of Claude back. |
+| `rig mem sync [-m <message>]` | Pushes and pulls the shared side of `~/memory`. See [Sync the shared side](#sync-the-shared-side). |
+| `rig mem status` | Shows the state of the folder list, the profile, the links, the sync and the hooks, and what the hooks did. It names no path and no note. |
 | `rig mem hook start\|prompt\|compact --cli claude\|codex\|gemini` | Answers one hook of an agent CLI. See [Hooks](#hooks). |
 | `rig mem hook guard --cli claude\|codex` | Answers the hook that runs before a tool call. See [The guard](#the-guard). |
 
 Exit codes:
 
 - `0`: a result, a finished check, or a note on the wanted side.
-- `1`: `search` found nothing, or `scope` found no such note.
-- `2`: wrong usage, a bad folder list, a note that `scope` cannot move, or a page that `check` could not read.
+- `1`: `search` found nothing, `scope` found no such note, `install --check` found a hook that is not in order, or a `git` step of `sync` failed.
+- `2`: wrong usage, a bad folder list, a note that `scope` or `link` cannot move, a page that `check` could not read, a config that `install` cannot change, or a `sync` that is refused.
+- `75`: `sync` waited too long for another sync.
 
 `status` and `hook` always exit with `0`.
 
@@ -94,6 +108,100 @@ The name `-home-me-code-diary-tools` can stand for `~/code/diary-tools`, `~/code
 When a name fits a `private` or `scratch` path and also a `shared` path, `rig mem` takes it as private.
 So a shared project whose name starts with the name of a private folder, plus `-`, counts as private.
 
+## Install the hooks
+
+```sh
+rig mem install           # all three CLIs
+rig mem install codex     # one CLI
+rig mem install --check   # change nothing, and list what is not in order
+rig mem uninstall         # remove the hooks from all three
+```
+
+| CLI | File | Events |
+|---|---|---|
+| Claude | `~/.claude/settings.json` | `SessionStart`, `UserPromptSubmit`, `PreToolUse` |
+| Codex | `~/.codex/hooks.json` | `SessionStart`, `UserPromptSubmit`, `PreToolUse` |
+| Gemini | `~/.gemini/settings.json` | `SessionStart`, `BeforeAgent`, `PreCompress` |
+
+Each hook runs `"$HOME/.nix-profile/bin/rig" mem hook <word> --cli <name> || true`.
+If your `rig` is at another place, set `RIG_MEM_BIN` to its full path. The file must have the name `rig`.
+`install` first checks that this `rig` has a `mem` command.
+
+`install` keeps your other hooks where they are and adds its own after them.
+A second run changes nothing. A run after an update of a hook replaces that hook where it is.
+Before it changes a file, it saves a copy as `<file>.before-mem-<date>-<time>`.
+When the file is a link, it writes the file that the link leads to.
+
+Codex runs a new hook only after you trust it. Start `codex` and trust the hooks in `/hooks`.
+Until then, `install --check` and `status` say `not trusted`. They see that Codex has a trust entry for the place of the hook, not that the entry fits the current command.
+
+`install --check` prints one line for each hook that is not in order, for example `codex PreToolUse: missing`.
+The words are `missing`, `changed` and `not trusted`.
+
+`uninstall` removes only the hooks of `rig mem`.
+Codex stores trust by the position of a hook, so `uninstall` moves no hook of another tool.
+When another hook or group comes after ours, a hook that runs `true` or an empty group stays in our place.
+
+## Link the notes of Claude
+
+```sh
+rig mem link --dry-run    # count the notes of each project, and change nothing
+rig mem link
+rig mem unlink
+```
+
+`link` moves each note folder of Claude to `~/memory/shared/projects/<project>/` or `~/memory/private/projects/<project>/`, and puts a link in its old place.
+Claude then reads and writes the same notes through the link.
+
+- A project is shared when the [scope rules](#scope-of-a-note) say so for its note folder. A note with its own `private` line goes to the private side, also in a shared project.
+- The project name is the Claude folder name without the part for your home folder. The notes of sessions in `~` itself go to `_home`.
+- A folder with no note, and a folder with an `exclude` path, stay where they are.
+- When the target folder exists, `link` merges the two. It never writes over a file: when two different files have one name, it keeps both where they are, says so and exits with `2`.
+- With no folder list, `link` does nothing.
+
+After the install, the start of each Claude session links the note folders of new projects.
+
+A note of a private project is then below `~/memory/private`.
+In a folder that sees shared notes only, [the guard](#the-guard) denies a tool call that names it, also from the project that wrote it.
+
+`unlink` puts a real folder with the notes of both sides in the place of each link.
+There, the rules see a note by its Claude folder again, so a note that you moved with `scope` can change its side.
+The next Claude session links the folders again, unless you run `uninstall` first.
+
+## Sync the shared side
+
+`sync` is for a `~/memory` that is a git repo with a private remote. It syncs these paths only:
+
+- `.gitignore`
+- `profile.md`
+- `shared/`
+
+Set it up one time. Check first that the remote repo is private.
+
+```sh
+git init ~/memory
+printf 'private/\n' > ~/memory/.gitignore
+cd ~/memory
+git add .gitignore profile.md shared
+git commit -m "Start the notes"
+git remote add origin <url>
+git push -u origin HEAD
+```
+
+Then run `rig mem sync`, for example each hour. It commits, fetches, merges and pushes like [`rig thoughts sync`](thoughts.md), with its own lock, state and log in `~/.local/state/rig/mem/sync/`.
+With no remote, it prints `no remote` and does nothing.
+
+`sync` refuses with exit code `2` when a tracked, changed, new or not yet pushed path is not in the list above.
+A link and a git repo inside `shared/` are refused too.
+It checks before its commit and again before each push. The error gives the count of bad paths, and no name.
+
+To repair, look at `git -C ~/memory status` and `git -C ~/memory log --stat @{upstream}..`.
+Move each bad path out of the repo. A commit that was not pushed still holds it, so also run `git -C ~/memory reset --soft @{upstream}`.
+
+A conflict in `profile.md` or `.gitignore` leaves a `.conflict` copy next to the file. That name is not in the list, so merge the two texts and delete the copy.
+
+A note that you move to the private side with `scope` leaves the shared side, but stays in the git history of the remote.
+
 ## Hooks
 
 An agent CLI runs `rig mem hook <word> --cli <name>` and gives it the hook data as JSON on stdin.
@@ -101,7 +209,7 @@ The hook reads `cwd`, `session_id` and `hook_event_name` from it.
 
 | Word | What it does |
 |---|---|
-| `start` | Prints [the profile](#the-profile) when `source` is `startup`, `clear` or `compact`. With `compact`, the session can get each note again. It removes the data of sessions that are more than 30 days old. |
+| `start` | Prints [the profile](#the-profile) when `source` is `startup`, `clear` or `compact`. With `compact`, the session can get each note again. It removes the data of sessions that are more than 30 days old. For Claude, it then [links the note folders](#link-the-notes-of-claude) of new projects. |
 | `prompt` | Reads `prompt` and prints at most 3 notes that fit it. |
 | `compact` | Prints nothing. The session can get each note again. |
 | `guard` | Runs before a tool call, for Claude and Codex. It [denies a private path](#the-guard) and logs each opened note. |
@@ -112,7 +220,7 @@ It exits with `0` also after a failure, and it stops after 1 second.
 A folder list that cannot be read makes each hook print nothing, so `guard` then allows each call.
 
 Set `RIG_MEM_OFF=1` to turn off the profile and the recall of notes. With no value or an empty value they are on.
-The hooks still remove old session data, and a session can still get each note again after a compaction.
+The hooks still remove old session data and link new note folders, and a session can still get each note again after a compaction.
 `guard` stays on: it still denies and still logs each opened note.
 Set `RIG_MEM_HOME` to a folder to use it in place of your home folder.
 
@@ -174,9 +282,16 @@ gemini: opened notes are not counted, it has no guard
 claude: last recall 2026-05-01 09:30, 2 notes; last error none
 codex: last recall never; last error none
 gemini: last recall never; last error none
+notes outside ~/memory: 0
+last sync: 2026-05-01T07:00:00+00:00 ok
+claude hooks: installed
+codex hooks: not trusted
+gemini hooks: installed
 ```
 
 `folder list` is `ok`, `missing` or `bad`. The counts are of shared notes only.
+`last sync` is `never`, or the time with `ok` or `failed at <step>`.
+The hooks of a CLI are `installed`, `missing`, `changed`, `not trusted` or `cannot be read`.
 
 ## State and logs
 

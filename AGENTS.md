@@ -1,7 +1,7 @@
 # rig agent guide
 
-rig is a personal dev toolbox in Python. `rig up` and the other run commands start and drive one scratch instance of an app. `rig thoughts` syncs the `~/thoughts` notes repo.
-Read [README.md](README.md) for the commands, lanes and install. Read [docs/thoughts.md](docs/thoughts.md) for `rig thoughts`.
+rig is a personal dev toolbox in Python. `rig up` and the other run commands start and drive one scratch instance of an app. `rig thoughts` syncs the `~/thoughts` notes repo. `rig mem` keeps the notes of your agents.
+Read [README.md](README.md) for the commands, lanes and install. Read [docs/thoughts.md](docs/thoughts.md) for `rig thoughts` and [docs/mem.md](docs/mem.md) for `rig mem`.
 
 ## Run the code of this checkout
 
@@ -55,8 +55,14 @@ When `complexipy` fails, make the function simpler:
 |---|---|
 | `src/rig/__init__.py` | The entry point: the package docstring and `cli`. |
 | `src/rig/thoughts.py` | `rig thoughts`. `main()` in `cli.py` loads it only for that command. |
-| `tests/test_rig.py` | Tests for the modules of `src/rig/` except `thoughts.py`. |
+| `src/rig/mem/` | `rig mem`. `main()` in `cli.py` loads it only for that command. |
+| `tools/` | Scripts that a developer runs by hand: `mem_eval.py` measures the recall, and `mem_probe.py` proves that hook text reaches a model. |
+| `tests/test_rig.py`, `tests/test_rig_start.py` | Tests for the modules of `src/rig/` except `thoughts.py` and `mem/`. |
 | `tests/test_thoughts.py` | Tests for `src/rig/thoughts.py`. |
+| `tests/test_mem.py` | Tests for the search, check and scope commands and the scope rules of `rig mem`. |
+| `tests/test_mem_hooks.py`, `tests/test_mem_guard.py` | Tests for the hooks and the guard. |
+| `tests/test_mem_install.py`, `tests/test_mem_link.py`, `tests/test_mem_sync.py` | Tests for `rig mem install`, `link` and `sync`. |
+| `tests/test_mem_eval.py`, `tests/test_mem_probe.py` | Tests for the scripts in `tools/`. |
 | `tests/parallel.py` | The test runner: one process for each CPU, one task for each test. |
 | `tests/fixtures/rig/` | The `demo` config and the `fake-docker` script. |
 | `docs/` | Long reference pages. The README links to each page. |
@@ -82,6 +88,22 @@ The modules of `src/rig/`, in import order:
 
 A module imports only from modules earlier in this list.
 The modules of `domain/` hold rules only. They do no I/O: no files, processes, sockets, clock or environment. A test checks their imports.
+
+The modules of `src/rig/mem/`, in import order:
+
+1. `state.py`: the session data and the logs of the hooks, and the text of `status`.
+2. `notes.py`: the notes, their scope, and the move of a note.
+3. `recall.py`: the notes that fit a prompt.
+4. `access.py`: the folder list and which folder sees which notes.
+5. `cli.py`: the parser and the commands of `rig mem`.
+6. `guard.py`: the check of a tool call.
+7. `link.py`: `link` and `unlink`.
+8. `install.py`: `install` and `uninstall`.
+9. `sync.py`: the path check and `sync`. It uses `rig.thoughts`.
+10. `hooks.py`: the answers to the hooks.
+
+An import at the top of a module takes only from modules earlier in this list.
+`cli.py` imports the other modules inside each command, and `state.py` does so inside the functions of `status`, so that a hook loads only what it needs.
 
 The config of each repo is `~/.agents/verify/<repo>/rig.toml`, outside this repo.
 

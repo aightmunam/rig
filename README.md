@@ -118,6 +118,7 @@ Run `rig <command> --help` for the options and an example of each command.
 | `rig wait-settle` | Wait until the watched queues are empty. |
 | `rig logs` | Print the app log of the current run. |
 | `rig thoughts` | Link, sync and check the `~/thoughts` notes repo. |
+| `rig mem` | Search, hook up and sync the notes of your agents. See [docs/mem.md](docs/mem.md). |
 
 `rig up`, `rig call`, `rig run`, `rig db`, `rig publish` and `rig cleanup` take `--dry-run`, which prints what would run and runs nothing.
 

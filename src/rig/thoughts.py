@@ -28,6 +28,7 @@ class Settings:
     log_dir: Path
     lock_wait: float
     notify: list[str]
+    check: Callable[[], str | None] | None = None
 
 
 OSASCRIPT_NOTIFY = (
@@ -350,17 +351,16 @@ def fetch(repo: Path) -> None:
     git(repo, "fetch", "-q", "origin", step=Step.FETCH, timeout=NETWORK_TIMEOUT)
 
 
-def push(repo: Path, branch: str, check: bool) -> subprocess.CompletedProcess[bytes]:
-    return git(
-        repo,
-        "push",
-        "-q",
-        "origin",
-        f"HEAD:{branch}",
-        step=Step.PUSH,
-        check=check,
-        timeout=NETWORK_TIMEOUT,
-    )
+def run_check(s: Settings, step: Step) -> None:
+    error = s.check() if s.check else None
+    if error:
+        raise SyncFailed(step, error)
+
+
+def push(s: Settings, branch: str, check: bool) -> subprocess.CompletedProcess:
+    run_check(s, Step.PUSH)
+    return git(s.repo, "push", "-q", "origin", f"HEAD:{branch}", step=Step.PUSH,
+               check=check, timeout=NETWORK_TIMEOUT)
 
 
 def acquire(lock: IO[str], wait: float) -> bool:
@@ -417,6 +417,7 @@ def sync(s: Settings, message: str | None) -> SyncState:
             clear_stale_index_lock(s.repo)
             recover_interrupted(s, conflicts)
             branch = out(git(s.repo, "symbolic-ref", "--short", "HEAD", step=Step.RECOVER))
+            run_check(s, Step.COMMIT)
             committed = commit_all(s, message)
             fetch(s.repo)
             conflicts += merge(s, f"origin/{branch}")
@@ -491,7 +492,7 @@ def commit_all(s: Settings, message: str | None) -> bool:
 def push_with_retry(s: Settings, branch: str) -> list[str]:
     upstream = f"origin/{branch}"
     ahead = int(out(git(s.repo, "rev-list", "--count", f"{upstream}..HEAD", step=Step.PUSH)))
-    first = push(s.repo, branch, check=False) if ahead else None
+    first = push(s, branch, check=False) if ahead else None
     if not (first and first.returncode):
         return []
     fetch(s.repo)
@@ -499,7 +500,7 @@ def push_with_retry(s: Settings, branch: str) -> list[str]:
         raise SyncFailed(Step.PUSH, stderr_tail(first))
     copies = merge(s, upstream)
     try:
-        push(s.repo, branch, check=True)
+        push(s, branch, check=True)
     except SyncFailed as e:
         raise SyncFailed(e.step, e.error, copies) from None
     return copies

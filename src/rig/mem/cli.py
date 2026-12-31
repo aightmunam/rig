@@ -163,14 +163,78 @@ def scope(args) -> int:
     except OSError as e:
         raise RigError(f"cannot move the note: {e.strerror}", "check the permissions of ~/memory") from None
     print(f"moved to {side.value}" if moved else f"already {side.value}")
+    if moved and side is Scope.PRIVATE and (home / "memory" / ".git").is_dir():
+        print("if a sync pushed the note, it stays in the git history of the remote")
     return 0
 
 
-def status(args) -> int:
-    from rig.mem.access import mem_home
-    from rig.mem.state import status
+def link(args) -> int:
+    from rig.mem.link import link
 
-    return status(mem_home())
+    home, folders, _ = session()
+    return link(home, folders, args.dry_run)
+
+
+def unlink(args) -> int:
+    from rig.mem.access import mem_home
+    from rig.mem.link import unlink
+
+    return unlink(mem_home())
+
+
+def sync(args) -> int:
+    from rig.mem.access import mem_home
+    from rig.mem.sync import sync_shared
+
+    return sync_shared(mem_home(), args.message)
+
+
+def status(args) -> int:
+    from rig.errors import ConfigError
+    from rig.mem.access import mem_home, read_folders
+    from rig.mem.install import state_of
+    from rig.mem.link import loose_notes
+    from rig.mem.state import CLIS, status
+    from rig.mem.sync import last_sync
+
+    home = mem_home()
+    status(home)
+    try:
+        outside = loose_notes(home, read_folders(home))
+    except ConfigError:
+        outside = "unknown without a folder list that can be read"
+    print(f"notes outside ~/memory: {outside}")
+    print(f"last sync: {last_sync(home)}")
+    for cli in CLIS:
+        print(f"{cli} hooks: {state_of(home, cli)}")
+    return 0
+
+
+def report(errors: list) -> int:
+    for e in errors:
+        print(f"error: {e.msg}\nfix: {e.fix}", file=sys.stderr)
+    return 2 if errors else 0
+
+
+def install(args) -> int:
+    from rig.mem.access import mem_home
+    from rig.mem.install import check_binary, chosen, each, install_one, problems
+
+    home, clis = mem_home(), chosen(args.cli)
+    if not args.check:
+        check_binary()
+        return report(each(home, clis, install_one))
+    lines = []
+    errors = each(home, clis, lambda home, cli: lines.extend(f"{cli} {e}: {state}" for e, state in problems(home, cli)))
+    print("".join(f"{line}\n" for line in lines), end="")
+    return report(errors) or (1 if lines else 0)
+
+
+def uninstall(args) -> int:
+    from rig.mem.access import mem_home
+    from rig.mem.install import chosen, each, uninstall_one
+
+    return report(each(mem_home(), chosen([]), uninstall_one))
 
 
 def build_parser():
@@ -189,6 +253,20 @@ def build_parser():
     p.add_argument("side", choices=("shared", "private"))
     p.set_defaults(run=scope)
     commands.add_parser("hook", help="Answer a hook of an agent CLI: start, prompt, compact or guard, with JSON on stdin.")
+    p = commands.add_parser("install", help="Add the hooks to the config of the agent CLIs.")
+    p.add_argument("--check", action="store_true", help="change nothing, and list what is missing or changed")
+    p.add_argument("cli", nargs="*", help="claude, codex or gemini (default: all)")
+    p.set_defaults(run=install)
+    p = commands.add_parser("uninstall", help="Remove the hooks from the config of the agent CLIs.")
+    p.set_defaults(run=uninstall)
+    p = commands.add_parser("link", help="Move the note folders of Claude to ~/memory and leave links.")
+    p.add_argument("--dry-run", action="store_true", help="change nothing, and count what would move")
+    p.set_defaults(run=link)
+    p = commands.add_parser("unlink", help="Put the note folders of Claude back.")
+    p.set_defaults(run=unlink)
+    p = commands.add_parser("sync", help="Push and pull the shared side of ~/memory.")
+    p.add_argument("-m", "--message", help="the commit message")
+    p.set_defaults(run=sync)
     p = commands.add_parser("status", help="Show what the hooks did.")
     p.set_defaults(run=status)
     return parser
