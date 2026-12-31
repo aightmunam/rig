@@ -5,7 +5,6 @@ from __future__ import annotations
 import errno
 import fcntl
 import os
-import sys
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -246,20 +245,20 @@ def link_all(home: Path, folders: Folders) -> Linked:
     return Linked(tuple(kept), tuple(failures), dropped)
 
 
-def report(result: Linked) -> int:
-    for source, target in result.kept:
-        print(
-            f"error: two different files have one name: {source} and {target}\n"
-            "fix: rename or merge one of them, then run this again",
-            file=sys.stderr,
+def errors_of(result: Linked) -> list[RigError]:
+    errors = [
+        RigError(
+            f"two different files have one name: {source} and {target}",
+            "rename or merge one of them, then run this again",
         )
+        for source, target in result.kept
+    ]
     for folder, e in result.failures:
         reason = "~/memory is on another file system" if e.errno == errno.EXDEV else str(e)
-        print(
-            f"error: cannot move {folder}: {reason}\nfix: correct this, then run this again",
-            file=sys.stderr,
+        errors.append(
+            RigError(f"cannot move {folder}: {reason}", "correct this, then run this again")
         )
-    return 2 if result.kept or result.failures else 0
+    return errors
 
 
 def unshared_links(home: Path, folders: Folders) -> list[Path]:
@@ -275,18 +274,18 @@ def unshared_links(home: Path, folders: Folders) -> list[Path]:
     ]
 
 
-def report_unshared(home: Path, folders: Folders) -> int:
-    links = unshared_links(home, folders)
-    for folder in links:
-        print(
-            f"error: {folder} links to the shared side, but the folder list does not share it\n"
-            f"fix: {RELINK}",
-            file=sys.stderr,
+def unshared_errors(home: Path, folders: Folders) -> list[RigError]:
+    return [
+        RigError(
+            f"{folder} links to the shared side, but the folder list does not share it", RELINK
         )
-    return 2 if links else 0
+        for folder in unshared_links(home, folders)
+    ]
 
 
 def link(home: Path, folders: Folders, dry_run: bool) -> int:
+    from rig.mem.cli import report
+
     if not folder_list(home).is_file():
         print("no folder list: nothing to link")
         return 0
@@ -295,11 +294,11 @@ def link(home: Path, folders: Folders, dry_run: bool) -> int:
             count = len(notes_in(files_in(move.folder)))
             private = count if move.side is Scope.PRIVATE else len(notes_in(move.apart))
             print(f"{move.project}: {count - private} shared, {private} private")
-        return report_unshared(home, folders)
+        return report(unshared_errors(home, folders))
     result = link_all(home, folders)
     for line in lost_lines(result.dropped, home):
         print(line)
-    code = max(report(result), report_unshared(home, folders))
+    code = report(errors_of(result) + unshared_errors(home, folders))
     for line in telling_messages(result.dropped, home, folders):
         print(line)
     return code
@@ -362,6 +361,8 @@ def has_remote(home: Path) -> bool:
 
 
 def unlink(home: Path, folders: Folders) -> int:
+    from rig.mem.cli import report
+
     if not folder_list(home).is_file() and files_in(projects_dir(home, Scope.PRIVATE)):
         raise RigError(
             "no folder list, and ~/memory/private/projects has notes",
@@ -393,4 +394,4 @@ def unlink(home: Path, folders: Folders) -> int:
             "warning: the next rig mem sync deletes the shared notes that went back from the "
             "remote. Turn off each schedule of rig mem sync first, or run rig mem link before it"
         )
-    return report(Linked(tuple(kept), tuple(failures)))
+    return report(errors_of(Linked(tuple(kept), tuple(failures))))

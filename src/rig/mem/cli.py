@@ -385,5 +385,5 @@ def main(argv: list[str]) -> int:
         code: int = args.run(args)
         return code
     except RigError as e:
-        print(f"error: {e.msg}\nfix: {e.fix}", file=sys.stderr)
+        report([e])
         return 1 if isinstance(e, NoSuchNote) else 2
