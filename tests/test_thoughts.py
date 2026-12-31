@@ -1014,6 +1014,13 @@ class ThoughtsTest(unittest.TestCase):
             checks["conflicts"], {"name": "conflicts", "ok": True, "detail": "n.md.h-1.conflict"}
         )
 
+    def test_relative_thoughts_repo_makes_links_that_work(self):
+        code = self.checkout()
+        Remote(self.tmp / "git").clone("central")
+        r = self.thoughts("init", cwd=code, repo=Path("../git/central"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((code / "thoughts/shared").is_dir())
+
 
 class PureTest(unittest.TestCase):
     def test_default_message_one_path(self):

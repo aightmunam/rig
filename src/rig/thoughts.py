@@ -62,8 +62,10 @@ def settings_from_env(env: Mapping[str, str]) -> Settings:
         user = env.get("USER") or getpass.getuser()
     except KeyError, OSError:
         raise ValueError("USER is not set") from None
+    repo = Path(env.get("RIG_THOUGHTS_REPO") or home / "thoughts")
     return Settings(
-        repo=Path(env.get("RIG_THOUGHTS_REPO") or home / "thoughts"),
+        # The links hold this path, so it must not depend on the current dir.
+        repo=repo if repo.is_absolute() else repo.resolve(),
         user=user,
         host=env.get("RIG_THOUGHTS_HOST") or socket.gethostname().split(".")[0],
         log_dir=Path(env.get("RIG_THOUGHTS_LOG_DIR") or home / "Library" / "Logs" / "rig"),
