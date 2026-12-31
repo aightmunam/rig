@@ -63,7 +63,7 @@ COMMANDS: dict[str, Command] = {
         Command(
             "check",
             Group.HEALTH,
-            "Validate rig.toml: keys, placeholders and local hosts only.",
+            "Validate rig.toml: keys, placeholders, local hosts, ports, compose and deps.",
             "rig check",
             False,
             check,

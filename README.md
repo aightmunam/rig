@@ -104,7 +104,7 @@ Run `rig <command> --help` for the options and an example of each command.
 
 | Command | Does |
 |---|---|
-| `rig check` | Check `rig.toml`: keys, placeholders and local hosts only. |
+| `rig check` | Check `rig.toml`: keys, placeholders, local hosts, ports, compose and deps. |
 | `rig up` | Start the scratch services and the app, if there is one, then wait until it is ready. |
 | `rig doctor` | Check that the run is healthy: the app pid, its port, and the doctor probes. |
 | `rig cleanup` | Stop the app and the scratch services. Keep the evidence. |
