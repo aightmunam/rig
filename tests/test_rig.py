@@ -393,6 +393,17 @@ class RigTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("no app pid", r.stdout)
 
+    def test_failed_doctor_probe_of_a_tool_names_no_app_log(self):
+        tree = self.worker_checkout(
+            self.TOOL + 'doctor = [{ name = "d", host_cmd = ["echo", "no"], contains = "yes" }]\n'
+        )
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("doctor probes failed: {'d': 'no\\n'}", r.stderr)
+        self.assertNotIn("app.log", r.stderr)
+
     def test_tool_up_dry_run_lists_setup_only(self):
         tree = self.worker_checkout(self.TOOL)
         r = run_rig("up", "--dry-run", cwd=tree, env=self.env)

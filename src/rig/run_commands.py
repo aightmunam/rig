@@ -590,7 +590,12 @@ def doctor(ctx: Ctx) -> Result:
         time.monotonic() + PROBE_TIMEOUT,
     )
     if failing:
-        raise RigError(f"doctor probes failed: {failing}", "read run/app.log")
+        fix = (
+            "fix the cause that the probe output shows, then rig doctor"
+            if isinstance(state, ToolRun)
+            else "read run/app.log"
+        )
+        raise RigError(f"doctor probes failed: {failing}", fix)
     data = {
         "pid": state.pid,
         "port": port,
