@@ -67,7 +67,11 @@ def templates(cfg: Config) -> list[tuple[str, str]]:
 
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
-URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"',\]]+")
+# The first branch is for an IPv6 host. Only there can the URL hold a ].
+URL = re.compile(
+    r"[A-Za-z][A-Za-z0-9+.-]*://"
+    r"(?:[^\s\"',/\[\]]*\[[^\s\"',\[\]]*\][^\s\"',\]]*|[^\s\"',\]]+)"
+)
 
 
 def url_problems(text: str) -> list[str]:
