@@ -4050,8 +4050,8 @@ settle_timeout = 1
 
     def test_tracked_files_hold_no_host_name(self):
         host = socket.gethostname().split(".")[0]
-        if len(host) < 4:
-            self.skipTest("host name too short to scan for")
+        if len(host) < 4 or host in ("localhost", "runner", "ubuntu"):
+            self.skipTest("host name too short or too common to scan for")
         for path in tracked_files():
             with self.subTest(path=str(path.relative_to(ROOT))):
                 lines = path.read_text(encoding="utf-8").splitlines()
