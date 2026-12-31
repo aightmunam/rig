@@ -4,10 +4,10 @@ import contextlib
 import fcntl
 import json
 import os
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Iterator
 
 from rig.checkout import MAIN_LANE
 from rig.config import AppShape, Config, cache_root
@@ -145,8 +145,8 @@ def slot_ports(cfg: Config, slot: int) -> dict[str, int]:
     return {k: v + slot * SLOT_STRIDE for k, v in cfg.ports.items()}
 
 
-def slot_project(cfg: Config, slot: int) -> str:
-    return cfg.compose_project if slot == 0 else f"{cfg.compose_project}-{slot}"
+def slot_project(cfg: Config, slot: int) -> str | None:
+    return cfg.compose_project if slot == 0 or cfg.compose_project is None else f"{cfg.compose_project}-{slot}"
 
 
 @dataclass(frozen=True)

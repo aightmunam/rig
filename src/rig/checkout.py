@@ -7,7 +7,6 @@ from pathlib import Path
 
 from rig.errors import RigError
 
-
 MAIN_LANE = "main"
 
 
@@ -22,7 +21,7 @@ class Checkout:
 
 
 def _git(cwd: Path, *args: str) -> str | None:
-    r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", str(cwd), *args], check=False, capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 else None
 
 
@@ -30,7 +29,7 @@ def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
     start = Path(override).expanduser() if override else cwd
     # Without a commit, git fails on HEAD after it printed the three paths, so read the lines and not the exit code.
     lines = subprocess.run(["git", "-C", str(start), "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir",
-                            "--absolute-git-dir", "--short", "HEAD"], capture_output=True, text=True).stdout.strip().split("\n")
+                            "--absolute-git-dir", "--short", "HEAD"], check=False, capture_output=True, text=True).stdout.strip().split("\n")
     if lines == [""]:
         raise RigError(
             f"{start} is not inside a git checkout",

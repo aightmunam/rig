@@ -12,7 +12,7 @@ from rig.checkout import Checkout
 from rig.config import MAX_PORT, AppShape, Config, LogProbe, Mode, Probe, Step, app_shape, expand
 from rig.context import placeholders, port_vars
 from rig.errors import ConfigError, RigError
-from rig.lanes import Lane, SLOT_STRIDE, slot_ports
+from rig.lanes import SLOT_STRIDE, Lane, slot_ports
 from rig.process import OUTPUT_TAIL
 
 
@@ -167,7 +167,7 @@ def deps_problems(cfg: Config, checkout: Checkout, lane: Lane) -> list[str]:
     step = cfg.deps.check
     argv, cwd = [expand(t, ctx) for t in step.cmd], expand(step.cwd, ctx)
     try:
-        r = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
+        r = subprocess.run(argv, check=False, cwd=cwd, capture_output=True, text=True)
     except OSError as e:
         return [f"deps.check: {shlex.join(argv)} did not start: {e}"]
     if r.returncode == 0:
@@ -185,8 +185,7 @@ def slot_problems(cfg: Config) -> list[str]:
     span = max(cfg.ports.values(), default=0) - min(cfg.ports.values(), default=0)
     if span >= SLOT_STRIDE:
         problems.append(f"ports span {span}, must be under {SLOT_STRIDE} (slot ports step by {SLOT_STRIDE})")
-    compose = cfg.skill_dir / cfg.compose_file if cfg.compose_file else None
-    if compose and compose.is_file():
+    if cfg.compose_file and (compose := cfg.skill_dir / cfg.compose_file).is_file():
         problems += compose_problems(cfg.compose_file, compose.read_text(encoding="utf-8"), set(port_vars(cfg.ports)))
     return problems
 

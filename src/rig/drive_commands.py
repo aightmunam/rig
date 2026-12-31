@@ -110,7 +110,7 @@ def db(ctx: Ctx) -> Result:
         return Result(0, {"commands": [shlex.join(argv)]}, shlex.join(argv))
     state = require_up(ctx) if proof else None
     try:
-        r = subprocess.run(argv, capture_output=True, text=True, env=compose_env(slot_ports(cfg, slot)))
+        r = subprocess.run(argv, check=False, capture_output=True, text=True, env=compose_env(slot_ports(cfg, slot)))
     except OSError as e:
         raise RigError(f"db step {cfg.db.name} could not start: {e}",
                        f"check the executable {argv[0]} and start the scratch services with rig up") from e
@@ -140,7 +140,7 @@ def parsed(body: str) -> object:
         return body
 
 
-SECRET_HEADER = re.compile(r"auth|token|key|secret|cookie", re.I)
+SECRET_HEADER = re.compile(r"auth|token|key|secret|cookie", re.IGNORECASE)
 
 
 def mask_headers(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -229,7 +229,7 @@ def publish(ctx: Ctx) -> Result:
     except (OSError, UnicodeError) as e:
         raise RigError(f"publish cannot read {payload}: {e}", "use a readable UTF-8 payload file") from e
     try:
-        r = subprocess.run(argv, cwd=expand(cfg.publish.cwd, tctx),
+        r = subprocess.run(argv, check=False, cwd=expand(cfg.publish.cwd, tctx),
                            env=app_env(cfg, pick_mode(cfg, state.mode), tctx), capture_output=True, text=True)
     except OSError as e:
         raise RigError(f"publish step {cfg.publish.name} could not start: {e}",

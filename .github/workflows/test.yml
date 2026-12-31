@@ -6,6 +6,17 @@ on:
   pull_request:
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - run: pip install --group dev
+      - run: ruff check --output-format=github .
+      - run: mypy
+
   test:
     runs-on: ${{ matrix.os }}
     strategy:

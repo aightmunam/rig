@@ -4,3 +4,5 @@ The config is <verify root>/<repo>/rig.toml, where <repo> is the name of the mai
 Add --json to any command for machine-readable output.
 """
 from rig.cli import cli
+
+__all__ = ["cli"]

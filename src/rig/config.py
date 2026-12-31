@@ -4,9 +4,11 @@ import os
 import re
 import stat
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import Any
 
 from rig.errors import ConfigError
 
@@ -97,19 +99,19 @@ class Config:
     max_runs: int = MAX_RUNS_DEFAULT
 
 
-def _need(value: object, kind: type | tuple[type, ...], key: str, what: str) -> object:
+def _need[T](value: object, kind: type[T], key: str, what: str) -> T:
     if not isinstance(value, kind) or isinstance(value, bool) and kind is int:
         raise ConfigError(f"rig.toml: {key} must be {what}, got {value!r}", f"write {key} as {what}")
     return value
 
 
-def _get(t: dict, k: str, key: str) -> object:
+def _get(t: dict[str, Any], k: str, key: str) -> object:
     if k not in t:
         raise ConfigError(f"rig.toml: {key} is missing", f"add {key} to rig.toml")
     return t[k]
 
 
-def _table(value: object, key: str, keys: set[str]) -> dict:
+def _table(value: object, key: str, keys: set[str]) -> dict[str, Any]:
     t = _need(value, dict, key, "a table")
     unknown = sorted(set(t) - keys)
     if unknown:
@@ -192,7 +194,7 @@ class LogProbe:
 
 
 Probe = UrlProbe | CmdProbe | HostCmdProbe | LogProbe
-PROBE_KINDS = {"url": UrlProbe, "cmd": CmdProbe, "host_cmd": HostCmdProbe, "log": LogProbe}
+PROBE_KINDS: dict[str, Callable[[str, Any, str], Probe]] = {"url": UrlProbe, "cmd": CmdProbe, "host_cmd": HostCmdProbe, "log": LogProbe}
 LIST_KINDS = {"cmd", "host_cmd"}
 LOG_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
 
@@ -206,8 +208,8 @@ def _probe(value: object, where: str, keys: set[str] = PROBE_KEYS) -> Probe:
         raise ConfigError(f"rig.toml: {where} needs exactly one of {names}", f"keep one of {names} in {where}")
     name = _need(_get(t, "name", f"{where}.name"), str, f"{where}.name", "a string")
     kind = kinds[0]
-    target = _str_list(t[kind], f"{where}.{kind}") if kind in LIST_KINDS else _need(t[kind], str, f"{where}.{kind}", "a string")
-    if kind == "log" and not LOG_NAME.fullmatch(target):
+    target: str | tuple[str, ...] = _str_list(t[kind], f"{where}.{kind}") if kind in LIST_KINDS else _need(t[kind], str, f"{where}.{kind}", "a string")
+    if kind == "log" and not LOG_NAME.fullmatch(str(target)):
         raise ConfigError(f"rig.toml: {where}.log must be a file name in the run dir, got {target!r}",
                           f"write {where}.log as a file name in the run dir, for example app.log")
     contains = _need(_get(t, "contains", f"{where}.contains"), str, f"{where}.contains", "a string")
@@ -218,10 +220,11 @@ READY_TIMEOUT = 60
 
 
 def _ready(value: object) -> tuple[tuple[Probe, ...], int]:
-    if isinstance(_need(value, (dict, list), "ready", "a table or an array of tables"), list):
+    if isinstance(value, list):
         return tuple(_probe(v, f"ready[{i}]") for i, v in enumerate(value)), READY_TIMEOUT
-    probe = _probe(value, "ready", PROBE_KEYS | {"timeout"})
-    return (probe,), _need(value.get("timeout", READY_TIMEOUT), int, "ready.timeout", "an integer")
+    t = _need(value, dict, "ready", "a table or an array of tables")
+    probe = _probe(t, "ready", PROBE_KEYS | {"timeout"})
+    return (probe,), _need(t.get("timeout", READY_TIMEOUT), int, "ready.timeout", "an integer")
 
 
 def _env(value: object, key: str) -> dict[str, str]:
@@ -261,7 +264,7 @@ def _max_runs(value: object) -> int:
     return value
 
 
-def _list(value: object, key: str) -> list:
+def _list(value: object, key: str) -> list[Any]:
     return _need(value, list, key, "a list of tables")
 
 
@@ -273,7 +276,7 @@ TOP_KEYS = {
 DEFAULT_MODE = "default"
 
 
-def _compose(t: dict) -> tuple[str | None, str | None, tuple[str, ...]]:
+def _compose(t: dict[str, Any]) -> tuple[str | None, str | None, tuple[str, ...]]:
     compose = _table(t.get("compose", {}), "compose", {"project", "file", "services"})
     if compose and not {"project", "file"} <= set(compose):
         raise ConfigError("rig.toml: compose needs project and file", "add compose.project and compose.file")
@@ -284,7 +287,7 @@ def _compose(t: dict) -> tuple[str | None, str | None, tuple[str, ...]]:
     )
 
 
-def _config(skill_dir: Path, data: dict) -> Config:
+def _config(skill_dir: Path, data: dict[str, Any]) -> Config:
     t = _table(data, "rig.toml", TOP_KEYS)
     compose_project, compose_file, compose_services = _compose(t)
     modes = {k: _mode(k, v) for k, v in _need(t.get("modes", {}), dict, "modes", "a table of mode tables").items()}

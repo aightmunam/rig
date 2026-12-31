@@ -25,7 +25,7 @@ def run_thoughts(*args: str, cwd: Path, env: dict[str, str]) -> subprocess.Compl
     else:
         cmd = [sys.executable, "-m", "rig"]
         env = {**env, "PYTHONPATH": str(ROOT / "src")}
-    return subprocess.run([*cmd, "thoughts", *args], cwd=cwd, env=env, capture_output=True, text=True)
+    return subprocess.run([*cmd, "thoughts", *args], check=False, cwd=cwd, env=env, capture_output=True, text=True)
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -228,7 +228,7 @@ class ThoughtsTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(mark.exists())
         self.assertEqual(git(a, "ls-remote", "origin", "master").split()[0], git(a, "rev-parse", "HEAD"))
-        self.assertEqual(subprocess.run(["git", "-C", str(a), "merge-base", "--is-ancestor", b_sha, "HEAD"]).returncode, 0)
+        self.assertEqual(subprocess.run(["git", "-C", str(a), "merge-base", "--is-ancestor", b_sha, "HEAD"], check=False).returncode, 0)
 
     def test_push_rejected_by_hook_keeps_git_stderr(self):
         remote = Remote(self.tmp / "git")
@@ -328,7 +328,7 @@ class ThoughtsTest(unittest.TestCase):
             p.stdout.close()
             p.stderr.close()
         self.assertEqual(codes, [0, 0])
-        self.assertEqual(subprocess.run(["git", "-C", str(a), "fsck", "--no-dangling"], capture_output=True).returncode, 0)
+        self.assertEqual(subprocess.run(["git", "-C", str(a), "fsck", "--no-dangling"], check=False, capture_output=True).returncode, 0)
 
     def test_lock_wait_timeout_exits_75(self):
         a = Remote(self.tmp / "git").clone("a")
@@ -346,11 +346,11 @@ class ThoughtsTest(unittest.TestCase):
         a = Remote(self.tmp / "git").clone("a")
         holder = subprocess.Popen(
             [sys.executable, "-c",
-             "import fcntl, sys, time\n"
-             "f = open(sys.argv[1], 'a')\n"
-             "fcntl.flock(f, fcntl.LOCK_EX)\n"
-             "print('locked', flush=True)\n"
-             "time.sleep(60)\n",
+             ("import fcntl, sys, time\n"
+              "f = open(sys.argv[1], 'a')\n"
+              "fcntl.flock(f, fcntl.LOCK_EX)\n"
+              "print('locked', flush=True)\n"
+              "time.sleep(60)\n"),
              str(a / ".git" / "rig-sync.lock")],
             stdout=subprocess.PIPE, text=True,
         )
@@ -369,7 +369,7 @@ class ThoughtsTest(unittest.TestCase):
         git(b, "add", "n.md")
         git(b, "commit", "-q", "-m", "b")
         git(b, "fetch", "-q", "origin")
-        subprocess.run(["git", "-C", str(b), "merge", "origin/master"], capture_output=True)
+        subprocess.run(["git", "-C", str(b), "merge", "origin/master"], check=False, capture_output=True)
         self.assertTrue((b / ".git" / "MERGE_HEAD").exists())
         self.sync_ok(b)
         self.assertFalse((b / ".git" / "MERGE_HEAD").exists())
@@ -387,7 +387,7 @@ class ThoughtsTest(unittest.TestCase):
             if n != "A":
                 git(clone, "push", "-q", "origin", "master")
         git(a, "fetch", "-q")
-        subprocess.run(["git", "-C", str(a), "merge", "origin/master"], capture_output=True)
+        subprocess.run(["git", "-C", str(a), "merge", "origin/master"], check=False, capture_output=True)
         self.assertTrue((a / ".git" / "MERGE_HEAD").exists())
         return remote, a
 
@@ -398,7 +398,7 @@ class ThoughtsTest(unittest.TestCase):
         remote, a = self.stopped_merge()
         (a / "n.md").write_text("USER-EDIT-n\n")
         r = self.sync(a)
-        in_remote = subprocess.run(["git", "-C", str(remote.bare), "grep", "-q", "USER-EDIT-n", "HEAD"]).returncode == 0
+        in_remote = subprocess.run(["git", "-C", str(remote.bare), "grep", "-q", "USER-EDIT-n", "HEAD"], check=False).returncode == 0
         self.assertEqual((r.returncode, self.holds_text(a, "USER-EDIT-n"), in_remote), (0, True, True), r.stderr)
 
     def test_recover_clears_stopped_merge_with_edit_to_clean_path(self):
@@ -486,7 +486,7 @@ class ThoughtsTest(unittest.TestCase):
         git(b, "add", "n.md")
         git(b, "commit", "-q", "-m", "b")
         git(b, "fetch", "-q", "origin")
-        subprocess.run(["git", "-C", str(b), "merge", "origin/master"], capture_output=True)
+        subprocess.run(["git", "-C", str(b), "merge", "origin/master"], check=False, capture_output=True)
         (b / "n.md").write_text("B\n")
         git(b, "rerere")
         git(b, "merge", "--abort")
@@ -908,15 +908,10 @@ class PureTest(unittest.TestCase):
         self.assertEqual(s.lock_wait, 300.0)
 
     def test_settings_from_env_without_user_lookup_raises_value_error(self):
-        got = []
         for error in (KeyError("uid"), OSError("no passwd")):
-            with unittest.mock.patch.object(self.t.getpass, "getuser", side_effect=error):
-                try:
-                    self.t.settings_from_env({"HOME": "/h", "RIG_THOUGHTS_HOST": "h"})
-                    got.append(None)
-                except Exception as e:
-                    got.append(type(e).__name__)
-        self.assertEqual(got, ["ValueError", "ValueError"])
+            with (self.subTest(repr(error)), unittest.mock.patch.object(self.t.getpass, "getuser", side_effect=error),
+                  self.assertRaises(ValueError)):
+                self.t.settings_from_env({"HOME": "/h", "RIG_THOUGHTS_HOST": "h"})
 
 
 if __name__ == "__main__":

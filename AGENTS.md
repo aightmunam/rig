@@ -18,6 +18,16 @@ The `verify` skill (`.claude/skills/verify`, a link to `~/.agents/verify/rig`) d
 The tests set `RIG_VERIFY_DIR` and `RIG_CACHE_DIR` to temp dirs, and `RIG_DOCKER` to `tests/fixtures/rig/fake-docker`.
 Keep this isolation in each new test. A test must not touch `~/.agents/verify`, `~/.cache/rig`, `~/thoughts` or the real Docker.
 
+## Run ruff and mypy
+
+1. Install the pinned versions once: `uv venv --python 3.14 && uv pip install --group dev`.
+2. Lint `src` and `tests`: `.venv/bin/ruff check .`. Add `--fix` to apply the safe fixes.
+3. Type-check `src` in strict mode: `.venv/bin/mypy`.
+
+The `lint` job in CI runs both. The versions are in the `dev` group of `pyproject.toml`.
+Do not run `ruff format`. The code does not follow its style.
+Fix a type error in the code. Do not add `cast` or `# type: ignore` to hide it.
+
 ## Code map
 
 | Path | Contents |
@@ -63,7 +73,7 @@ Some tests assert the full error text. When you change an error text, change its
 
 ## Rules
 
-- Use only the Python standard library. `pyproject.toml` has `dependencies = []`, and Python 3.14 is the minimum.
+- Use only the Python standard library in `src/rig/`. `pyproject.toml` has `dependencies = []`, and Python 3.14 is the minimum. ruff and mypy are dev tools only.
 - Never stop a process or a compose project that rig did not start. rig compares the recorded process start time before it stops a pid.
 - Never read or write the run files of another lane. A lane owns its files under `~/.cache/rig/<repo>/`.
 - Do not read `.env` files.
