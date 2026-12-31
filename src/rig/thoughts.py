@@ -847,14 +847,15 @@ def repo_checks(s: Settings) -> list[Check]:
         changed = len(git_out(s.repo, "status", "--porcelain").splitlines())
         branch = git_out(s.repo, "symbolic-ref", "--short", "HEAD")
         ahead = git_out(s.repo, "rev-list", "--count", f"origin/{branch}..HEAD")
-        conflicts = git_out(s.repo, "ls-files", "*.conflict").splitlines()
+        unsynced = Check("unsynced", True, f"{changed} changed, {ahead} ahead")
     except GitError as e:
-        return [last, Check("unsynced", False, str(e)), Check("conflicts", False, str(e))]
-    return [
-        last,
-        Check("unsynced", True, f"{changed} changed, {ahead} ahead"),
-        Check("conflicts", True, ", ".join(conflicts) or "none"),
-    ]
+        unsynced = Check("unsynced", False, str(e))
+    try:
+        copies = git_out(s.repo, "ls-files", "*.conflict").splitlines()
+        conflicts = Check("conflicts", True, ", ".join(copies) or "none")
+    except GitError as e:
+        conflicts = Check("conflicts", False, str(e))
+    return [last, unsynced, conflicts]
 
 
 def status(s: Settings, cwd: Path) -> list[Check]:

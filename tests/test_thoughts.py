@@ -1002,6 +1002,18 @@ class ThoughtsTest(unittest.TestCase):
             (1, [False] * 3),
         )
 
+    def test_status_lists_conflict_copies_on_unpushed_branch(self):
+        _, central = self.synced_checkout()
+        self.write(central / "n.md.h-1.conflict", "n\n")
+        git(central, "add", "-A")
+        git(central, "checkout", "-q", "-b", "topic")
+        r = self.thoughts("status", "--json", cwd=self.tmp, repo=central)
+        checks = {c["name"]: c for c in json.loads(r.stdout)}
+        self.assertEqual((r.returncode, checks["unsynced"]["ok"]), (1, False))
+        self.assertEqual(
+            checks["conflicts"], {"name": "conflicts", "ok": True, "detail": "n.md.h-1.conflict"}
+        )
+
 
 class PureTest(unittest.TestCase):
     def test_default_message_one_path(self):
