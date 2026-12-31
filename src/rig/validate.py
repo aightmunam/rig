@@ -155,6 +155,11 @@ def cross_key_problems(cfg: Config) -> list[str]:
         problems.append(
             "ready: an app without ports.app needs a ready probe, for example a log probe"
         )
+    problems += [
+        f"setup[{i}].name: {step.name} holds a /, and rig names the log file of the step after it"
+        for i, step in enumerate(cfg.setup)
+        if "/" in step.name
+    ]
     kinds = (("ready", cfg.ready), ("doctor", cfg.doctor))
     if any((mode.app or cfg.app) is None for mode in cfg.modes.values()):
         problems += [

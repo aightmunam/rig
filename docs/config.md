@@ -51,7 +51,7 @@ A step is a table with these keys:
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `name` | string | (required) | The name in the logs and the errors. |
+| `name` | string | (required) | The name in the logs and the errors. The name of a setup step cannot hold a `/`, because its log file is `<name>.log`. |
 | `cmd` | list of strings | (required) | The argv. rig runs it without a shell. |
 | `cwd` | string | `"{run}"` | The working dir. |
 

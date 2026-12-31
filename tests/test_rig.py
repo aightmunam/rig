@@ -729,6 +729,11 @@ class RigTest(unittest.TestCase):
                 )
                 for port, runs in (("-5", 1), ("0", 1), ("0", 4), ("70000", 1))
             ),
+            (
+                "setup name with a slash",
+                demo + 'setup = [{ name = "db/migrate", cmd = ["true"] }]\n',
+                "setup[0].name: db/migrate holds a /",
+            ),
             ("ready type", demo + "ready = 5\n", "a table or an array of tables"),
             (
                 "two probe kinds",
