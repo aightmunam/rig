@@ -15,6 +15,29 @@ from tests.test_thoughts import Remote, git
 SHARED = [".gitignore", "profile.md", "shared/projects/a/n.md"]
 
 
+class DomainTest(unittest.TestCase):
+    def test_path_to_push_table(self):
+        from rig.domain.notes import Scope
+        from rig.domain.sync import may_leave
+
+        note, index = "shared/projects/a/n.md", "shared/projects/a/MEMORY.md"
+        for path, side, has_twin, expected in (
+            ("profile.md", None, False, True),
+            ("other.md", None, False, False),
+            ("other.md", Scope.SHARED, False, False),
+            ("sub/profile.md", None, False, False),
+            ("private/projects/a/n.md", None, False, False),
+            (note, Scope.SHARED, False, True),
+            (note, Scope.SHARED, True, False),
+            (note, Scope.PRIVATE, False, False),
+            (note, None, False, False),
+            (index, Scope.SHARED, True, True),
+            (index, Scope.PRIVATE, True, False),
+        ):
+            with self.subTest(path=path, side=side, has_twin=has_twin):
+                self.assertIs(may_leave(path, side, has_twin), expected)
+
+
 class SyncCase(MemCase):
     def setUp(self):
         super().setUp()

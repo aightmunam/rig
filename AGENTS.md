@@ -81,23 +81,24 @@ The modules of `src/rig/`, in import order:
 9. `domain/index.py`: the links of an index such as MEMORY.md, and which parts of a line stay.
 10. `domain/guard.py`: the words of a tool call that can name a path, `RealRoots` with the rule which path is private, and the answer `Denied` or `Allowed`.
 11. `domain/link.py`: `Move` (`SharedMove` or `PrivateMove`), and the result `Moved` or `LinkBusy`.
-12. `args.py`: the arguments of each command, and the checks of a lane name and a run name.
-13. `config.py`: the `rig.toml` parsers, `load_config`, `expand`, and the verify and cache roots.
-14. `checkout.py`: `Checkout`, `resolve_checkout`, and the lane name of a checkout.
-15. `process.py`: ports, pids, process stop, spawn, pid records and `run_step`.
-16. `lanes.py`: `Lane`, the state file, the checks that a run is live, and the start lock.
-17. `context.py`: placeholders, the app env, the compose argv and env, and the mode.
-18. `validate.py`: `check_config` and the template, URL, slot, compose and deps checks.
-19. `probes.py`: the call headers and the ready and doctor probes.
-20. `teardown.py`: `teardown_plan`, `tear_down`, `recover` and the evidence dir.
-21. `command.py`: `Result`, `emit`, `Group`, `Ctx`, `Command`, and the owner and run checks.
-22. `run_commands.py`: `check`, `up`, `doctor`, `cleanup` and `info`.
-23. `drive_commands.py`: `db`, `call`, `run`, `routes`, `publish`, `queues`, `wait-settle` and `logs`.
-24. `cli.py`: `COMMANDS`, `build_parser` and `main`.
+12. `domain/sync.py`: the rule which paths of ~/memory a push may carry.
+13. `args.py`: the arguments of each command, and the checks of a lane name and a run name.
+14. `config.py`: the `rig.toml` parsers, `load_config`, `expand`, and the verify and cache roots.
+15. `checkout.py`: `Checkout`, `resolve_checkout`, and the lane name of a checkout.
+16. `process.py`: ports, pids, process stop, spawn, pid records and `run_step`.
+17. `lanes.py`: `Lane`, the state file, the checks that a run is live, and the start lock.
+18. `context.py`: placeholders, the app env, the compose argv and env, and the mode.
+19. `validate.py`: `check_config` and the template, URL, slot, compose and deps checks.
+20. `probes.py`: the call headers and the ready and doctor probes.
+21. `teardown.py`: `teardown_plan`, `tear_down`, `recover` and the evidence dir.
+22. `command.py`: `Result`, `emit`, `Group`, `Ctx`, `Command`, and the owner and run checks.
+23. `run_commands.py`: `check`, `up`, `doctor`, `cleanup` and `info`.
+24. `drive_commands.py`: `db`, `call`, `run`, `routes`, `publish`, `queues`, `wait-settle` and `logs`.
+25. `cli.py`: `COMMANDS`, `build_parser` and `main`.
 
 A module imports only from modules earlier in this list.
 The modules of `domain/` hold rules only. They do no I/O: no files, processes, sockets, clock or environment. A test checks their imports.
-The domain modules of `rig mem` (6 to 11) import nothing from the domain modules of a run (2 to 5).
+The domain modules of `rig mem` (6 to 12) import nothing from the domain modules of a run (2 to 5).
 
 The modules of `src/rig/mem/`, in import order:
 
@@ -109,7 +110,7 @@ The modules of `src/rig/mem/`, in import order:
 6. `guard.py`: the check of a tool call.
 7. `link.py`: `link` and `unlink`.
 8. `install.py`: `install` and `uninstall`.
-9. `sync.py`: the path check and `sync`. It uses `rig.thoughts`.
+9. `sync.py`: the paths of a push, and `sync`. It uses `rig.thoughts`.
 10. `hooks.py`: the answers to the hooks.
 
 An import at the top of a module takes only from modules earlier in this list.

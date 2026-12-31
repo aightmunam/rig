@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from rig import thoughts
-from rig.domain.notes import INDEX_NAMES, Scope
+from rig.domain.sync import SHARED_PREFIX, may_leave
 from rig.errors import ConfigError, RigError
 from rig.mem.access import read_folders
 from rig.mem.link import RELINK, unshared_links
@@ -22,8 +22,6 @@ if TYPE_CHECKING:
 
     from rig.domain.access import Folders
 
-ALLOWED_FILES = (".gitignore", "profile.md")
-SHARED_PREFIX = "shared/"
 LINK_MODES = ("120000", "160000")
 DELETED_MODE = "000000"
 RESET = '`git -C ~/memory reset --soft "$(git -C ~/memory merge-base HEAD @{upstream})"`'
@@ -121,28 +119,21 @@ def unpushed(repo: Path) -> Iterator[tuple[str, bool]]:
             yield path, mode in LINK_MODES
 
 
-def may_leave(path: str, home: Path, folders: Folders) -> bool:
+def may_push(path: str, home: Path, folders: Folders) -> bool:
     repo = home / "memory"
     if not os.path.lexists(repo / path):
         return False
-    if path in ALLOWED_FILES:
-        return True
-    if (
-        not path.startswith(SHARED_PREFIX)
-        or scope_of(repo / path, home, folders) is not Scope.SHARED
-    ):
-        return False
-    private = repo / "private" / path.removeprefix(SHARED_PREFIX)
-    return private.name in INDEX_NAMES or not os.path.lexists(private)
+    if not path.startswith(SHARED_PREFIX):
+        return may_leave(path, None, False)
+    twin = repo / "private" / path.removeprefix(SHARED_PREFIX)
+    return may_leave(path, scope_of(repo / path, home, folders), os.path.lexists(twin))
 
 
 def outside_paths(home: Path, folders: Folders) -> list[str]:
     """The paths that a push of ~/memory must not carry."""
     repo = home / "memory"
     found = (*tracked(repo), *changed(repo), *unpushed(repo))
-    return sorted(
-        {path for path, is_link in found if is_link or not may_leave(path, home, folders)}
-    )
+    return sorted({path for path, is_link in found if is_link or not may_push(path, home, folders)})
 
 
 def settings(home: Path, check: Callable[[], str | None] | None = None) -> thoughts.Settings:
