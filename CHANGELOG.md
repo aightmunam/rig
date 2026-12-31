@@ -2,6 +2,31 @@
 
 Each entry says what a user of rig sees. rig uses `MAJOR.MINOR.PATCH` versions.
 
+## 0.5.0 - 2026-12-31
+
+`rig mem` searches and checks the notes of your agents and your `~/thoughts` pages, and hooks them into your agent CLIs.
+
+### Added
+
+- `rig mem search` ranks the notes and pages that match your words. `-n` sets how many it prints.
+- `rig mem check` lists notes that name a missing path or have no index line, and `~/thoughts` pages that changed after their page map was checked.
+- `rig mem scope <note> shared|private` moves a note between the shared and the private side of `~/memory`.
+- A folder list, `~/memory/private/folders.txt`, sets what is `shared`, `private`, `scratch` or `exclude`. It decides which notes each folder sees.
+- `rig mem install` adds hooks to Claude, Codex and Gemini, and `rig mem uninstall` removes them. `--check` changes nothing.
+- The hooks give a session your profile, `~/memory/profile.md`, and at most 3 notes that fit a prompt. `RIG_MEM_OFF=1` turns both off.
+- For Claude and Codex, a hook denies a tool call that names a private path in a folder that sees shared notes only. It stops accidents and is not a sandbox.
+- `rig mem link` moves the note folders of Claude to `~/memory` and leaves links. `rig mem unlink` puts them back.
+- `rig mem sync` pushes and pulls the shared notes and the profile with a git repo of yours. It refuses to push private paths.
+- `rig mem status` shows the state of the folder list, the profile, the links, the sync and the hooks.
+- The hooks run `~/.nix-profile/bin/rig`. When your `rig` is at another place, for example after `pipx`, set `RIG_MEM_BIN` to its path.
+- Each GitHub release has a wheel, a source archive and a `SHA256SUMS` file.
+
+See [docs/mem.md](https://github.com/aightmunam/rig/blob/v0.5.0/docs/mem.md).
+
+### Compatibility
+
+A 0.4.0 config and the run state of 0.4.0 work with no change. `rig mem` adds no hook until you run `rig mem install`.
+
 ## 0.4.0 - 2026-12-21
 
 rig now runs apps that do not listen on a port, configs with no app, and one-off commands in the lane env.
