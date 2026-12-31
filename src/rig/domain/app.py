@@ -79,9 +79,6 @@ class UrlProbe:
     def templates(self) -> list[tuple[str, str]]:
         return [("url", self.url)]
 
-    def problems(self, cfg: Config) -> list[str]:
-        return []
-
 
 @dataclass(frozen=True)
 class CmdProbe:
@@ -91,11 +88,6 @@ class CmdProbe:
 
     def templates(self) -> list[tuple[str, str]]:
         return [(f"cmd[{i}]", t) for i, t in enumerate(self.cmd)]
-
-    def problems(self, cfg: Config) -> list[str]:
-        if cfg.compose_project is None:
-            return [f"probe {self.name} has a cmd, which needs compose, and rig.toml has none"]
-        return []
 
 
 @dataclass(frozen=True)
@@ -107,9 +99,6 @@ class HostCmdProbe:
     def templates(self) -> list[tuple[str, str]]:
         return [(f"host_cmd[{i}]", t) for i, t in enumerate(self.cmd)]
 
-    def problems(self, cfg: Config) -> list[str]:
-        return []
-
 
 @dataclass(frozen=True)
 class LogProbe:
@@ -118,9 +107,6 @@ class LogProbe:
     contains: str
 
     def templates(self) -> list[tuple[str, str]]:
-        return []
-
-    def problems(self, cfg: Config) -> list[str]:
         return []
 
 

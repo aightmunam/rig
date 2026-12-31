@@ -11,7 +11,7 @@ from typing import get_args
 from rig.checkout import Checkout
 from rig.config import MAX_PORT, expand
 from rig.context import placeholders, port_vars
-from rig.domain.app import AppShape, Config, LogProbe, Mode, Probe, Step, app_shape
+from rig.domain.app import AppShape, CmdProbe, Config, LogProbe, Mode, Probe, Step, app_shape
 from rig.domain.slots import SLOT_STRIDE, slot_ports
 from rig.errors import ConfigError, RigError
 from rig.lanes import Lane
@@ -173,12 +173,14 @@ def cross_key_problems(cfg: Config) -> list[str]:
             for p in probes
             if isinstance(p, LogProbe) and p.log == "app.log"
         ]
-    return problems + [
-        f"{kind}[{i}]: {problem}"
-        for kind, probes in kinds
-        for i, p in enumerate(probes)
-        for problem in p.problems(cfg)
-    ]
+    if not cfg.compose_project:
+        problems += [
+            f"{kind}[{i}]: probe {p.name} has a cmd, which needs compose, and rig.toml has none"
+            for kind, probes in kinds
+            for i, p in enumerate(probes)
+            if isinstance(p, CmdProbe)
+        ]
+    return problems
 
 
 def deps_template_problems(cfg: Config, subs: dict[str, str]) -> list[str]:

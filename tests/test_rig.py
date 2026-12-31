@@ -734,6 +734,12 @@ class RigTest(unittest.TestCase):
                 demo + 'setup = [{ name = "db/migrate", cmd = ["true"] }]\n',
                 "setup[0].name: db/migrate holds a /",
             ),
+            (
+                "compose probe with an empty project",
+                'compose = { project = "", file = "compose.yaml" }\n'
+                + 'doctor = [{ name = "h", cmd = ["ps"], contains = "x" }]\n',
+                "doctor[0]: probe h has a cmd, which needs compose, and rig.toml has none",
+            ),
             ("ready type", demo + "ready = 5\n", "a table or an array of tables"),
             (
                 "two probe kinds",
