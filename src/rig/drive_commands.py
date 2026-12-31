@@ -435,6 +435,11 @@ def queues(ctx: Ctx) -> Result:
 
 def wait_settle(ctx: Ctx) -> Result:
     cfg = ctx.config
+    if not cfg.settle_queues:
+        raise RigError(
+            "rig.toml has no settle_queues, so rig watches no queue",
+            'add settle_queues = ["<queue>"] to rig.toml',
+        )
     timeout = cfg.settle_timeout if ctx.args.timeout is None else ctx.args.timeout
     if not 0 <= timeout < float("inf"):
         raise RigError(

@@ -39,7 +39,7 @@ All keys are optional.
 | `db` | step | none | The step of `rig db`. |
 | `publish` | step | none | The step of `rig publish`. |
 | `queues` | step | none | The step of `rig queues` and `rig wait-settle`. |
-| `settle_queues` | list of strings | `[]` | The queues that `rig wait-settle` waits for. |
+| `settle_queues` | list of strings | `[]` | The queues that `rig wait-settle` waits for. The command fails when the list is empty. |
 | `settle_timeout` | integer | `10` | The seconds that `rig wait-settle` waits. |
 | `call` | table | none | `call.header_cmd`: a command whose output lines are `Name: value` headers for `rig call` and the probes. |
 | `deps` | table | none | See [Dependencies](#dependencies). |

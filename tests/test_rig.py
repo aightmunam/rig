@@ -3508,6 +3508,15 @@ settle_timeout = 1
                 self.assertEqual(caught.exception.msg, f"queues did not settle after 7s: {details}")
                 self.assertEqual(clock, [107.0])
 
+    def test_wait_settle_without_a_watched_queue_names_the_key(self):
+        tree = self.queue_checkout("q\t5\t2\t0\n")
+        rig_toml = self.tmp / "verify/demo/rig.toml"
+        rig_toml.write_text(rig_toml.read_text().replace('settle_queues = ["q"]\n', ""))
+        r = run_rig("wait-settle", cwd=tree, env=self.env)
+        self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
+        self.assertIn("error: rig.toml has no settle_queues, so rig watches no queue\n", r.stderr)
+        self.assertIn('fix: add settle_queues = ["<queue>"] to rig.toml', r.stderr)
+
     def test_wait_settle_returns_when_empty(self):
         tree = self.queue_checkout("q\t0\t0\t1\nother\t3\t0\t1\n")
         start = time.monotonic()
