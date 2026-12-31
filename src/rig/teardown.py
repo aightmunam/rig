@@ -88,16 +88,16 @@ def app_step(cfg: Config, lane: Lane, state: RunState | None) -> tuple[int | Non
         pid = record.pid
     if record is not None and record.pid != pid:
         record = None
-    reused = record is not None and alive(record.pid) and not is_recorded(record)
-    # A record without a start time does not show that rig started the process.
-    recorded = record is not None and record.started is not None
-    kill = (
-        pid is not None
-        and alive(pid)
-        and not reused
-        and (
-            recorded
-            or (state is not None and (state.phase is not Phase.UP or holds_app(lane, state)))
+    running = pid is not None and alive(pid)
+    recorded = record is not None and is_recorded(record)
+    reused = running and record is not None and record.started is not None and not recorded
+    kill = running and (
+        recorded
+        or (
+            record is None
+            and state is not None
+            and state.phase is Phase.UP
+            and holds_app(lane, state)
         )
     )
     return pid, kill, pid_line(pid, kill, reused, record, port)

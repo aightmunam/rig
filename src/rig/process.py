@@ -250,7 +250,7 @@ def is_recorded(record: PidRecord) -> bool:
     A later process with the same pid gives False.
     """
     if record.started is None:
-        return True
+        return False
     # rig 0.4 recorded the start time in the local timezone.
     return record.started in (
         process_started(record.pid),

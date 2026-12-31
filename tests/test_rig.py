@@ -1789,6 +1789,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         )
         self.addCleanup(kill_quietly, pid)
         self.write_state_file("FAILED", pid)
+        process.record_process(self.state_file.parent / "app.pid", pid, "app")
         cleanup = subprocess.Popen(
             [*rig_cmd(), "cleanup"],
             cwd=tree,
@@ -1849,6 +1850,19 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertIn("rig did not start", r.stderr)
         self.assertEqual(self.docker_log.read_text().count(self.COMPOSE_DOWN), 1)
+
+    def test_cleanup_skips_a_pid_without_a_start_time(self):
+        tree = self.run_checkout()
+        other = self.session_leader("exec sleep 300")
+        self.write_state_file("FAILED", other.pid)
+        for name in ("app.pid", "setup.pid"):
+            (self.state_file.parent / name).write_text(
+                json.dumps({"pid": other.pid, "started": None})
+            )
+        r = run_rig("cleanup", "--dry-run", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"skip pid {other.pid}", r.stdout)
+        self.assertNotIn("stop setup", r.stdout)
 
     def test_up_downs_leftover_project_of_an_earlier_up(self):
         tree = self.run_checkout()
@@ -2495,6 +2509,9 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             compose_project="verify-demo",
             compose_file=str(self.tmp / "verify" / "demo" / "compose.yaml"),
         )
+        (self.state_file.parent / "app.pid").write_text(
+            json.dumps({"pid": 99999, "started": "then"})
+        )
         with mock.patch.dict(os.environ, self.env):
             ctx = command.Ctx(
                 checkout.Checkout(tree, "demo", "main", "abc1234"),
@@ -2502,6 +2519,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                 argparse.Namespace(dry_run=False, json=False),
             )
             with (
+                mock.patch.object(process, "process_started", return_value="then"),
                 mock.patch.object(os, "kill", side_effect=PermissionError),
                 mock.patch.object(os, "killpg", side_effect=PermissionError),
                 self.assertRaises(errors.RigError) as raised,
