@@ -11,20 +11,11 @@ from typing import get_args
 from rig.checkout import Checkout
 from rig.config import MAX_PORT, expand
 from rig.context import placeholders, port_vars
-from rig.domain.app import AppShape, Config, LogProbe, Mode, Probe, Step, app_shape
+from rig.domain.app import AppShape, CmdProbe, Config, LogProbe, Mode, Probe, Step, app_shape
 from rig.domain.slots import SLOT_STRIDE, slot_ports
 from rig.errors import ConfigError, RigError
 from rig.lanes import Lane
 from rig.process import OUTPUT_TAIL
-
-
-def _step_templates(step: Step, key: str) -> list[tuple[str, str]]:
-    return [(f"{key}.cwd", step.cwd), *((f"{key}.cmd[{i}]", t) for i, t in enumerate(step.cmd))]
-
-
-def _probe_templates(probe: Probe, key: str) -> list[tuple[str, str]]:
-    return [(f"{key}.{k}", t) for k, t in probe.templates()]
-
 
 NOT_TEMPLATES = {
     "repo",
@@ -32,6 +23,7 @@ NOT_TEMPLATES = {
     "venv",
     "ports",
     "compose_project",
+    "compose_file",
     "compose_services",
     "ready_timeout",
     "default_mode",
@@ -40,16 +32,16 @@ NOT_TEMPLATES = {
     "deps",
     "max_runs",
 }
-TOML_KEYS = {"compose_file": "compose.file", "call_header_cmd": "call.header_cmd"}
+TOML_KEYS = {"call_header_cmd": "call.header_cmd"}
 
 
 def _walk(key: str, value: object) -> list[tuple[str, str]]:
     if isinstance(value, str):
         return [(key, value)]
     if isinstance(value, Step):
-        return _step_templates(value, key)
+        return [(f"{key}.cwd", value.cwd), *_walk(f"{key}.cmd", value.cmd)]
     if isinstance(value, get_args(Probe)):
-        return _probe_templates(value, key)
+        return [(f"{key}.{k}", t) for k, t in value.templates()]
     if isinstance(value, Mode):
         return _walk(f"{key}.env", value.env) + _walk(f"{key}.app", value.app)
     if isinstance(value, dict):
@@ -60,23 +52,33 @@ def _walk(key: str, value: object) -> list[tuple[str, str]]:
 
 
 def templates(cfg: Config) -> list[tuple[str, str]]:
-    values = {f.name: getattr(cfg, f.name) for f in fields(cfg) if f.name not in NOT_TEMPLATES}
-    if cfg.compose_file:
-        values["compose_file"] = "{skill}/" + cfg.compose_file
-    return [t for name, value in values.items() for t in _walk(TOML_KEYS.get(name, name), value)]
+    return [
+        t
+        for f in fields(cfg)
+        if f.name not in NOT_TEMPLATES
+        for t in _walk(TOML_KEYS.get(f.name, f.name), getattr(cfg, f.name))
+    ]
 
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
-URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s\"',\]]+")
+# The first branch is for an IPv6 host. Only there can the URL hold a ].
+URL = re.compile(
+    r"[A-Za-z][A-Za-z0-9+.-]*://"
+    r"(?:[^\s\"',/\[\]]*\[[^\s\"',\[\]]*\][^\s\"',\]]*|[^\s\"',\]]+)"
+)
 
 
 def url_problems(text: str) -> list[str]:
     problems = []
     for url in URL.findall(text):
         try:
-            host = urllib.parse.urlsplit(url).hostname
+            parts = urllib.parse.urlsplit(url)
+            host = parts.hostname
         except ValueError as e:
             problems.append(f"URL {url} does not parse ({e}), use 127.0.0.1 or localhost")
+            continue
+        # Clients such as curl read http:///x as host x.
+        if not parts.netloc and parts.scheme not in ("http", "https"):
             continue
         if host not in LOCAL_HOSTS:
             problems.append(f"host {host or '(none)'} is not local, use 127.0.0.1 or localhost")
@@ -86,7 +88,7 @@ def url_problems(text: str) -> list[str]:
     return problems
 
 
-PG_URL = re.compile(r"postgres(?:ql)?://[^\s\"']+", re.IGNORECASE)
+PG_URL = re.compile(r"postgres(?:ql)?(?:\+\w+)?://[^\s\"']+", re.IGNORECASE)
 
 
 def libpq_extra_hosts(text: str) -> list[str]:
@@ -94,18 +96,19 @@ def libpq_extra_hosts(text: str) -> list[str]:
 
     They are the 2nd and later hosts of the list, and host= or hostaddr= in the query.
     """
-    hosts = []
+    items: list[str] = []
     for url in PG_URL.findall(text):
         rest = url.split("://", 1)[1]
         authority = re.split(r"[/?#]", rest, maxsplit=1)[0].rsplit("@", 1)[-1]
-        for item in authority.split(",")[1:]:
-            hosts.append(
-                item[1 : item.find("]")] if item.startswith("[") else item.rsplit(":", 1)[0]
-            )
+        items += authority.split(",")[1:]
         query = rest.split("?", 1)[1].split("#", 1)[0] if "?" in rest else ""
         for key, value in urllib.parse.parse_qsl(query):
             if key in ("host", "hostaddr"):
-                hosts += value.split(",")
+                items += value.split(",")
+    hosts = [
+        i[1 : i.find("]")] if i.startswith("[") else re.sub(r"^([^:]*):\d*$", r"\1", i)
+        for i in items
+    ]
     return [h for h in hosts if h]
 
 
@@ -146,6 +149,16 @@ def cross_key_problems(cfg: Config) -> list[str]:
         problems.append(
             "ready: an app without ports.app needs a ready probe, for example a log probe"
         )
+    if cfg.compose_file and not (compose := cfg.skill_dir / cfg.compose_file).exists():
+        problems.append(f"compose.file: {compose} does not exist (rig expands no placeholder here)")
+    problems += [
+        f"setup[{i}].name: {step.name} holds a /, and rig names the log file of the step after it"
+        for i, step in enumerate(cfg.setup)
+        if "/" in step.name
+    ]
+    # A base URL that ends in its port would take the first letters of openapi into the port.
+    if re.fullmatch(r"[^/]*//[^/?#]*", cfg.base_url or "") and cfg.openapi[:1] not in "/?#":
+        problems.append(f"openapi: {cfg.openapi} must start with /, it is appended to the base URL")
     kinds = (("ready", cfg.ready), ("doctor", cfg.doctor))
     if any((mode.app or cfg.app) is None for mode in cfg.modes.values()):
         problems += [
@@ -154,12 +167,14 @@ def cross_key_problems(cfg: Config) -> list[str]:
             for p in probes
             if isinstance(p, LogProbe) and p.log == "app.log"
         ]
-    return problems + [
-        f"{kind}[{i}]: {problem}"
-        for kind, probes in kinds
-        for i, p in enumerate(probes)
-        for problem in p.problems(cfg)
-    ]
+    if not cfg.compose_project:
+        problems += [
+            f"{kind}[{i}]: probe {p.name} has a cmd, which needs compose, and rig.toml has none"
+            for kind, probes in kinds
+            for i, p in enumerate(probes)
+            if isinstance(p, CmdProbe)
+        ]
+    return problems
 
 
 def deps_template_problems(cfg: Config, subs: dict[str, str]) -> list[str]:
@@ -172,6 +187,9 @@ def deps_template_problems(cfg: Config, subs: dict[str, str]) -> list[str]:
             except ConfigError as e:
                 problems.append(f"{step.name}: {e.msg} (deps run before the venv exists)")
     return problems
+
+
+SKILL_PATH = re.compile(r"\{skill\}[^\s\"':;,]*")
 
 
 def template_problems(cfg: Config, subs: dict[str, str]) -> list[str]:
@@ -189,7 +207,11 @@ def template_problems(cfg: Config, subs: dict[str, str]) -> list[str]:
             continue
         problems += [f"{key}: {p}" for p in url_problems(text)]
         if "{skill}" in template and not Path(text).exists():
-            problems.append(f"{key}: {text} does not exist in the skill dir")
+            problems += [
+                f"{key}: {path} does not exist in the skill dir"
+                for path in (expand(t, subs) for t in SKILL_PATH.findall(template))
+                if not Path(path).exists()
+            ]
     return problems
 
 
@@ -207,7 +229,9 @@ def deps_problems(cfg: Config, checkout: Checkout, lane: Lane) -> list[str]:
     step = cfg.deps.check
     argv, cwd = [expand(t, ctx) for t in step.cmd], expand(step.cwd, ctx)
     try:
-        r = subprocess.run(argv, check=False, cwd=cwd, capture_output=True, text=True)
+        r = subprocess.run(
+            argv, check=False, cwd=cwd, capture_output=True, text=True, errors="replace"
+        )
     except OSError as e:
         return [f"deps.check: {shlex.join(argv)} did not start: {e}"]
     if r.returncode == 0:
@@ -248,15 +272,14 @@ PORT_VAR = re.compile(r"\$\{(VERIFY_\w+_PORT)\b")
 
 
 def compose_problems(name: str, text: str, rig_vars: set[str]) -> list[str]:
-    uncommented = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    lines = [line.split("#", 1)[0] for line in text.splitlines()]
     problems = [
         f"{name}: {var} is not set by rig (rig sets {', '.join(sorted(rig_vars))})"
-        for var in dict.fromkeys(PORT_VAR.findall(uncommented))
+        for var in dict.fromkeys(PORT_VAR.findall("\n".join(lines)))
         if var not in rig_vars
     ]
     ports_indent = None
-    for line in text.splitlines():
-        body = line.split("#", 1)[0]
+    for body in lines:
         if not body.strip():
             continue
         indent = len(body) - len(body.lstrip())

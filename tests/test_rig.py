@@ -46,7 +46,7 @@ from rig import (
     run_commands,
     validate,
 )
-from rig.cli import COMMANDS, build_parser
+from rig.cli import COMMANDS, build_parser, main
 from rig.domain import app as app_domain
 from rig.domain import run as run_domain
 from rig.domain import slots as slots_domain
@@ -436,6 +436,10 @@ class RigTest(unittest.TestCase):
                 self.assertEqual((r.returncode, r.stdout), (0, stdout), r.stderr)
         for args, error in (
             (("--", "/nonexistent/x"), "error: run: /nonexistent/x could not start"),
+            (
+                ("--cwd", "/nonexistent/d", "--", "true"),
+                "No such file or directory: /nonexistent/d",
+            ),
             (("--timeout", "0", "--", "true"), "error: run --timeout must be more than 0"),
         ):
             with self.subTest(args=args):
@@ -474,6 +478,8 @@ class RigTest(unittest.TestCase):
             (r.returncode, r.stdout), (0, f"cd {tree.resolve()} && touch x\n"), r.stderr
         )
         self.assertFalse((tree / "x").exists())
+        r = run_rig("run", "p", "--dry-run", "--cwd", "/a b", "--", "ls", cwd=tree, env=self.env)
+        self.assertEqual((r.returncode, r.stdout), (0, "cd '/a b' && ls\n"), r.stderr)
 
     def test_rig_run_needs_up(self):
         tree = self.worker_checkout(self.RUN_TOOL)
@@ -500,6 +506,17 @@ class RigTest(unittest.TestCase):
             Path(run_rig("info", "evidence", cwd=tree, env=self.env).stdout.strip()) / "b.txt"
         ).read_text()
         self.assertIn("\ufffdok\nEXIT: 0\n", proof)
+
+    def test_rig_run_proof_puts_the_exit_on_its_own_line(self):
+        tree = self.worker_checkout(self.RUN_TOOL)
+        self.write_state_file("UP", None)
+        r = run_rig("run", "p", "--", "printf", "foo", cwd=tree, env=self.env)
+        self.assertEqual((r.returncode, r.stdout), (0, "foo\n"), r.stderr)
+        run_rig("run", "p", "--", "true", cwd=tree, env=self.env)
+        args = ("run", "p", "--timeout", "1", "--", "sh", "-c", "printf baz; sleep 30")
+        run_rig(*args, cwd=tree, env=self.env)
+        lines = [line for line in self.proof("p").splitlines() if not line.startswith("---")]
+        self.assertEqual(lines, ["foo", "EXIT: 0", "EXIT: 0", "baz", "TIMEOUT after 1 s"])
 
     def test_rig_run_signal_exit_uses_shell_code(self):
         tree = self.rig_run_up()
@@ -736,6 +753,7 @@ class RigTest(unittest.TestCase):
         log_probe = 'ready = { name = "s", log = "app.log", contains = "x" }\n'
         no_app = "ready: probe s reads app.log, and no app runs (add app to rig.toml)"
         db_url = 'env = { DATABASE_URL = "postgresql://u:p@%s" }\n'
+        driver_url = db_url.replace("postgresql", "postgresql+psycopg2")
         for name, toml, expected in (
             ("unknown key", demo.replace('name = "http"', 'name = "http", cwdd = "x"'), "cwdd"),
             ("unknown top key", demo + 'bogus = "x"\n', "bogus"),
@@ -745,7 +763,55 @@ class RigTest(unittest.TestCase):
             ("host list", demo + db_url % "127.0.0.1,db.example.com:5432/x", "db.example.com"),
             ("host query", demo + db_url % "127.0.0.1/x?host=db.example.com", "db.example.com"),
             ("hostaddr", demo + db_url % "localhost/x?hostaddr=10.1.2.3", "10.1.2.3"),
-            ("bad url", demo + 'env = { X = "http://[::1]:8000" }\n', "env.X"),
+            (
+                "host query of a driver URL",
+                demo + driver_url % "127.0.0.1/x?host=db.example.com:5432",
+                "host db.example.com is not local",
+            ),
+            (
+                "host list of a driver URL",
+                demo + driver_url % "127.0.0.1,db.example.com/x",
+                "host db.example.com is not local",
+            ),
+            ("bad url", demo + 'env = { X = "http://[::1" }\n', "env.X: URL http://[::1 does not"),
+            ("ipv6 url", demo + 'env = { X = "http://u@[::1]:80/" }\n', "host ::1 is not local"),
+            ("url with only a port", demo + 'env = { X = "tcp://:80/x" }\n', "host (none)"),
+            ("http url without host", demo + 'env = { X = "http:///x.com" }\n', "host (none)"),
+            ("empty setup cmd", demo + 'setup = [{ name = "s", cmd = [] }]\n', "setup[0].cmd must"),
+            ("empty deps", demo + 'deps = { check = [], sync = ["x"] }\n', "deps.check must"),
+            ("empty header_cmd", demo + "call = { header_cmd = [] }\n", "call.header_cmd must"),
+            (
+                "empty host_cmd",
+                self.TOOL + 'doctor = [{ name = "h", host_cmd = [], contains = "x" }]\n',
+                "doctor[0].host_cmd must hold a command",
+            ),
+            ("negative ready", full(ready, "timeout = -5 }\ndoctor"), "ready.timeout must be"),
+            ("negative settle", demo + "settle_timeout = -3\n", "settle_timeout must be"),
+            ("no settle time", demo + "settle_timeout = 0\n", "settle_timeout must be"),
+            *(
+                (
+                    f"port {port} with max_runs {runs}",
+                    self.TOOL.replace("18998", port) + f"max_runs = {runs}\n",
+                    f"ports.db must be an integer from 1 to 65535, got {port}",
+                )
+                for port, runs in (("-5", 1), ("0", 1), ("0", 4), ("70000", 1))
+            ),
+            (
+                "setup name with a slash",
+                demo + 'setup = [{ name = "db/migrate", cmd = ["true"] }]\n',
+                "setup[0].name: db/migrate holds a /",
+            ),
+            (
+                "compose probe with an empty project",
+                'compose = { project = "", file = "compose.yaml" }\n'
+                + 'doctor = [{ name = "h", cmd = ["ps"], contains = "x" }]\n',
+                "doctor[0]: probe h has a cmd, which needs compose, and rig.toml has none",
+            ),
+            (
+                "openapi without a slash",
+                demo + 'openapi = "openapi.json"\n',
+                "openapi: openapi.json must start with /, it is appended to the base URL",
+            ),
             ("ready type", demo + "ready = 5\n", "a table or an array of tables"),
             (
                 "two probe kinds",
@@ -763,11 +829,21 @@ class RigTest(unittest.TestCase):
                 "doctor[0].timeout",
             ),
             ("skill file", full('broker.py", "publish', 'nope.py", "publish'), "nope.py"),
+            (
+                "skill file in a value",
+                demo + 'env = { X = "{tree}:{skill}/no.py:a" }\n',
+                "/no.py d",
+            ),
             ("compose file", full('file = "compose.yaml"', 'file = "gone.yaml"'), "gone.yaml"),
+            (
+                "placeholder in compose.file",
+                full('file = "compose.yaml"', 'file = "compose-{mode}.yaml"'),
+                "/compose-{mode}.yaml does not exist",
+            ),
             ("mode", full('default_mode = "real"', 'default_mode = "nope"'), "default_mode"),
             ("same port", full("db = 18998", "db = 18999"), "18999"),
             ("settle", demo + 'settle_queues = ["demo.created"]\n', "settle_queues"),
-            ("no runs", demo + "max_runs = 0\n", "max_runs must be at least 1"),
+            ("no runs", demo + "max_runs = 0\n", "max_runs must be an integer of 1 or more"),
             (
                 "port overflow",
                 demo.replace("18999", "65000") + "max_runs = 2\n",
@@ -828,8 +904,22 @@ class RigTest(unittest.TestCase):
     def test_check_accepts_a_valid_config(self):
         demo = (DEMO / "rig.toml").read_text(encoding="utf-8")
         hosts = "postgresql://u@127.0.0.1,localhost:5432/x?host=/tmp"
+        slash = 'base_url = "http://127.0.0.1:{port.app}/"\nopenapi = "openapi.json"\n'
+        self.assertEqual(self.check_problems(demo + slash), [])
         self.assertEqual(self.check_problems(self.full()), [])
-        self.assertEqual(self.check_problems(demo + f'env = {{ DATABASE_URL = "{hosts}" }}\n'), [])
+        for url in (
+            hosts,
+            "postgresql+psycopg://u:p@127.0.0.1/x?host=127.0.0.1:5432",
+            "postgresql:///x?host=/tmp",
+            "sqlite:///{run}/x.db",
+            "file:///tmp/a",
+        ):
+            with self.subTest(url=url):
+                toml = demo + f'env = {{ DATABASE_URL = "{url}" }}\n'
+                self.assertEqual(self.check_problems(toml), [])
+        for value in ("{skill}:{tree}", "--c={skill}/rig.toml", "cat {skill}/serve.py; ls"):
+            with self.subTest(value=value):
+                self.assertEqual(self.check_problems(demo + f'env = {{ X = "{value}" }}\n'), [])
 
     def test_load_config_reads_both_ready_shapes(self):
         one = 'ready = { name = "health", url = "{base}/ht", contains = "OK", timeout = 5 }'
@@ -1006,6 +1096,24 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("check", cwd=self.outside, env=env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout.strip(), "ok demo")
+
+    def test_roots_are_absolute(self):
+        for root, name, default in (
+            (config.verify_root, "RIG_VERIFY_DIR", "~/.agents/verify"),
+            (config.cache_root, "RIG_CACHE_DIR", "~/.cache/rig"),
+        ):
+            for value, expected in (("rel", Path.cwd() / "rel"), ("", Path(default).expanduser())):
+                with (
+                    self.subTest(name=name, value=value),
+                    mock.patch.dict(os.environ, {name: value}),
+                ):
+                    self.assertEqual(root(), expected)
+
+    def test_load_config_names_a_file_that_is_not_utf8(self):
+        (self.tmp / "rig.toml").write_bytes(b'venv = "\xff"\n')
+        with self.assertRaises(errors.ConfigError) as caught:
+            config.load_config(self.tmp)
+        self.assertIn(f"{self.tmp / 'rig.toml'}: 'utf-8' codec", caught.exception.msg)
 
     def test_expand_unknown_name_raises_config_error(self):
         self.assertEqual(config.expand("{port.app}/x", {"port.app": "18999"}), "18999/x")
@@ -1464,11 +1572,12 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     def test_require_up_names_up_lanes(self):
         lane_a, _ = self.two_lanes()
         self.up_ok(lane_a)
-        r = run_rig("doctor", cwd=self.tmp / "demo", env=self.env)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("no run of demo is up", r.stderr)
-        self.assertIn("up lanes: lane-a", r.stderr)
-        self.assertIn("--lane lane-a", r.stderr)
+        for name in ("doctor", "logs"):
+            r = run_rig(name, cwd=self.tmp / "demo", env=self.env)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("no run of demo is up", r.stderr)
+            self.assertIn("up lanes: lane-a", r.stderr)
+            self.assertIn("--lane lane-a", r.stderr)
 
     def test_cleanup_named_lane_without_state_runs_no_down(self):
         lane_x = self.make_worktree(self.run_checkout(), "lane-x")
@@ -2192,6 +2301,13 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("deps.check", r.stderr)
         self.assertIn("{venv}", r.stderr)
 
+    def test_check_reads_deps_output_that_is_not_utf8(self):
+        tree = self.run_checkout(
+            """deps = { check = ["sh", "-c", "printf '\\\\377'"], sync = ["true"] }\n"""
+        )
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_up_recovers_a_run_whose_app_died(self):
         tree = self.run_checkout()
         self.write_state_file("UP", 99999)
@@ -2533,6 +2649,62 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertTrue(lines[0].startswith("compose -p demo-verify -f"), lines[0])
         self.assertIn("exec -T", lines[0])
 
+    def test_db_and_publish_replace_invalid_utf8(self):
+        tree = self.db_checkout()
+        self.write_state_file("UP", None)
+        (self.state_file.parent / "payload").write_text("{}")
+        bad = self.tmp / "bad-output"
+        bad.write_text("#!/bin/sh\nprintf '\\377ok\\n'\n")
+        bad.chmod(0o755)
+        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
+        rig_toml.write_text(rig_toml.read_text() + f'publish = {{ name = "b", cmd = ["{bad}"] }}\n')
+        env = {**self.env, "RIG_DOCKER": str(bad)}
+        for name, arg in (("db", "select 1"), ("publish", str(self.state_file.parent / "payload"))):
+            with self.subTest(name=name):
+                r = run_rig(name, arg, "--proof", name, cwd=tree, env=env)
+                self.assertEqual((r.returncode, r.stdout), (0, "\ufffdok\n"), r.stderr)
+                self.assertIn("\ufffdok\n", self.proof(name))
+
+    def test_commands_expand_the_values_of_the_run(self):
+        tree = self.db_checkout()
+        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
+        header_log = self.tmp / "header-args"
+        rig_toml.write_text(
+            rig_toml.read_text().replace('"psql", "-At"', '"{mode}", "{evidence}"')
+            + 'call = { header_cmd = ["sh", "-c", '
+            + f"""'echo "$0 $1" > {header_log}', "{{mode}}", "{{evidence}}"] }}\n"""
+            + "[modes.default]\n[modes.real]\n"
+        )
+        evidence = self.tmp / "cache" / "demo" / "evidence"
+        run_args = ("run", "p", "--dry-run", "--", "{mode}", "{evidence}")
+        for mode, name in (("default", "check"), ("real", "r1")):
+            with self.subTest(mode=mode):
+                values = f"{mode} {evidence / name}"
+                for args in (("db", "--dry-run", "select 1"), run_args):
+                    r = run_rig(*args, cwd=tree, env=self.env)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertIn(f" {values}", r.stdout)
+                run_rig("routes", cwd=tree, env=self.env)
+                self.assertEqual(header_log.read_text(), f"{values}\n")
+            self.write_state_file("UP", None)
+            state = json.loads(self.state_file.read_text())
+            self.state_file.write_text(json.dumps({**state, "mode": "real"}))
+
+    def test_db_runs_in_its_cwd(self):
+        tree = self.db_checkout()
+        (tree / "sub").mkdir()
+        fake = self.tmp / "pwd-docker"
+        fake.write_text("#!/bin/sh\npwd -P\n")
+        fake.chmod(0o755)
+        env = {**self.env, "RIG_DOCKER": str(fake)}
+        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
+        text = rig_toml.read_text()
+        for cwd, expected in (("", rig_toml.parent), (', cwd = "{tree}"', tree)):
+            with self.subTest(cwd=cwd):
+                rig_toml.write_text(text.replace('"-c"] }', f'"-c"]{cwd} }}'))
+                r = run_rig("db", "select 1", cwd=tree / "sub", env=env)
+                self.assertEqual((r.returncode, r.stdout), (0, f"{expected.resolve()}\n"), r.stderr)
+
     def test_db_without_compose_names_the_key(self):
         tree = self.db_checkout(compose=False)
         r = run_rig("db", "select 1", cwd=tree, env=self.env)
@@ -2641,6 +2813,56 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn("fix: check the app with rig doctor", r.stderr)
                 self.assertNotIn("Traceback", r.stderr)
+
+    def answering_run(self, answers: dict[str, tuple[int, list[tuple[str, str]]]]) -> Path:
+        """A demo checkout whose run is a server that gives one answer for each path."""
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                status, headers = answers[self.path]
+                self.send_response(status)
+                for header in headers:
+                    self.send_header(*header)
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *args):
+                pass
+
+        tree = self.demo_checkout()
+        server = QuickHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.write_state_file("UP", None, port=server.server_port)
+        return tree
+
+    def test_call_follows_only_a_local_redirect(self):
+        tree = self.answering_run(
+            {
+                "/": (200, []),
+                "/local": (302, [("Location", "/")]),
+                "/remote": (302, [("Location", "http://verify.invalid/x")]),
+            }
+        )
+        r = run_rig("call", "p", "GET", "/local", cwd=tree, env=self.env)
+        self.assertEqual((r.returncode, r.stdout), (0, "ok\n"), r.stderr)
+        r = run_rig("call", "p", "GET", "/remote", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("redirects to http://verify.invalid/x, which is not local", r.stderr)
+        self.assertIn("\nfix: make the app redirect to 127.0.0.1 or localhost", r.stderr)
+
+    def test_call_names_a_request_that_cannot_be_sent(self):
+        tree = self.answering_run({})
+        for args in (("/é",), ("/", "-H", "X: a€"), ("/", "-H", "X: a\nb")):
+            with self.subTest(args=args):
+                r = run_rig("call", "p", "GET", *args, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertRegex(
+                    r.stderr, r"\Aerror: GET http://.+ is not a valid request: .+\nfix: "
+                )
 
     def test_call_appends_to_existing_proof(self):
         tree = self.run_checkout()
@@ -2839,6 +3061,17 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("cleanup", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertFalse(self.state_file.exists())
+
+    def test_missing_program_other_than_docker_gets_its_own_fix(self):
+        error = FileNotFoundError(2, "No such file or directory", "lsof")
+        with (
+            mock.patch.object(sys.modules["rig.cli"], "resolve_checkout", side_effect=error),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            self.assertEqual(main(["info"]), 1)
+        self.assertIn("'lsof'\nfix: check the path and permissions in the error", err.getvalue())
+        self.assertIn("install the program", err.getvalue())
+        self.assertNotIn("ocker", err.getvalue())
 
     def test_missing_docker_reports_fix_and_preserves_recovery(self):
         tree = self.recording_checkout(
@@ -3216,6 +3449,8 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
                 self.send_response(int(self.path[1:]))
                 self.send_header("Set-Cookie", "first=1")
                 self.send_header("Set-Cookie", "second=2")
+                self.send_header("Link", "<a>; rel=first")
+                self.send_header("Link", "<b>; rel=last")
                 self.end_headers()
                 self.wfile.write(b"{}")
 
@@ -3238,7 +3473,9 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
                     line for line in self.proof(name).splitlines() if line.startswith("Set-Cookie:")
                 ]
                 self.assertEqual(cookies, ["Set-Cookie: <masked>", "Set-Cookie: <masked>"])
-                self.assertEqual(json.loads(r.stdout)["headers"]["Set-Cookie"], "<masked>")
+                headers = json.loads(r.stdout)["headers"]
+                self.assertEqual(headers["Set-Cookie"], "<masked>, <masked>")
+                self.assertEqual(headers["Link"], "<a>; rel=first, <b>; rel=last")
 
     def test_run_checked_raises_with_output_tail(self):
         with self.assertRaises(errors.RigError) as caught:
@@ -3252,7 +3489,6 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
             validate.templates(config.load_config(self.tmp / "verify" / "demo")),
             [
                 ("base_url", "http://127.0.0.1:{port.app}"),
-                ("compose.file", "{skill}/compose.yaml"),
                 ("env.PYTHONPATH", "{tree}"),
                 ("env.DATABASE_URL", "postgresql://u:p@localhost:{port.db}/x"),
                 ("setup[0].cwd", "{tree}"),
@@ -3276,7 +3512,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
                 ("modes.fake.app.cmd[0]", "{venv}/bin/python"),
                 ("modes.fake.app.cmd[1]", "{skill}/broker.py"),
                 ("openapi", "/openapi.json"),
-                ("db.cwd", "{run}"),
+                ("db.cwd", "{skill}"),
                 ("db.cmd[0]", "exec"),
                 ("db.cmd[1]", "-T"),
                 ("db.cmd[2]", "db"),
@@ -3298,6 +3534,74 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
     def test_every_probe_kind_has_a_body(self):
         self.assertEqual(set(config.PROBE_KINDS.values()), set(probes.BODIES))
+
+    def probe_failures(
+        self, doctor: str, docker: str = "exit 0", **state: object
+    ) -> dict[str, str]:
+        """The failing probes of a doctor list, run in this process with a docker script."""
+        skill = self.tmp / "verify" / "demo"
+        skill.mkdir(exist_ok=True)
+        (skill / "rig.toml").write_text(
+            f'compose = {{ project = "p", file = "c.yml" }}\ndoctor = [{doctor}]\n',
+            encoding="utf-8",
+        )
+        fake = self.tmp / "probe-docker"
+        fake.write_text(f"#!/bin/sh\n{docker}\n", encoding="utf-8")
+        fake.chmod(0o755)
+        cfg = config.load_config(skill)
+        run = run_domain.ToolRun(
+            **{
+                "phase": run_domain.Phase.UP,
+                "repo": "demo",
+                "tree": str(self.tmp),
+                "branch": "main",
+                "head": "abc1234",
+                "mode": "default",
+                "ports": {},
+                "base": None,
+                "evidence": str(self.tmp),
+                "started": "2026-11-05T10:00:00",
+                **state,
+            }
+        )
+        subs = {"tree": str(self.tmp), "run": str(self.tmp / "no-run")}
+        with mock.patch.dict(os.environ, RIG_DOCKER=str(fake)):
+            return probes.failing_probes(
+                cfg, run, cfg.doctor, subs, {}, time.monotonic() + HANG_LIMIT
+            )
+
+    def test_probes_with_one_name_are_each_checked(self):
+        doctor = ", ".join(
+            f'{{ name = "a", host_cmd = ["echo", "{word}"], contains = "two" }}'
+            for word in ("one", "two")
+        )
+        self.assertEqual(self.probe_failures(doctor), {"a": "one\n"})
+
+    def test_error_text_of_rig_satisfies_no_probe(self):
+        for doctor in (
+            '{ name = "a", log = "worker.log", contains = "worker" }',
+            '{ name = "a", url = "http://127.0.0.1:1/health", contains = "error" }',
+            '{ name = "a", host_cmd = ["/nonexistent/x"], contains = "" }',
+        ):
+            with self.subTest(doctor=doctor):
+                failing = self.probe_failures(doctor)
+                self.assertEqual(list(failing), ["a"])
+                self.assertRegex(failing["a"], r"\A<.+>\Z")
+
+    CMD_PROBE = '{ name = "a", cmd = ["exec"], contains = "ok" }'
+
+    def test_cmd_probe_shows_why_its_command_failed(self):
+        failing = self.probe_failures(self.CMD_PROBE, "echo 'db is not running' >&2; exit 1")
+        self.assertEqual(failing, {"a": "<exited 1: db is not running>"})
+        self.assertEqual(self.probe_failures(self.CMD_PROBE, "echo ok; exit 1"), {})
+
+    def test_cmd_probe_replaces_invalid_utf8(self):
+        self.assertEqual(self.probe_failures(self.CMD_PROBE, "printf '\\377ok'"), {})
+
+    def test_host_cmd_probe_names_a_mode_that_is_gone(self):
+        doctor = '{ name = "a", host_cmd = ["true"], contains = "" }'
+        with self.assertRaisesRegex(errors.RigError, "mode gone is not in rig.toml"):
+            self.probe_failures(doctor, mode="gone")
 
     def test_parse_queues_reads_rows(self):
         QueueRow = drive_commands.QueueRow
@@ -3442,8 +3746,9 @@ settle_timeout = 1
 
     def write_queue_output(self, rows: str, code: int = 0) -> None:
         self.queue_docker.write_text(
-            "#!/usr/bin/env python3\nimport json, sys\nfrom pathlib import Path\n"
+            "#!/usr/bin/env python3\nimport json, os, sys\nfrom pathlib import Path\n"
             f"Path({str(self.tmp / 'queue-argv.json')!r}).write_text(json.dumps(sys.argv[1:]))\n"
+            f"Path({str(self.tmp / 'queue-env.json')!r}).write_text(json.dumps(dict(os.environ)))\n"
             f"sys.stdout.write({rows!r})\nsys.exit({code})\n"
         )
         self.queue_docker.chmod(0o755)
@@ -3460,6 +3765,7 @@ settle_timeout = 1
         )
         (self.tmp / "active").mkdir()
         self.state_file.write_text(json.dumps(state))
+        self.env["DOCKER_HOST"] = "tcp://x"
         for flags in ((), ("--json",)):
             r = run_rig("queues", *flags, "--lane", "main", cwd=tree, env=self.env)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -3490,6 +3796,11 @@ settle_timeout = 1
                 f"http://127.0.0.1:{DB_PORT}",
                 str(DB_PORT),
             ],
+        )
+        compose_env = json.loads((self.tmp / "queue-env.json").read_text())
+        self.assertEqual(
+            (compose_env.get("VERIFY_APP_PORT"), compose_env.get("DOCKER_HOST")),
+            (str(DB_PORT), "tcp://x"),
         )
         for rows, code in (("bad row\n", 0), ("q\tno\t0\t1\n", 0), ("broker down\n", 3), ("", 0)):
             self.write_queue_output(rows, code)
@@ -3554,6 +3865,15 @@ settle_timeout = 1
                     drive_commands.wait_settle(ctx)
                 self.assertEqual(caught.exception.msg, f"queues did not settle after 7s: {details}")
                 self.assertEqual(clock, [107.0])
+
+    def test_wait_settle_without_a_watched_queue_names_the_key(self):
+        tree = self.queue_checkout("q\t5\t2\t0\n")
+        rig_toml = self.tmp / "verify/demo/rig.toml"
+        rig_toml.write_text(rig_toml.read_text().replace('settle_queues = ["q"]\n', ""))
+        r = run_rig("wait-settle", cwd=tree, env=self.env)
+        self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
+        self.assertIn("error: rig.toml has no settle_queues, so rig watches no queue\n", r.stderr)
+        self.assertIn('fix: add settle_queues = ["<queue>"] to rig.toml', r.stderr)
 
     def test_wait_settle_returns_when_empty(self):
         tree = self.queue_checkout("q\t0\t0\t1\nother\t3\t0\t1\n")
@@ -3671,6 +3991,24 @@ settle_timeout = 1
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout, "Traceback: bad port\n")
 
+    def test_closed_output_pipe_is_not_a_failure(self):
+        tree = self.demo_checkout()
+        for name in ("info", "check"):
+            with self.subTest(name=name):
+                reader, writer = os.pipe()
+                os.close(reader)
+                r = subprocess.run(
+                    [*rig_cmd(), name],
+                    check=False,
+                    cwd=tree,
+                    env=rig_env(self.env),
+                    stdout=writer,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                os.close(writer)
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+
     def test_logs_tails_app_log(self):
         tree = self.demo_checkout()
         self.write_state_file("UP", None)
@@ -3694,6 +4032,7 @@ settle_timeout = 1
         (self.state_file.parent / "app.log").write_text("one\ntwo\n")
         for name, option, value in (
             ("wait-settle", "--timeout", "-1"),
+            ("wait-settle", "--timeout", "0"),
             ("wait-settle", "--timeout", "nan"),
             ("wait-settle", "--timeout", "inf"),
             ("logs", "--lines", "-1"),
@@ -3701,7 +4040,7 @@ settle_timeout = 1
             with self.subTest(command=name, value=value):
                 r = run_rig(name, option, value, cwd=tree, env=self.env)
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-                self.assertRegex(r.stderr, r"\Aerror: .+\nfix: .+")
+                self.assertRegex(r.stderr, r"\Aerror: .+ must be .+\nfix: .+")
         r = run_rig("logs", "--lines", "0", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout, "\n")

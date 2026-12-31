@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 from rig.domain.app import (
-    MAX_RUNS_DEFAULT,
     CmdProbe,
     Config,
     Deps,
@@ -23,12 +22,17 @@ from rig.domain.app import (
 from rig.errors import ConfigError
 
 
+def _root(name: str, default: str) -> Path:
+    # Steps run in other dirs, so a relative path must not reach {run} or {skill}.
+    return Path(os.environ.get(name) or default).expanduser().absolute()
+
+
 def verify_root() -> Path:
-    return Path(os.environ.get("RIG_VERIFY_DIR", "~/.agents/verify")).expanduser()
+    return _root("RIG_VERIFY_DIR", "~/.agents/verify")
 
 
 def cache_root() -> Path:
-    return Path(os.environ.get("RIG_CACHE_DIR", "~/.cache/rig")).expanduser()
+    return _root("RIG_CACHE_DIR", "~/.cache/rig")
 
 
 def private_dir(path: Path) -> Path:
@@ -43,12 +47,24 @@ def docker_bin() -> str:
     return os.environ.get("RIG_DOCKER", "docker")
 
 
+MAX_RUNS_DEFAULT = 4
 SETTLE_TIMEOUT_DEFAULT = 10
 MAX_PORT = 65535
 
 
 def _need[T](value: object, kind: type[T], key: str, what: str) -> T:
-    if not isinstance(value, kind) or isinstance(value, bool) and kind is int:
+    if not isinstance(value, kind):
+        raise ConfigError(
+            f"rig.toml: {key} must be {what}, got {value!r}", f"write {key} as {what}"
+        )
+    return value
+
+
+def _int(value: object, key: str, low: int, high: int | None = None) -> int:
+    if type(value) is not int or value < low or high is not None and value > high:
+        what = (
+            f"an integer of {low} or more" if high is None else f"an integer from {low} to {high}"
+        )
         raise ConfigError(
             f"rig.toml: {key} must be {what}, got {value!r}", f"write {key} as {what}"
         )
@@ -77,12 +93,21 @@ def _str_list(value: object, key: str) -> tuple[str, ...]:
     return tuple(_need(v, str, key, "a list of strings") for v in items)
 
 
-def _step(value: object, key: str) -> Step:
+def _argv(value: object, key: str) -> tuple[str, ...]:
+    argv = _str_list(value, key)
+    if not argv:
+        raise ConfigError(
+            f"rig.toml: {key} must hold a command, got []", f"write the command in {key}"
+        )
+    return argv
+
+
+def _step(value: object, key: str, cwd: str = "{run}") -> Step:
     t = _table(value, key, {"name", "cmd", "cwd"})
     return Step(
         name=_need(_get(t, "name", f"{key}.name"), str, f"{key}.name", "a string"),
-        cmd=_str_list(_get(t, "cmd", f"{key}.cmd"), f"{key}.cmd"),
-        cwd=_need(t.get("cwd", "{run}"), str, f"{key}.cwd", "a string"),
+        cmd=_argv(_get(t, "cmd", f"{key}.cmd"), f"{key}.cmd"),
+        cwd=_need(t.get("cwd", cwd), str, f"{key}.cwd", "a string"),
     )
 
 
@@ -111,7 +136,7 @@ def _probe(value: object, where: str, keys: set[str] = PROBE_KEYS) -> Probe:
     name = _need(_get(t, "name", f"{where}.name"), str, f"{where}.name", "a string")
     kind = kinds[0]
     target: str | tuple[str, ...] = (
-        _str_list(t[kind], f"{where}.{kind}")
+        _argv(t[kind], f"{where}.{kind}")
         if kind in LIST_KINDS
         else _need(t[kind], str, f"{where}.{kind}", "a string")
     )
@@ -132,7 +157,7 @@ def _ready(value: object) -> tuple[tuple[Probe, ...], int]:
         return tuple(_probe(v, f"ready[{i}]") for i, v in enumerate(value)), READY_TIMEOUT
     t = _need(value, dict, "ready", "a table or an array of tables")
     probe = _probe(t, "ready", PROBE_KEYS | {"timeout"})
-    return (probe,), _need(t.get("timeout", READY_TIMEOUT), int, "ready.timeout", "an integer")
+    return (probe,), _int(t.get("timeout", READY_TIMEOUT), "ready.timeout", 0)
 
 
 def _env(value: object, key: str) -> dict[str, str]:
@@ -163,7 +188,7 @@ def _deps(value: object) -> Deps:
     cwd = _need(t.get("cwd", "{tree}"), str, "deps.cwd", "a string")
     return Deps(
         *(
-            Step(f"deps.{k}", _str_list(_get(t, k, f"deps.{k}"), f"deps.{k}"), cwd)
+            Step(f"deps.{k}", _argv(_get(t, k, f"deps.{k}"), f"deps.{k}"), cwd)
             for k in ("check", "sync")
         )
     )
@@ -171,16 +196,7 @@ def _deps(value: object) -> Deps:
 
 def _ports(value: object) -> dict[str, int]:
     t = _need(value, dict, "ports", "a table of name = port")
-    return {k: _need(v, int, f"ports.{k}", "an integer") for k, v in t.items()}
-
-
-def _max_runs(value: object) -> int:
-    if type(value) is not int or value < 1:
-        raise ConfigError(
-            f"rig.toml: max_runs must be at least 1, got {value!r}",
-            "write max_runs as an integer of 1 or more",
-        )
-    return value
+    return {k: _int(v, f"ports.{k}", 1, MAX_PORT) for k, v in t.items()}
 
 
 def _list(value: object, key: str) -> list[Any]:
@@ -233,7 +249,9 @@ def _config(skill_dir: Path, data: dict[str, Any]) -> Config:
         for k, v in _need(t.get("modes", {}), dict, "modes", "a table of mode tables").items()
     }
     call = _table(t.get("call", {}), "call", {"header_cmd"})
-    optional_step = {k: _step(t[k], k) if k in t else None for k in ("db", "publish", "queues")}
+    # rig db can run with no run up, and then {run} does not exist.
+    db = _step(t["db"], "db", cwd="{skill}") if "db" in t else None
+    optional_step = {k: _step(t[k], k) if k in t else None for k in ("publish", "queues")}
     ready, ready_timeout = _ready(t.get("ready", []))
     ports = _ports(t.get("ports", {}))
     default_base = "http://127.0.0.1:{port.app}" if "app" in ports else None
@@ -261,18 +279,16 @@ def _config(skill_dir: Path, data: dict[str, Any]) -> Config:
         modes=modes or {DEFAULT_MODE: Mode(DEFAULT_MODE, {}, None)},
         default_mode=_need(t.get("default_mode", DEFAULT_MODE), str, "default_mode", "a string"),
         openapi=_need(t.get("openapi", "/openapi.json"), str, "openapi", "a string"),
-        db=optional_step["db"],
+        db=db,
         publish=optional_step["publish"],
         queues=optional_step["queues"],
         settle_queues=_str_list(t.get("settle_queues", []), "settle_queues"),
-        settle_timeout=_need(
-            t.get("settle_timeout", SETTLE_TIMEOUT_DEFAULT), int, "settle_timeout", "an integer"
-        ),
-        call_header_cmd=_str_list(call["header_cmd"], "call.header_cmd")
+        settle_timeout=_int(t.get("settle_timeout", SETTLE_TIMEOUT_DEFAULT), "settle_timeout", 1),
+        call_header_cmd=_argv(call["header_cmd"], "call.header_cmd")
         if "header_cmd" in call
         else None,
         deps=_deps(t["deps"]) if "deps" in t else None,
-        max_runs=_max_runs(t.get("max_runs", MAX_RUNS_DEFAULT)),
+        max_runs=_int(t.get("max_runs", MAX_RUNS_DEFAULT), "max_runs", 1),
     )
 
 
@@ -284,6 +300,8 @@ def load_config(skill_dir: Path) -> Config:
         return _config(skill_dir, tomllib.loads(path.read_text(encoding="utf-8")))
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}: {e}", "fix the TOML syntax") from e
+    except UnicodeDecodeError as e:
+        raise ConfigError(f"{path}: {e}", "save the file as UTF-8") from e
 
 
 PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
