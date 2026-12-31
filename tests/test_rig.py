@@ -687,6 +687,7 @@ class RigTest(unittest.TestCase):
         log_probe = 'ready = { name = "s", log = "app.log", contains = "x" }\n'
         no_app = "ready: probe s reads app.log, and no app runs (add app to rig.toml)"
         db_url = 'env = { DATABASE_URL = "postgresql://u:p@%s" }\n'
+        driver_url = db_url.replace("postgresql", "postgresql+psycopg2")
         for name, toml, expected in (
             ("unknown key", demo.replace('name = "http"', 'name = "http", cwdd = "x"'), "cwdd"),
             ("unknown top key", demo + 'bogus = "x"\n', "bogus"),
@@ -696,6 +697,16 @@ class RigTest(unittest.TestCase):
             ("host list", demo + db_url % "127.0.0.1,db.example.com:5432/x", "db.example.com"),
             ("host query", demo + db_url % "127.0.0.1/x?host=db.example.com", "db.example.com"),
             ("hostaddr", demo + db_url % "localhost/x?hostaddr=10.1.2.3", "10.1.2.3"),
+            (
+                "host query of a driver URL",
+                demo + driver_url % "127.0.0.1/x?host=db.example.com:5432",
+                "host db.example.com is not local",
+            ),
+            (
+                "host list of a driver URL",
+                demo + driver_url % "127.0.0.1,db.example.com/x",
+                "host db.example.com is not local",
+            ),
             ("bad url", demo + 'env = { X = "http://[::1]:8000" }\n', "env.X"),
             ("ready type", demo + "ready = 5\n", "a table or an array of tables"),
             (
@@ -780,7 +791,10 @@ class RigTest(unittest.TestCase):
         demo = (DEMO / "rig.toml").read_text(encoding="utf-8")
         hosts = "postgresql://u@127.0.0.1,localhost:5432/x?host=/tmp"
         self.assertEqual(self.check_problems(self.full()), [])
-        self.assertEqual(self.check_problems(demo + f'env = {{ DATABASE_URL = "{hosts}" }}\n'), [])
+        for url in (hosts, "postgresql+psycopg://u:p@127.0.0.1/x?host=127.0.0.1:5432"):
+            with self.subTest(url=url):
+                toml = demo + f'env = {{ DATABASE_URL = "{url}" }}\n'
+                self.assertEqual(self.check_problems(toml), [])
 
     def test_load_config_reads_both_ready_shapes(self):
         one = 'ready = { name = "health", url = "{base}/ht", contains = "OK", timeout = 5 }'

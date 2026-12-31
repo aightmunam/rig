@@ -86,7 +86,7 @@ def url_problems(text: str) -> list[str]:
     return problems
 
 
-PG_URL = re.compile(r"postgres(?:ql)?://[^\s\"']+", re.IGNORECASE)
+PG_URL = re.compile(r"postgres(?:ql)?(?:\+\w+)?://[^\s\"']+", re.IGNORECASE)
 
 
 def libpq_extra_hosts(text: str) -> list[str]:
@@ -94,18 +94,19 @@ def libpq_extra_hosts(text: str) -> list[str]:
 
     They are the 2nd and later hosts of the list, and host= or hostaddr= in the query.
     """
-    hosts = []
+    items: list[str] = []
     for url in PG_URL.findall(text):
         rest = url.split("://", 1)[1]
         authority = re.split(r"[/?#]", rest, maxsplit=1)[0].rsplit("@", 1)[-1]
-        for item in authority.split(",")[1:]:
-            hosts.append(
-                item[1 : item.find("]")] if item.startswith("[") else item.rsplit(":", 1)[0]
-            )
+        items += authority.split(",")[1:]
         query = rest.split("?", 1)[1].split("#", 1)[0] if "?" in rest else ""
         for key, value in urllib.parse.parse_qsl(query):
             if key in ("host", "hostaddr"):
-                hosts += value.split(",")
+                items += value.split(",")
+    hosts = [
+        i[1 : i.find("]")] if i.startswith("[") else re.sub(r"^([^:]*):\d*$", r"\1", i)
+        for i in items
+    ]
     return [h for h in hosts if h]
 
 
