@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import stat
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,18 +25,30 @@ class NoSuchNote(RigError):
         super().__init__("no such note", "find the note with rig mem search <words>")
 
 
+prompt_roots: ContextVar[dict[Path | str, str] | None] = ContextVar("prompt_roots", default=None)
+
+
+def resolve_root(root: Path | str) -> str:
+    roots = prompt_roots.get()
+    if roots is None:
+        return os.path.realpath(root)
+    if root not in roots:
+        roots[root] = os.path.realpath(root)
+    return roots[root]
+
+
 def below(real: str, roots: Iterable[Path | str]) -> bool:
-    return any(parts_below(real, root) is not None for root in map(os.path.realpath, roots))
+    return any(parts_below(real, root) is not None for root in map(resolve_root, roots))
 
 
 def named(project: str, roots: Iterable[Path], cut_alike: bool = False) -> bool:
-    names = (claude_name(os.path.realpath(root)) for root in roots)
+    names = (claude_name(resolve_root(root)) for root in roots)
     return project_below(project, names, cut_alike)
 
 
 def claude_project(real: str, home: Path) -> str:
     """The project of a path in a Claude note folder, else an empty string."""
-    projects = os.path.realpath(home / ".claude" / "projects")
+    projects = resolve_root(home / ".claude" / "projects")
     parts = os.path.relpath(real, projects).split(os.sep)
     return parts[0] if len(parts) > 2 and parts[0] != ".." and parts[1] == "memory" else ""
 
@@ -69,7 +82,9 @@ def scope_by(
     folders: Folders,
     is_shared: Callable[[str, Path, Folders], bool],
 ) -> Scope | None:
-    places = (location(path), os.path.realpath(path))
+    places: tuple[str, ...] = (location(path), os.path.realpath(path))
+    if prompt_roots.get() is not None and places[0] == places[1]:
+        places = places[:1]
     if any(below(place, folders.exclude) for place in places):
         return None
     return strictest(
@@ -87,7 +102,7 @@ def scope_of(path: Path, home: Path, folders: Folders) -> Scope | None:
 
 def shared_page(place: str, home: Path, folders: Folders) -> bool:
     """Whether a place has no private folder name of Claude in it."""
-    projects = os.path.realpath(home / ".claude" / "projects")
+    projects = resolve_root(home / ".claude" / "projects")
     if place == projects or not below(place, (projects,)):
         return True
     return shared_project(os.path.relpath(place, projects).split(os.sep)[0], folders)
@@ -101,9 +116,9 @@ def page_scope(path: Path, home: Path, folders: Folders) -> Scope | None:
 def repo_of(real: str, home: Path) -> str:
     project = claude_project(real, home)
     if project:
-        return project.removeprefix(claude_name(os.path.realpath(home)) + "-")
+        return project.removeprefix(claude_name(resolve_root(home)) + "-")
     for side in ("shared", "private"):
-        parts = parts_below(real, os.path.realpath(home / "memory" / side / "projects")) or []
+        parts = parts_below(real, resolve_root(home / "memory" / side / "projects")) or []
         if len(parts) > 1:
             return parts[0]
     return ""

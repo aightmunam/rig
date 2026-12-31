@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 from tests.test_mem import ROOT, MemCase
 
@@ -77,6 +78,48 @@ class HookCase(MemCase):
 
 
 class RecallTest(HookCase):
+    def test_prompt_drops_results_when_a_private_root_changes(self):
+        from rig.mem.hooks import run_hook
+        from rig.mem.recall import recall
+
+        note = self.note("reload")
+        root = self.link("hidden", self.home / "journal")
+        self.folder_list("private ~/hidden\n")
+        data = json.dumps(
+            {
+                "cwd": str(self.cwd),
+                "session_id": "s",
+                "hook_event_name": "UserPromptSubmit",
+                "prompt": ASK,
+            }
+        )
+
+        def redirect(target):
+            root.unlink()
+            root.symlink_to(target)
+
+        def move_after_ranking(*args):
+            found = recall(*args)
+            redirect(note.parent)
+            return found
+
+        with mock.patch.dict(os.environ, RIG_MEM_HOME=str(self.home)):
+            later = []
+            with mock.patch("rig.mem.recall.recall", move_after_ranking):
+                self.assertEqual(run_hook("prompt", "codex", data, later), "")
+            for action in later:
+                action()
+            self.assertEqual(run_hook("prompt", "codex", data, []), "")
+            redirect(self.home / "journal")
+            self.assertIn(RELOAD, run_hook("prompt", "codex", data, []))
+
+            def change_rules(*args):
+                self.folder_list(f"private {note.parent}\n")
+                return recall(*args)
+
+            with mock.patch("rig.mem.recall.recall", change_rules):
+                self.assertEqual(run_hook("prompt", "codex", data, []), "")
+
     def test_prompt_hook_output_format(self):
         noon = 1777636800
         os.utime(self.note("reload"), (noon, noon))
