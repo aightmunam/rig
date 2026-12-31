@@ -35,4 +35,4 @@ jobs:
       - run: |
           git config --global user.name ci
           git config --global user.email ci@example.com
-      - run: python3 -m tests.parallel --slowest 10
+      - run: python3 -m tests.parallel
