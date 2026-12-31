@@ -194,6 +194,9 @@ nix build
 RIG_BIN=$PWD/result/bin/rig python3 -m tests.parallel
 ```
 
+Install the commit hook with `uvx pre-commit install --allow-missing-config`.
+Complexipy checks staged Python files in `src/` with the same limit as CI.
+
 ## Contributing
 
 rig is a personal tool that I share as is. Bug reports and small fixes are welcome as issues and pull requests. Open an issue before you start a large change. [AGENTS.md](AGENTS.md) describes the code map and the rules of the code.
