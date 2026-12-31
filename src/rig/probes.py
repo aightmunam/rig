@@ -80,16 +80,19 @@ def cmd_body(
     # At least 1 s, so the last probe before the deadline still reports a real body.
     timeout = None if deadline is None else max(1.0, deadline - time.monotonic())
     try:
-        return subprocess.run(
+        r = subprocess.run(
             argv,
             check=False,
             capture_output=True,
             text=True,
             timeout=timeout,
             env=compose_env(state.ports),
-        ).stdout
+        )
     except subprocess.TimeoutExpired as e:
         raise NoBody(f"probe timed out after {timeout:.0f}s") from e
+    if r.returncode != 0 and probe.contains not in r.stdout:
+        raise NoBody(f"exited {r.returncode}: {(r.stdout + r.stderr).strip()}")
+    return r.stdout
 
 
 def host_cmd_body(

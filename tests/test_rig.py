@@ -3143,6 +3143,13 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
                 self.assertEqual(list(failing), ["a"])
                 self.assertRegex(failing["a"], r"\A<.+>\Z")
 
+    CMD_PROBE = '{ name = "a", cmd = ["exec"], contains = "ok" }'
+
+    def test_cmd_probe_shows_why_its_command_failed(self):
+        failing = self.probe_failures(self.CMD_PROBE, "echo 'db is not running' >&2; exit 1")
+        self.assertEqual(failing, {"a": "<exited 1: db is not running>"})
+        self.assertEqual(self.probe_failures(self.CMD_PROBE, "echo ok; exit 1"), {})
+
     def test_parse_queues_reads_rows(self):
         QueueRow = drive_commands.QueueRow
         self.assertEqual(drive_commands.parse_queues("a\t0\t1\t1\n"), [QueueRow("a", 0, 1, 1)])
