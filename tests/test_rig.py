@@ -728,6 +728,11 @@ class RigTest(unittest.TestCase):
                 "doctor[0].timeout",
             ),
             ("skill file", full('broker.py", "publish', 'nope.py", "publish'), "nope.py"),
+            (
+                "skill file in a value",
+                demo + 'env = { X = "{tree}:{skill}/no.py:a" }\n',
+                "/no.py d",
+            ),
             ("compose file", full('file = "compose.yaml"', 'file = "gone.yaml"'), "gone.yaml"),
             ("mode", full('default_mode = "real"', 'default_mode = "nope"'), "default_mode"),
             ("same port", full("db = 18998", "db = 18999"), "18999"),
@@ -804,6 +809,9 @@ class RigTest(unittest.TestCase):
             with self.subTest(url=url):
                 toml = demo + f'env = {{ DATABASE_URL = "{url}" }}\n'
                 self.assertEqual(self.check_problems(toml), [])
+        for value in ("{skill}:{tree}", "--c={skill}/rig.toml", "cat {skill}/serve.py; ls"):
+            with self.subTest(value=value):
+                self.assertEqual(self.check_problems(demo + f'env = {{ X = "{value}" }}\n'), [])
 
     def test_load_config_reads_both_ready_shapes(self):
         one = 'ready = { name = "health", url = "{base}/ht", contains = "OK", timeout = 5 }'

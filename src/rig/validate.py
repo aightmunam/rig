@@ -183,6 +183,9 @@ def deps_template_problems(cfg: Config, subs: dict[str, str]) -> list[str]:
     return problems
 
 
+SKILL_PATH = re.compile(r"\{skill\}[^\s\"':;,]*")
+
+
 def template_problems(cfg: Config, subs: dict[str, str]) -> list[str]:
     problems = []
     for key, template in templates(cfg):
@@ -198,7 +201,11 @@ def template_problems(cfg: Config, subs: dict[str, str]) -> list[str]:
             continue
         problems += [f"{key}: {p}" for p in url_problems(text)]
         if "{skill}" in template and not Path(text).exists():
-            problems.append(f"{key}: {text} does not exist in the skill dir")
+            problems += [
+                f"{key}: {path} does not exist in the skill dir"
+                for path in (expand(t, subs) for t in SKILL_PATH.findall(template))
+                if not Path(path).exists()
+            ]
     return problems
 
 
