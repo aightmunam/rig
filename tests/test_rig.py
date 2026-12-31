@@ -757,6 +757,11 @@ class RigTest(unittest.TestCase):
                 "/no.py d",
             ),
             ("compose file", full('file = "compose.yaml"', 'file = "gone.yaml"'), "gone.yaml"),
+            (
+                "placeholder in compose.file",
+                full('file = "compose.yaml"', 'file = "compose-{mode}.yaml"'),
+                "/compose-{mode}.yaml does not exist",
+            ),
             ("mode", full('default_mode = "real"', 'default_mode = "nope"'), "default_mode"),
             ("same port", full("db = 18998", "db = 18999"), "18999"),
             ("settle", demo + 'settle_queues = ["demo.created"]\n', "settle_queues"),
@@ -3193,7 +3198,6 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
             validate.templates(config.load_config(self.tmp / "verify" / "demo")),
             [
                 ("base_url", "http://127.0.0.1:{port.app}"),
-                ("compose.file", "{skill}/compose.yaml"),
                 ("env.PYTHONPATH", "{tree}"),
                 ("env.DATABASE_URL", "postgresql://u:p@localhost:{port.db}/x"),
                 ("setup[0].cwd", "{tree}"),

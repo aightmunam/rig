@@ -112,7 +112,7 @@ rig expands these placeholders in commands, URLs, `cwd` and `env` values:
 | Key | Type | Meaning |
 |---|---|---|
 | `project` | string | The compose project name. Slot `0` uses `<project>`, and slot `S` above `0` uses `<project>-S`. |
-| `file` | string | The compose file, as a path relative to the dir of `rig.toml`. |
+| `file` | string | The compose file, as a path relative to the dir of `rig.toml`. rig expands no placeholder in it. |
 | `services` | list of strings | The services that `up` starts. An empty list starts all services. |
 
 A `compose` table must have `project` and `file`. `up` runs `docker compose up -d --wait` before the setup steps. It passes each port to compose as `VERIFY_<KEY>_PORT`, so write host ports in the compose file as `"127.0.0.1:${VERIFY_DB_PORT:-18332}:5432"`.

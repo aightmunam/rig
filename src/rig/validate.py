@@ -32,6 +32,7 @@ NOT_TEMPLATES = {
     "venv",
     "ports",
     "compose_project",
+    "compose_file",
     "compose_services",
     "ready_timeout",
     "default_mode",
@@ -40,7 +41,7 @@ NOT_TEMPLATES = {
     "deps",
     "max_runs",
 }
-TOML_KEYS = {"compose_file": "compose.file", "call_header_cmd": "call.header_cmd"}
+TOML_KEYS = {"call_header_cmd": "call.header_cmd"}
 
 
 def _walk(key: str, value: object) -> list[tuple[str, str]]:
@@ -60,10 +61,12 @@ def _walk(key: str, value: object) -> list[tuple[str, str]]:
 
 
 def templates(cfg: Config) -> list[tuple[str, str]]:
-    values = {f.name: getattr(cfg, f.name) for f in fields(cfg) if f.name not in NOT_TEMPLATES}
-    if cfg.compose_file:
-        values["compose_file"] = "{skill}/" + cfg.compose_file
-    return [t for name, value in values.items() for t in _walk(TOML_KEYS.get(name, name), value)]
+    return [
+        t
+        for f in fields(cfg)
+        if f.name not in NOT_TEMPLATES
+        for t in _walk(TOML_KEYS.get(f.name, f.name), getattr(cfg, f.name))
+    ]
 
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
@@ -155,6 +158,8 @@ def cross_key_problems(cfg: Config) -> list[str]:
         problems.append(
             "ready: an app without ports.app needs a ready probe, for example a log probe"
         )
+    if cfg.compose_file and not (compose := cfg.skill_dir / cfg.compose_file).exists():
+        problems.append(f"compose.file: {compose} does not exist (rig expands no placeholder here)")
     problems += [
         f"setup[{i}].name: {step.name} holds a /, and rig names the log file of the step after it"
         for i, step in enumerate(cfg.setup)
