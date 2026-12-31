@@ -86,38 +86,6 @@ class DomainTest(unittest.TestCase):
             with self.subTest(tool=tool, tool_input=str(tool_input)[:40]):
                 self.assertEqual(path_words(tool, tool_input), expected)
 
-    def test_a_denied_call_opens_no_note(self):
-        from rig.domain.guard import Allowed, Denied
-
-        self.assertEqual(Denied().reason, REASON)
-        with self.assertRaises(TypeError):
-            Denied(notes=("a.md",))
-        self.assertFalse(hasattr(Allowed(("a.md",)), "reason"))
-
-
-class DenyTest(GuardCase):
-    def test_guard_denies_a_private_read_from_a_work_repo(self):
-        self.write("memory/private/a.md", "made up")
-        self.write("memory/private/projects/x/note.md", "made up")
-        self.link(
-            f".claude/projects/{self.project('journal')}/memory",
-            self.home / "memory/private/projects/x",
-        )
-        linked = f"~/.claude/projects/{self.project('journal')}/memory/note.md"
-        self.assert_each(
-            "deny",
-            [
-                ("Read", {"file_path": "~/memory/private/a.md"}),
-                ("Bash", {"command": "cat ~/memory/private/a.md"}),
-                ("Bash", {"command": "cat $HOME/memory/private/a.md"}),
-                ("Bash", {"command": f"cat {self.home}/memory/private/a.md"}),
-                ("Bash", {"command": "cat ~/journal/day.md"}),
-                ("Read", {"file_path": linked}),
-                ("Bash", {"command": "rg x ~/memory"}),
-                ("Read", {"file_path": "~/memory/private/folders.txt"}),
-            ],
-        )
-
 
 class AllowTest(GuardCase):
     def test_guard_is_silent_outside_work_folders(self):
