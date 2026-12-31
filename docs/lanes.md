@@ -7,7 +7,7 @@ A lane is one run identity of a repo. Each worktree of a repo can have its own r
 - The main checkout uses lane `main`. A worktree uses git's worktree id as the lane name. The id is the worktree dir name. When two worktrees share a dir name (`~/wt/rig/x` and `~/wt/rig/review/x`), git adds a number to the second id, so the lanes are `x` and `x1`. The id stays the same after `git worktree move`.
 - Run `rig info lane` to read the lane name. Do not guess it from the dir name.
 - Two clones of one repo (each with its own `.git`) both use lane `main`. To run both at once, pass `--lane NAME` to each `rig` command in the second clone.
-- Pass `--lane NAME` to any command to pick a lane yourself.
+- Pass `--lane NAME` to any command except `rig thoughts` to pick a lane yourself.
 
 ## Ownership and stops
 
@@ -40,7 +40,7 @@ When `max_runs` is more than `1`, `rig check` also reports:
 - A `container_name` in the compose file.
 - A `VERIFY_<KEY>_PORT` in the compose file that has no key in `ports`.
 
-`up` does not run these checks, so slot `0` runs as before.
+`up` runs the same checks and stops when one fails.
 
 ## Known limits
 

@@ -117,6 +117,8 @@ rig expands these placeholders in commands, URLs, `cwd` and `env` values:
 
 A `compose` table must have `project` and `file`. `up` runs `docker compose up -d --wait` before the setup steps. It passes each port to compose as `VERIFY_<KEY>_PORT`, so write host ports in the compose file as `"127.0.0.1:${VERIFY_DB_PORT:-18332}:5432"`.
 
+rig marks each project that it starts in `~/.cache/rig/<repo>/compose/`. When a project without a mark has containers, `up` stops and prints the `down` command. `cleanup` without a run state leaves such a project alone. Both delete the volumes of a project that rig started, so do not share the project name with another stack.
+
 ## Modes
 
 A mode changes the env or the app of a run. Pick a mode with `rig up --mode NAME`.

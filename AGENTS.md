@@ -7,7 +7,7 @@ Read [README.md](README.md) for the commands, lanes and install. Read [docs/thou
 
 Run `PYTHONPATH=src python3 -m rig <command>` from the root of the checkout.
 Do not use the `rig` on `PATH` to test a change. That `rig` is the nix build of the tag that your system config pins.
-The `verify` skill (`.claude/skills/verify`, a link to `~/.agents/verify/rig`) drives a full run of a static scratch target.
+The `verify` skill in `~/.agents/verify/rig` drives a full run of a static scratch target. It exists only on the computer of the author.
 
 ## Run the tests
 
@@ -41,12 +41,12 @@ Fix a type error in the code. Do not add `cast` or `# type: ignore` to hide it.
 
 | Path | Contents |
 |---|---|
-| `src/rig/__init__.py` | The entry point: the package docstring and `cli`. |
+| `src/rig/__init__.py`, `src/rig/__main__.py` | The entry points: the package docstring and `cli`, and `python3 -m rig`. |
 | `src/rig/thoughts.py` | `rig thoughts`. `main()` in `cli.py` loads it only for that command. |
 | `tests/test_rig.py` | Tests for the modules of `src/rig/` except `thoughts.py`. |
 | `tests/test_thoughts.py` | Tests for `src/rig/thoughts.py`. |
 | `tests/parallel.py` | The test runner: one process for each CPU, one task for each test. |
-| `tests/fixtures/rig/` | The `demo` config and the `fake-docker` script. |
+| `tests/fixtures/rig/` | The `demo` config, the `fake-docker` script and the `serve.py` test server. |
 | `docs/` | Long reference pages. The README links to each page. |
 
 The modules of `src/rig/`, in import order:
@@ -78,7 +78,7 @@ The config of each repo is `~/.agents/verify/<repo>/rig.toml`, outside this repo
 1. Write the command function in `src/rig/run_commands.py` or `src/rig/drive_commands.py`.
 2. Add a `Command` entry to the `COMMANDS` dict in `src/rig/cli.py`.
 3. Give the entry a `help` text and an `example`. `rig <command> --help` prints both.
-4. Set `destructive=True` when the command stops or deletes something. The command then gets `--dry-run`.
+4. Set `destructive=True` when the command starts, stops, sends, writes or deletes something. The command then gets `--dry-run`.
 5. Report a failure with `raise RigError(msg, fix)`. Each error needs a `fix` that names the next command.
 6. Add a test that runs the command through `run_rig`.
 
@@ -89,7 +89,7 @@ Some tests assert the full error text. When you change an error text, change its
 
 - Use only the Python standard library in `src/rig/`. `pyproject.toml` has `dependencies = []`, and Python 3.14 is the minimum. ruff and mypy are dev tools only.
 - Never stop a process or a compose project that rig did not start. rig compares the recorded process start time before it stops a pid.
-- Never read or write the run files of another lane. A lane owns its files under `~/.cache/rig/<repo>/`.
+- Never read or write the run files of another lane. A lane owns its files under `~/.cache/rig/<repo>/`. One exception: `up` reads the state of all lanes to pick a slot, and cleans a dead lane when it needs its slot.
 - Do not read `.env` files.
 - Keep the README short. Put a long reference section in `docs/` and link to it from the README.
 
