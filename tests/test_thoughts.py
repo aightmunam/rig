@@ -1,7 +1,6 @@
 """Tests for rig thoughts."""
 
 import fcntl
-import importlib
 import json
 import os
 import shlex
@@ -13,11 +12,11 @@ import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
-from types import ModuleType
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "src"))
+from rig import thoughts
 from rig.checkout import git_env
 
 
@@ -74,10 +73,6 @@ class Remote:
         git(path, "config", "user.email", f"{name}@test")
         git(path, "config", "commit.gpgsign", "false")
         return path
-
-
-def load_thoughts() -> ModuleType:
-    return importlib.import_module("rig.thoughts")
 
 
 class ThoughtsTest(unittest.TestCase):
@@ -946,18 +941,16 @@ class ThoughtsTest(unittest.TestCase):
 
 
 class PureTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.t = load_thoughts()
-
     def test_default_message_one_path(self):
-        self.assertEqual(self.t.default_message(["b.md"]), "Update b.md")
+        self.assertEqual(thoughts.default_message(["b.md"]), "Update b.md")
 
     def test_default_message_many_paths(self):
-        self.assertEqual(self.t.default_message(["z.md", "a.md", "m.md"]), "Update a.md and 2 more")
+        self.assertEqual(
+            thoughts.default_message(["z.md", "a.md", "m.md"]), "Update a.md and 2 more"
+        )
 
     def state(self, ok: bool, alerted: bool):
-        return self.t.SyncState(
+        return thoughts.SyncState(
             time="2026-11-18T10:00:00+00:00",
             ok=ok,
             exit_code=0 if ok else 1,
@@ -974,13 +967,13 @@ class PureTest(unittest.TestCase):
         failed = self.state(ok=False, alerted=False)
         failed_alerted = self.state(ok=False, alerted=True)
         ok = self.state(ok=True, alerted=False)
-        self.assertIs(self.t.should_alert(None, failed), True)
-        self.assertIs(self.t.should_alert(failed, failed), True)
-        self.assertIs(self.t.should_alert(failed_alerted, failed), False)
-        self.assertIs(self.t.should_alert(failed, ok), False)
+        self.assertIs(thoughts.should_alert(None, failed), True)
+        self.assertIs(thoughts.should_alert(failed, failed), True)
+        self.assertIs(thoughts.should_alert(failed_alerted, failed), False)
+        self.assertIs(thoughts.should_alert(failed, ok), False)
 
     def test_link_targets_are_absolute(self):
-        s = self.t.Settings(
+        s = thoughts.Settings(
             repo=Path("/h/thoughts"),
             user="alice",
             host="testhost",
@@ -989,7 +982,7 @@ class PureTest(unittest.TestCase):
             notify=["notify"],
         )
         self.assertEqual(
-            self.t.link_targets(s, "rig"),
+            thoughts.link_targets(s, "rig"),
             {
                 "shared": Path("/h/thoughts/repos/rig/shared"),
                 "global": Path("/h/thoughts/global"),
@@ -998,7 +991,7 @@ class PureTest(unittest.TestCase):
         )
 
     def test_settings_from_env_defaults(self):
-        s = self.t.settings_from_env(
+        s = thoughts.settings_from_env(
             {"HOME": "/h", "USER": "alice", "RIG_THOUGHTS_HOST": "testhost"}
         )
         self.assertEqual(
@@ -1007,7 +1000,7 @@ class PureTest(unittest.TestCase):
         )
 
     def test_settings_from_env_empty_override_uses_default(self):
-        s = self.t.settings_from_env(
+        s = thoughts.settings_from_env(
             {
                 "HOME": "/h",
                 "USER": "u",
@@ -1027,10 +1020,10 @@ class PureTest(unittest.TestCase):
         for error in (KeyError("uid"), OSError("no passwd")):
             with (
                 self.subTest(repr(error)),
-                unittest.mock.patch.object(self.t.getpass, "getuser", side_effect=error),
+                unittest.mock.patch.object(thoughts.getpass, "getuser", side_effect=error),
                 self.assertRaises(ValueError),
             ):
-                self.t.settings_from_env({"HOME": "/h", "RIG_THOUGHTS_HOST": "h"})
+                thoughts.settings_from_env({"HOME": "/h", "RIG_THOUGHTS_HOST": "h"})
 
 
 if __name__ == "__main__":
