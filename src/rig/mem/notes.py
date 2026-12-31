@@ -99,10 +99,8 @@ def repo_of(real: str, home: Path) -> str:
     if project:
         return project.removeprefix(claude_name(os.path.realpath(home)) + "-")
     for side in ("shared", "private"):
-        parts = os.path.relpath(real, os.path.realpath(home / "memory" / side / "projects")).split(
-            os.sep
-        )
-        if len(parts) > 1 and parts[0] != "..":
+        parts = parts_below(real, os.path.realpath(home / "memory" / side / "projects")) or []
+        if len(parts) > 1:
             return parts[0]
     return ""
 
