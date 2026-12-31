@@ -1388,7 +1388,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("cleanup", cwd=self.tmp / "demo", env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn(f"port {APP_PORT}", r.stdout + r.stderr)
-        lines = self.docker_log.read_text().splitlines() if self.docker_log.exists() else []
+        lines = self.docker_lines()
         self.assertEqual([line for line in lines if " down " in line], [])
         r = run_rig("doctor", cwd=lane_a, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -1534,7 +1534,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         lane_x = self.make_worktree(self.run_checkout(), "lane-x")
         r = run_rig("cleanup", cwd=lane_x, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        lines = self.docker_log.read_text().splitlines() if self.docker_log.exists() else []
+        lines = self.docker_lines()
         self.assertEqual(len(lines), 0, lines)
 
     def test_worktrees_with_same_dir_name_run_at_once(self):
@@ -2495,7 +2495,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         tree = self.db_checkout()
         r = run_rig("db", "select 1", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        lines = self.docker_log.read_text().splitlines() if self.docker_log.exists() else []
+        lines = self.docker_lines()
         self.assertEqual(len(lines), 1, lines)
         self.assertTrue(lines[0].startswith("compose -p demo-verify -f"), lines[0])
         self.assertIn("exec -T", lines[0])
@@ -2566,7 +2566,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("db", "--dry-run", "select 1", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("psql", r.stdout)
-        self.assertEqual(self.docker_log.read_text() if self.docker_log.exists() else "", "")
+        self.assertEqual(self.docker_lines(), [])
 
     def test_db_proof_appends_sql(self):
         tree = self.db_checkout()
@@ -3075,7 +3075,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         self.assertIn("compose", r.stdout)
         self.assertIn("serve.py", r.stdout)
         self.assertFalse(self.state_file.exists())
-        self.assertEqual(self.docker_log.read_text() if self.docker_log.exists() else "", "")
+        self.assertEqual(self.docker_lines(), [])
 
     def test_resolve_checkout_of_a_clone(self):
         tree = make_checkout(self.tmp, "demo")
