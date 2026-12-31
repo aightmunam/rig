@@ -1,12 +1,16 @@
 """Tests for rig mem. Each test runs on a temporary home."""
+import importlib
 import os
 import re
 import shlex
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
@@ -495,6 +499,37 @@ class NoteScopeCommandTest(MemCase):
         self.assertEqual([index.read_text() for index in (own, top, outside)],
                          ["- [Other](other.md)\n", "- [Top](note.md)\n", "- [Note](app/sub/note.md)\n"])
         self.assertEqual((self.count("private/projects/app/sub"), self.count("shared")), (1, 0))
+
+    def test_scope_command_keeps_the_mode_of_the_index(self):
+        for mode in (0o600, 0o640, 0o400, 0o664):
+            with self.subTest(oct(mode)):
+                shutil.rmtree(self.home / "memory", ignore_errors=True)
+                self.project_notes()
+                index = self.home / "memory/shared/projects/app/MEMORY.md"
+                index.chmod(mode)
+                r = self.mem("scope", "~/memory/shared/projects/app/note.md", "private", cwd=self.home)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(index.read_text(), "- [Other](other.md)\n")
+                self.assertEqual(oct(stat.S_IMODE(index.stat().st_mode)), oct(mode))
+
+    def test_new_index_is_never_more_open_than_the_old_one(self):
+        notes = importlib.import_module("rig.mem.notes")
+        index = self.write("memory/private/projects/app/MEMORY.md", "old\n")
+        index.chmod(0o600)
+        left = self.write("memory/private/projects/app/.MEMORY.md.new", "")
+        left.chmod(0o644)
+        seen = []
+        real = os.fchmod
+
+        def fchmod(fd, mode):
+            seen.append(oct(stat.S_IMODE(os.fstat(fd).st_mode)))
+            real(fd, mode)
+
+        self.addCleanup(os.umask, os.umask(0))
+        with open(left) as reader, mock.patch.object(os, "fchmod", fchmod):
+            notes.write_index(index, [b"secret\n"])
+            self.assertEqual((reader.read(), seen), ("", [oct(0o600)]))
+        self.assertEqual(index.read_text(), "secret\n")
 
     def test_scope_command_drops_each_form_of_a_line(self):
         note = self.write("memory/shared/projects/app/n.md", "x")

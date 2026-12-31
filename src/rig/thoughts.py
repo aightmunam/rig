@@ -120,11 +120,19 @@ class SyncState:
 
 
 class SyncFailed(Exception):
+    exit_code = 1
+
     def __init__(self, step: Step, error: str, conflicts: list[str] | None = None):
         super().__init__(f"{step.value}: {error}")
         self.step = step
         self.error = error
         self.conflicts = conflicts or []
+
+
+class SyncRefused(SyncFailed):
+    """Settings.check found a reason to stop."""
+
+    exit_code = 2
 
 
 @dataclass(frozen=True)
@@ -214,7 +222,16 @@ def conflict_name(path: str, host: str, sha: str) -> str:
 
 
 def should_alert(prev: SyncState | None, new: SyncState) -> bool:
-    return not new.ok and (prev is None or prev.ok or not prev.alerted)
+    if new.ok:
+        return False
+    refused_now = new.exit_code == SyncRefused.exit_code
+    return (
+        prev is None
+        or prev.ok
+        or not prev.alerted
+        or refused_now
+        and prev.exit_code != new.exit_code
+    )
 
 
 def link_targets(s: Settings, repo: str) -> dict[str, Path]:
@@ -354,13 +371,21 @@ def fetch(repo: Path) -> None:
 def run_check(s: Settings, step: Step) -> None:
     error = s.check() if s.check else None
     if error:
-        raise SyncFailed(step, error)
+        raise SyncRefused(step, error)
 
 
-def push(s: Settings, branch: str, check: bool) -> subprocess.CompletedProcess:
+def push(s: Settings, branch: str, check: bool) -> subprocess.CompletedProcess[bytes]:
     run_check(s, Step.PUSH)
-    return git(s.repo, "push", "-q", "origin", f"HEAD:{branch}", step=Step.PUSH,
-               check=check, timeout=NETWORK_TIMEOUT)
+    return git(
+        s.repo,
+        "push",
+        "-q",
+        "origin",
+        f"HEAD:{branch}",
+        step=Step.PUSH,
+        check=check,
+        timeout=NETWORK_TIMEOUT,
+    )
 
 
 def acquire(lock: IO[str], wait: float) -> bool:
@@ -435,12 +460,8 @@ def sync(s: Settings, message: str | None) -> SyncState:
                 alerted=False,
             )
         except (SyncFailed, OSError) as e:
-            step, error, copies = (
-                (e.step, e.error, e.conflicts)
-                if isinstance(e, SyncFailed)
-                else (Step.RECOVER, str(e), [])
-            )
-            new = failed(step, error, s, committed, conflicts + copies)
+            failure = e if isinstance(e, SyncFailed) else SyncFailed(Step.RECOVER, str(e))
+            new = failed(failure, s, committed, conflicts + failure.conflicts)
         return record(s, prev, new)
 
 
@@ -502,17 +523,17 @@ def push_with_retry(s: Settings, branch: str) -> list[str]:
     try:
         push(s, branch, check=True)
     except SyncFailed as e:
-        raise SyncFailed(e.step, e.error, copies) from None
+        raise type(e)(e.step, e.error, copies) from None
     return copies
 
 
-def failed(step: Step, error: str, s: Settings, committed: bool, conflicts: list[str]) -> SyncState:
+def failed(e: SyncFailed, s: Settings, committed: bool, conflicts: list[str]) -> SyncState:
     return SyncState(
         time=now(),
         ok=False,
-        exit_code=1,
-        step=step.value,
-        error=error,
+        exit_code=e.exit_code,
+        step=e.step.value,
+        error=e.error,
         head=head_or_none(s.repo),
         pushed=None,
         committed=committed,

@@ -430,6 +430,37 @@ class SyncTest(SyncCase):
         self.run_sync(code=1)
         self.assertIn('with title "rig mem"', self.notified.read_text())
 
+    def test_sync_notifies_again_when_a_git_error_becomes_a_refusal(self):
+        bare = self.repo()
+        note = self.write("memory/shared/projects/a/secretname.md", "x\n")
+        offline = bare.rename(bare.with_name("offline.git"))
+        self.run_sync(code=1)
+        offline.rename(bare)
+        note.unlink()
+        self.refused(bare, "secretname")
+        self.refused(bare, "secretname")
+        alerts = re.findall(r"^sync failed at .*", self.notified.read_text(), re.M)
+        self.assertEqual([alert.partition(":")[0] for alert in alerts],
+                         ["sync failed at fetch", "sync failed at commit"], alerts)
+
+    def test_sync_notifies_once_when_the_check_before_a_second_push_refuses(self):
+        bare = self.repo()
+        thoughts = importlib.import_module("rig.thoughts")
+        sync = importlib.import_module("rig.mem.sync")
+        real = thoughts.push
+
+        def push(s, branch, check):
+            if check:
+                self.write("memory/secretname.md", "x\n")
+                return real(s, branch, check)
+            self.other_machine(bare, "shared/projects/a/remote.md")
+            return subprocess.CompletedProcess([], 1, b"", b"rejected")
+
+        with mock.patch.object(thoughts, "push", push), mock.patch("sys.stderr"):
+            self.assertEqual(sync.sync_shared(self.home, None), 2)
+        self.refused(bare, "secretname")
+        self.assertEqual(len(re.findall("^sync failed at ", self.notified.read_text(), re.M)), 1)
+
     def test_sync_without_a_remote_does_nothing(self):
         git(self.memory_repo, "init", "-q", "-b", "master")
         self.write("memory/secretname.md", "x\n")

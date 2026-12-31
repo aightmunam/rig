@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import time
 from collections import namedtuple
 from enum import Enum
@@ -223,7 +224,11 @@ def index_links(note: Path, home):
 
 def write_index(index: Path, lines: list) -> None:
     new = index.with_name(".MEMORY.md.new")
-    new.write_bytes(b"".join(lines))
+    mode = stat.S_IMODE(index.stat().st_mode)
+    new.unlink(missing_ok=True)
+    with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode), "wb") as out:
+        os.fchmod(out.fileno(), mode)
+        out.write(b"".join(lines))
     os.replace(new, index)
 
 

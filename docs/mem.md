@@ -181,6 +181,9 @@ A private note stays in `~/memory/private/projects/<project>/` when the rules wo
 `unlink` prints how many stay. A later `link` keeps them private.
 The opposite is not kept: a note of a private project that you made shared with `scope` is private again after `unlink` and `link`. Run `scope` again for it.
 
+Change the folder list before `unlink`, never between `unlink` and `link`.
+`unlink` uses the list to decide which private notes can go back to the Claude folder. After it, only the list keeps these notes private. When the changed list shares their folder, `link` moves them to the shared side, and the next `sync` pushes them.
+
 With no folder list, `unlink` cannot tell which notes must stay private. When `~/memory/private/projects` has a note, it then moves nothing and exits with `2`. Restore the list first.
 
 The next Claude session links the folders again, unless you run `uninstall` first.
@@ -193,10 +196,12 @@ Turn off each schedule of `rig mem sync` before you run `unlink`. When `~/memory
 A changed line in the folder list does not move the notes of a project that is linked. Do these steps:
 
 1. Turn off each schedule of `rig mem sync`.
-2. Change the folder list.
-3. Run `rig mem unlink`, then `rig mem link`. They run for all projects.
-4. Only for a project that is now shared: its notes are still in `~/memory/private/projects/<project>/`. For each note to share, run `rig mem scope <note> shared` from `~`. `scope` removes the line of the note from the private `MEMORY.md`, so copy that line to `~/memory/shared/projects/<project>/MEMORY.md` first.
-5. Run `rig mem sync`, and turn the schedule on again.
+2. Write down each note that you made shared with `scope` from a private project, in all projects. These are the notes in `~/memory/shared/projects/<project>/` of each project that the folder list does not share.
+3. Change the folder list, before `unlink` and not after it.
+4. Run `rig mem unlink`, then `rig mem link`. They run for all projects, and make the notes of step 2 private again.
+5. For each note of step 2 that is private again and must be shared, run `rig mem scope <note> shared` from `~`, with its path below `~/memory/private/projects/`.
+6. Only for a project that is now shared: its notes are still in `~/memory/private/projects/<project>/`. For each note to share, run `rig mem scope <note> shared` from `~`. `scope` removes the line of the note from the private `MEMORY.md`, so copy that line to `~/memory/shared/projects/<project>/MEMORY.md` first.
+7. Run `rig mem sync`, and turn the schedule on again.
 
 `sync` refuses while a folder that is not shared is still linked to the shared side.
 When a commit that was not pushed holds a note of a project that is now private, `sync` refuses also after the steps. Then do step 3 of [the repair](#sync-the-shared-side).
@@ -214,13 +219,15 @@ Set it up one time. Check first that the remote repo is private.
 
 ```sh
 git init ~/memory
-printf 'private/\n' > ~/memory/.gitignore
+printf 'private/\n.DS_Store\n' > ~/memory/.gitignore
 cd ~/memory
 git add .gitignore profile.md shared
 git commit -m "Start the notes"
 git remote add origin <url>
 git push -u origin HEAD
 ```
+
+The `.gitignore` also ignores `.DS_Store`, a file that the macOS Finder makes in a folder, because `sync` refuses one in `~/memory`.
 
 Then run `rig mem sync`, for example each hour. It commits, fetches, merges and pushes like [`rig thoughts sync`](thoughts.md), with its own lock, state and log in `~/.local/state/rig/mem/sync/`.
 With no remote, it prints `no remote` and does nothing.
@@ -234,7 +241,7 @@ With no remote, it prints `no remote` and does nothing.
 - a link, or a git repo inside `shared/`
 
 It also refuses when it cannot read the folder list, and when a Claude folder links to the shared side but the folder list does not share it. For the second case, see [Change the side of a linked project](#change-the-side-of-a-linked-project).
-The deletion of a path that was pushed is never refused.
+The deletion of a path that was pushed is not refused, except when a commit that is not pushed also holds the path. This is so when you changed the note offline and then deleted it.
 It checks before its commit and again before each push. The error gives the count of bad paths, and no name.
 
 To repair a refused `sync`:
