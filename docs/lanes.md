@@ -16,7 +16,8 @@ A lane is one run identity of a repo. Each worktree of a repo can have its own r
 - When live lanes hold all slots, `up` stops with `max_runs N reached`. Run `rig cleanup --lane <name>`, or raise `max_runs`.
 - `cleanup` stops with `still starting` while `up` of that lane runs. Wait for `up`, or stop its pid.
 - After a crash of `up`, `cleanup` (and the next `up`) stops the setup step that still runs, with its whole process group.
-- rig records the start time of each process that it starts in `run/app.pid` and `run/setup.pid`. `cleanup` stops a recorded pid only while the same process still has it. It prints `skip pid N: another process has this pid now` when the OS gave the pid to another process.
+- rig records the start time of each process that it starts in `run/app.pid` and `run/setup.pid`. `cleanup` stops a recorded pid only while the same process still has it, also when the app left its port or `state.json` is not readable. It prints `skip pid N: another process has this pid now` when the OS gave the pid to another process.
+- When a recorded process exited but its process group still runs, `cleanup` does not stop that group. It cleans the rest, then fails and prints the processes and the `kill` command.
 
 ## Files
 

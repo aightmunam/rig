@@ -14,11 +14,13 @@ from rig.errors import RigError
 from rig.lanes import Lane, compose_mark, holds_app, running_setup, stateless_slot
 from rig.process import (
     APP_PID,
+    SETUP_PID,
     PidRecord,
     alive,
     exit_text,
     is_recorded,
     leads_group,
+    left_in_group,
     recorded_process,
     run_bounded,
     stop,
@@ -54,28 +56,29 @@ class TeardownPlan(NamedTuple):
     kill: int | None
     project: str | None
     compose_down: list[str] | None
+    orphans: dict[int, list[str]]
     lines: list[str]
 
 
 def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPlan:
-    pid = state.pid if state else None
     port = (state.ports if state else cfg.ports).get("app")
     record = recorded_process(lane.run_dir / APP_PID)
-    if state is not None and pid is None and record is not None and is_recorded(record):
+    pid = state.pid if state else None
+    if pid is None and record is not None:
         pid = record.pid
-    reused = (
-        pid is not None
-        and record is not None
-        and record.pid == pid
-        and alive(pid)
-        and not is_recorded(record)
-    )
+    if record is not None and record.pid != pid:
+        record = None
+    reused = record is not None and alive(record.pid) and not is_recorded(record)
+    # A record without a start time does not show that rig started the process.
+    recorded = record is not None and record.started is not None
     kill = (
-        state is not None
-        and pid is not None
+        pid is not None
         and alive(pid)
         and not reused
-        and (state.phase is not Phase.UP or holds_app(lane, state))
+        and (
+            recorded
+            or (state is not None and (state.phase is not Phase.UP or holds_app(lane, state)))
+        )
     )
     slot = state.slot if state else stateless_slot(lane)
     project = state.compose_project if state else None if slot is None else slot_project(cfg, slot)
@@ -88,11 +91,15 @@ def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPl
     compose_down = [*compose, "down", "-v", "--remove-orphans"] if compose else None
     run_dir = lane.run_dir
     setup = running_setup(lane)
+    setup_record = recorded_process(run_dir / SETUP_PID)
+    leaders = [pid, setup_record.pid if setup_record else None]
+    orphans = {p: left for p in leaders if p is not None and (left := left_in_group(p))}
     lines = [f"stop setup step {setup[1]} pid {setup[0]}"] if setup else []
     lines += [pid_line(pid, kill, reused, record, port)]
+    lines += [f"skip process group {p}: its first process exited" for p in orphans]
     lines += [f"compose: {shlex.join(compose_down)}"] if compose_down else []
     lines += [f"remove {run_dir}"]
-    return TeardownPlan(setup, pid if kill else None, project, compose_down, lines)
+    return TeardownPlan(setup, pid if kill else None, project, compose_down, orphans, lines)
 
 
 def pid_line(
@@ -113,7 +120,7 @@ def pid_line(
 
 
 def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
-    setup, pid, project, compose_down, lines = teardown_plan(cfg, lane, state)
+    setup, pid, project, compose_down, orphans, lines = teardown_plan(cfg, lane, state)
     run_dir = lane.run_dir
     cleanup = for_lane("rig cleanup", lane.name)
     denied = []
@@ -143,11 +150,20 @@ def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
     if state is not None:
         move(state, None)
     shutil.rmtree(run_dir, ignore_errors=True)
+    problems, fixes = [], []
     if denied:
+        names = " and ".join(f"{what} {n}" for what, _, n in denied)
+        problems.append(f"no permission to stop {names}")
+        fixes.append(f"stop it as its owner (sudo kill -- {' '.join(arg for _, arg, _ in denied)})")
+    for leader, left in orphans.items():
+        problems.append(
+            f"process group {leader} still runs, but its first process exited, "
+            "so rig cannot show that it started these processes:\n" + "\n".join(left)
+        )
+        fixes.append(f"check them, then run kill -- -{leader}")
+    if problems:
         raise RigError(
-            f"no permission to stop {' and '.join(f'{what} {n}' for what, _, n in denied)}; "
-            f"compose is down and {run_dir} is removed",
-            f"stop it as its owner (sudo kill -- {' '.join(arg for _, arg, _ in denied)}), "
-            f"then {cleanup}",
+            f"compose is down and {run_dir} is removed, but {'; '.join(problems)}",
+            f"{', '.join(fixes)}, then {cleanup}",
         )
     return lines

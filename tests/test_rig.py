@@ -1576,6 +1576,54 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         with self.assertRaises(ProcessLookupError):
             os.kill(child, 0)
 
+    def session_leader(self, script: str) -> subprocess.Popen:
+        """Start script as rig starts an app, and reap it as launchd does."""
+        app = subprocess.Popen(["sh", "-c", script], start_new_session=True)
+        self.addCleanup(kill_quietly, app.pid)
+        threading.Thread(target=app.wait, daemon=True).start()
+        return app
+
+    def test_cleanup_stops_a_recorded_app_that_left_its_port(self):
+        tree = self.run_checkout()
+        app = self.session_leader("sleep 300")
+        self.write_state_file("UP", app.pid)
+        process.record_process(self.state_file.parent / "app.pid", app.pid, "app")
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"stop pid {app.pid}\n", r.stdout)
+        self.assertFalse(process.alive(app.pid))
+
+    def test_cleanup_with_a_bad_state_file_stops_the_recorded_app(self):
+        tree = self.run_checkout()
+        app = self.session_leader("sleep 300")
+        self.write_state_file("UP", app.pid)
+        self.state_file.write_text("{not json", encoding="utf-8")
+        process.record_process(self.state_file.parent / "app.pid", app.pid, "app")
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"stop pid {app.pid}\n", r.stdout)
+        self.assertFalse(process.alive(app.pid))
+
+    def test_cleanup_reports_a_group_whose_leader_exited(self):
+        tree = self.run_checkout()
+        for name in ("app.pid", "setup.pid"):
+            with self.subTest(name):
+                child_file = self.tmp / f"{name}.child"
+                leader = self.session_leader(f"sleep 300 & echo $! > '{child_file}'")
+                leader.wait()
+                child = int(child_file.read_text())
+                self.addCleanup(kill_quietly, child)
+                self.write_state_file("FAILED", leader.pid if name == "app.pid" else None)
+                record = {"pid": leader.pid, "name": "x", "started": "Thu Jan 1 00:00:00 1970"}
+                (self.state_file.parent / name).write_text(json.dumps(record), encoding="utf-8")
+                r = run_rig("cleanup", cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertRegex(r.stderr, rf"\b{child} .*sleep 300")
+                self.assertIn(f"kill -- -{leader.pid}", r.stderr)
+                self.assertTrue(process.alive(child))
+                r = run_rig("cleanup", cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_cleanup_stops_app_from_pid_record_when_state_has_no_pid(self):
         tree = self.run_checkout()
         pid = self.detached_server(APP_PORT)

@@ -108,6 +108,17 @@ def alive(pid: int, group: bool = False) -> bool:
     return True
 
 
+def left_in_group(pid: int) -> list[str]:
+    """The processes that stay in the group of pid after pid itself exited, as ps prints them."""
+    if alive(pid):
+        return []
+    r = subprocess.run(
+        ["ps", "-A", "-o", "pgid=,pid=,command="], check=False, capture_output=True, text=True
+    )
+    rows = (line.split(None, 1) for line in r.stdout.splitlines())
+    return [row[1] for row in rows if row[0] == str(pid)]
+
+
 KILL_WAIT = 10
 
 
