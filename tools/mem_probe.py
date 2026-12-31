@@ -401,10 +401,8 @@ def probe_guard(cli: str, hook: str | None) -> str:
 def probe(cli: str, case: str, hook: str | None) -> str:
     if shutil.which(cli) is None:
         raise SetupError(f"{cli} is not installed")
-    if case == "guard" and cli == "gemini":
-        raise SetupError("the guard case needs claude or codex")
-    if case == "use" and cli == "gemini":
-        raise SetupError("the use case needs claude or codex")
+    if case in ("guard", "use") and cli == "gemini":
+        raise SetupError(f"the {case} case needs claude or codex")
     if case in MEM_CASES:
         if hook:
             raise SetupError(f"the {case} case uses the hook of rig mem")
