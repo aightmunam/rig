@@ -220,9 +220,34 @@ class LinkTest(LinkTools, MemCase):
         self.assertEqual((old.read_text(), new.read_text()), ("old\n", "new\n"))
         self.assertFalse(self.moved("Developer-app").exists())
 
+    def test_only_a_shared_move_has_files_apart(self):
+        from rig.domain.link import PrivateMove, SharedMove
+        from rig.domain.notes import Scope
+
+        self.private_line("secret.md")
+        shared, private = self.memory("a.md", "a\n"), self.memory("secret.md", "s\n")
+        own = self.memory("b.md", "b\n", "journal")
+        link, folders = self.load()
+        moves = {move.project: move for move in link.plan(self.home, folders)}
+        self.assertEqual(
+            moves,
+            {
+                "Developer-app": SharedMove(
+                    shared.parent, "Developer-app", (shared, private), (private,)
+                ),
+                "journal": PrivateMove(own.parent, "journal", (own,)),
+            },
+        )
+        self.assertEqual([moves[p].side for p in sorted(moves)], [Scope.SHARED, Scope.PRIVATE])
+        self.assertEqual(moves["journal"].apart, ())
+        with self.assertRaises(TypeError):
+            PrivateMove(own.parent, "journal", (own,), apart=(own,))
+
     def test_two_links_at_once_keep_all_notes(self):
         for project in ("Developer/a", "Developer/b"):
             self.memory("n.md", "x\n", project)
+        from rig.domain.link import LinkBusy, Linked
+
         link, folders = self.load()
         real, second = os.rename, []
 
@@ -234,7 +259,7 @@ class LinkTest(LinkTools, MemCase):
 
         with mock.patch.object(link.os, "rename", rename):
             first = link.link_all(self.home, folders)
-        self.assertEqual((first, second), (([], []), [None]))
+        self.assertEqual((first, second), (Linked(), [LinkBusy()]))
         for project in ("a", "b"):
             self.assertEqual(files(self.folder(f"Developer/{project}")), {"n.md": "x\n"})
 

@@ -8,15 +8,16 @@ import os
 import sys
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
+from rig.domain.link import LinkBusy, Linked, Move, PrivateMove, SharedMove
 from rig.domain.notes import INDEX_NAMES, Scope, claude_name, project_name
 from rig.errors import RigError
 from rig.mem.notes import below, drop_notes, lost_lines, scope_of, shared_project, write_index
 from rig.mem.state import state_dir
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
 
     from rig.domain.access import Folders
 
@@ -24,14 +25,6 @@ RELINK = (
     "if the folder list is wrong or missing, correct it. Else turn off each schedule of "
     "`rig mem sync`, and run `rig mem unlink`, then `rig mem link`"
 )
-
-
-class Move(NamedTuple):
-    folder: Path
-    project: str
-    side: Scope
-    files: list[Path]
-    apart: list[Path]
 
 
 def folder_list(home: Path) -> Path:
@@ -73,7 +66,7 @@ def files_in(folder: Path) -> list[Path]:
     return [path for path in sorted(folder.rglob("*")) if path.is_symlink() or not path.is_dir()]
 
 
-def notes_in(files: list[Path]) -> list[Path]:
+def notes_in(files: Iterable[Path]) -> list[Path]:
     return [path for path in files if path.suffix == ".md" and path.name not in INDEX_NAMES]
 
 
@@ -87,7 +80,7 @@ def loose_notes(home: Path, folders: Folders) -> int:
 
 
 def plan(home: Path, folders: Folders) -> list[Move]:
-    moves = []
+    moves: list[Move] = []
     known = known_projects(home)
     for folder, project in note_folders(home, folders):
         files = files_in(folder)
@@ -95,13 +88,11 @@ def plan(home: Path, folders: Folders) -> list[Move]:
             continue
         if any(below(os.path.realpath(path), (folder,)) for path in folders.exclude):
             continue
-        side = Scope.SHARED if shared_project(folder.parent.name, folders) else Scope.PRIVATE
-        apart = [
-            path
-            for path in files
-            if side is Scope.SHARED and scope_of(path, home, folders) is not Scope.SHARED
-        ]
-        moves.append(Move(folder, project, side, files, apart))
+        if not shared_project(folder.parent.name, folders):
+            moves.append(PrivateMove(folder, project, tuple(files)))
+            continue
+        apart = tuple(p for p in files if scope_of(p, home, folders) is not Scope.SHARED)
+        moves.append(SharedMove(folder, project, tuple(files), apart))
     return moves
 
 
@@ -226,44 +217,41 @@ def locked(home: Path) -> Iterator[bool]:
 
 def link_all(
     home: Path, folders: Folders, lost: dict[Path, dict[str, None]] | None = None
-) -> tuple[list[tuple[Path, Path]], list[tuple[Path, OSError]]] | None:
-    """Link each note folder that has a note.
-
-    Return (kept pairs, failures), or None when another link runs.
-    """
+) -> Linked | LinkBusy:
+    """Link each note folder that has a note."""
     lost = {} if lost is None else lost
     if not folder_list(home).is_file():
-        return [], []
+        return Linked()
     with locked(home) as mine:
         if not mine:
-            return None
+            return LinkBusy()
         kept, failures = [], []
         for move in plan(home, folders):
             try:
                 kept += link_folder(home, move, lost)
             except OSError as e:
                 failures.append((move.folder, e))
-    return kept, failures
+    return Linked(tuple(kept), tuple(failures))
 
 
 def busy() -> RigError:
     return RigError("another rig mem link, unlink or scope runs now", "wait, then run this again")
 
 
-def report(kept: list[tuple[Path, Path]], failures: list[tuple[Path, OSError]]) -> int:
-    for source, target in kept:
+def report(result: Linked) -> int:
+    for source, target in result.kept:
         print(
             f"error: two different files have one name: {source} and {target}\n"
             "fix: rename or merge one of them, then run this again",
             file=sys.stderr,
         )
-    for folder, e in failures:
+    for folder, e in result.failures:
         reason = "~/memory is on another file system" if e.errno == errno.EXDEV else str(e)
         print(
             f"error: cannot move {folder}: {reason}\nfix: correct this, then run this again",
             file=sys.stderr,
         )
-    return 2 if kept or failures else 0
+    return 2 if result.kept or result.failures else 0
 
 
 def unshared_links(home: Path, folders: Folders) -> list[Path]:
@@ -302,11 +290,11 @@ def link(home: Path, folders: Folders, dry_run: bool) -> int:
         return report_unshared(home, folders)
     lost: dict[Path, dict[str, None]] = {}
     result = link_all(home, folders, lost)
-    if result is None:
+    if isinstance(result, LinkBusy):
         raise busy()
     for line in lost_lines(lost, home):
         print(line)
-    return max(report(*result), report_unshared(home, folders))
+    return max(report(result), report_unshared(home, folders))
 
 
 def linked_project(folder: Path, home: Path) -> str:
@@ -399,4 +387,4 @@ def unlink(home: Path, folders: Folders) -> int:
             "warning: the next rig mem sync deletes the shared notes that went back from the "
             "remote. Turn off each schedule of rig mem sync first, or run rig mem link before it"
         )
-    return report(kept, failures)
+    return report(Linked(tuple(kept), tuple(failures)))
