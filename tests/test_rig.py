@@ -297,9 +297,7 @@ class RigTest(unittest.TestCase):
         self.assertTrue(process.alive(pid))
 
     def test_process_start_time_does_not_change_with_the_timezone(self):
-        app = subprocess.Popen(["sleep", "300"], start_new_session=True)
-        self.addCleanup(app.wait)
-        self.addCleanup(app.kill)
+        app = self.session_leader("sleep 300")
         record_path = self.tmp / "app.pid"
         with mock.patch.dict(os.environ, TZ="Asia/Tokyo"):
             process.record_process(record_path, app.pid, "app")
@@ -308,9 +306,7 @@ class RigTest(unittest.TestCase):
             self.assertTrue(process.is_recorded(record))
 
     def test_start_time_that_rig_0_4_recorded_in_local_time_still_matches(self):
-        app = subprocess.Popen(["sleep", "300"], start_new_session=True)
-        self.addCleanup(app.wait)
-        self.addCleanup(app.kill)
+        app = self.session_leader("sleep 300")
         with mock.patch.dict(os.environ, TZ="Asia/Tokyo", LC_ALL="C"):
             local = subprocess.run(
                 ["ps", "-o", "lstart=", "-p", str(app.pid)],
@@ -1648,11 +1644,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     def test_cleanup_stops_app_process_group(self):
         tree = self.run_checkout()
         child_file = self.tmp / "child.pid"
-        app = subprocess.Popen(
-            ["sh", "-c", f"sleep 300 & echo $! > '{child_file}'; wait"], start_new_session=True
-        )
-        self.addCleanup(kill_quietly, app.pid)
-        threading.Thread(target=app.wait, daemon=True).start()
+        app = self.session_leader(f"sleep 300 & echo $! > '{child_file}'; wait")
         deadline = time.monotonic() + 10
         while not child_file.is_file() or not child_file.read_text().strip():
             self.assertLess(time.monotonic(), deadline, "the app did not start its child")
@@ -1675,24 +1667,17 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_cleanup_stops_a_recorded_app_that_left_its_port(self):
         tree = self.run_checkout()
-        app = self.session_leader("sleep 300")
-        self.write_state_file("UP", app.pid)
-        process.record_process(self.state_file.parent / "app.pid", app.pid, "app")
-        r = run_rig("cleanup", cwd=tree, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn(f"stop pid {app.pid}\n", r.stdout)
-        self.assertFalse(process.alive(app.pid))
-
-    def test_cleanup_with_a_bad_state_file_stops_the_recorded_app(self):
-        tree = self.run_checkout()
-        app = self.session_leader("sleep 300")
-        self.write_state_file("UP", app.pid)
-        self.state_file.write_text("{not json", encoding="utf-8")
-        process.record_process(self.state_file.parent / "app.pid", app.pid, "app")
-        r = run_rig("cleanup", cwd=tree, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn(f"stop pid {app.pid}\n", r.stdout)
-        self.assertFalse(process.alive(app.pid))
+        for bad_state in (False, True):
+            with self.subTest(bad_state=bad_state):
+                app = self.session_leader("sleep 300")
+                self.write_state_file("UP", app.pid)
+                if bad_state:
+                    self.state_file.write_text("{not json", encoding="utf-8")
+                process.record_process(self.state_file.parent / "app.pid", app.pid, "app")
+                r = run_rig("cleanup", cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(f"stop pid {app.pid}\n", r.stdout)
+                self.assertFalse(process.alive(app.pid))
 
     def test_cleanup_reports_a_group_whose_leader_exited(self):
         tree = self.run_checkout()
@@ -2378,8 +2363,11 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         sleeper = subprocess.Popen(["sleep", "30"])
         self.addCleanup(sleeper.wait)
         self.addCleanup(sleeper.kill)
-        self.detached_server(APP_PORT)
         self.write_state_file("UP", sleeper.pid)
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"app pid {sleeper.pid}:\nno process listens on it\n", r.stderr)
+        self.detached_server(APP_PORT)
         r = run_rig("doctor", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn(f"port {APP_PORT} is not owned by app pid", r.stderr)
@@ -2392,16 +2380,6 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("doctor", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("doctor probes failed", r.stderr)
-
-    def test_doctor_says_that_nothing_listens_on_the_app_port(self):
-        tree = self.run_checkout()
-        sleeper = subprocess.Popen(["sleep", "30"])
-        self.addCleanup(sleeper.wait)
-        self.addCleanup(sleeper.kill)
-        self.write_state_file("UP", sleeper.pid)
-        r = run_rig("doctor", cwd=tree, env=self.env)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn(f"app pid {sleeper.pid}:\nno process listens on it\n", r.stderr)
 
     def test_doctor_reports_bad_status_line_as_failing_probe(self):
         tree = self.run_checkout()
