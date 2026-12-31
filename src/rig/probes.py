@@ -10,10 +10,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from rig.config import AppShape, CmdProbe, Config, HostCmdProbe, LogProbe, Probe, UrlProbe, expand
+from rig.config import expand
 from rig.context import app_env, compose_argv, compose_env
+from rig.domain.app import AppShape, CmdProbe, Config, HostCmdProbe, LogProbe, Probe, UrlProbe
+from rig.domain.run import RunState
 from rig.errors import RigError
-from rig.lanes import RunState
 from rig.process import port_owner, run_bounded, stop_reaping
 
 PROBE_TIMEOUT = 5

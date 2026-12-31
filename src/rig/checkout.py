@@ -5,9 +5,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from rig.domain.run import MAIN_LANE
 from rig.errors import RigError
-
-MAIN_LANE = "main"
 
 
 @dataclass(frozen=True)

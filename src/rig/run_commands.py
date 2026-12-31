@@ -15,7 +15,7 @@ from pathlib import Path
 
 from rig.checkout import Checkout, run_name
 from rig.command import Ctx, Result, failed_start, require_up
-from rig.config import AppShape, Config, Mode, Step, app_shape, cache_root, expand
+from rig.config import cache_root, expand
 from rig.context import (
     app_env,
     compose_argv,
@@ -25,27 +25,20 @@ from rig.context import (
     placeholders,
     run_ctx,
 )
+from rig.domain.app import AppShape, Config, Mode, Step, app_shape
+from rig.domain.run import Failure, Phase, RunState, move, phase_name
+from rig.domain.slots import Lease, lease_slot, max_runs_reached, slot_ports, slot_project
 from rig.errors import RigError, StartFailed
 from rig.lanes import (
-    Failure,
     Lane,
-    Lease,
-    Phase,
-    RunState,
     already_up,
     hold_lane,
     holds_app,
     is_live,
     lane_states,
-    lease_slot,
-    max_runs_reached,
-    move,
-    phase_name,
     read_state,
     readable_lane_states,
     readable_state,
-    slot_ports,
-    slot_project,
     start_lease,
     stateless_slot,
     write_state,

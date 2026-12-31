@@ -6,69 +6,13 @@ import json
 import os
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
-from enum import Enum
 from pathlib import Path
 
-from rig.checkout import MAIN_LANE
-from rig.config import AppShape, Config, cache_root
+from rig.config import cache_root
+from rig.domain.app import AppShape
+from rig.domain.run import MAIN_LANE, Failure, Phase, RunState
 from rig.errors import RigError, StateError
 from rig.process import APP_PID, SETUP_PID, alive, is_recorded, owns_port, recorded_process
-
-
-class Phase(Enum):
-    STARTING = "STARTING"
-    UP = "UP"
-    FAILED = "FAILED"
-
-
-MOVES: dict[Phase | None, set[Phase | None]] = {
-    None: {Phase.STARTING},
-    Phase.STARTING: {Phase.UP, Phase.FAILED, None},
-    Phase.FAILED: {None},
-    Phase.UP: {None},
-}
-
-
-@dataclass(frozen=True)
-class Failure:
-    step: str | None
-    exit_code: int | None
-    error: str
-    log: str | None
-
-
-@dataclass(frozen=True)
-class RunState:
-    phase: Phase
-    repo: str
-    tree: str
-    branch: str
-    head: str
-    mode: str
-    pid: int | None
-    ports: dict[str, int]
-    base: str | None
-    evidence: str
-    started: str
-    failure: Failure | None = None
-    rig_pid: int | None = None
-    lane: str = MAIN_LANE
-    slot: int = 0
-    compose_project: str | None = None
-    compose_file: str | None = None
-    shape: AppShape = AppShape.SERVER
-
-
-def phase_name(phase: Phase | None) -> str:
-    return phase.value if phase else "DOWN"
-
-
-def move(state: RunState | None, to: Phase | None) -> None:
-    start = state.phase if state else None
-    if to not in MOVES[start]:
-        raise StateError(
-            f"the run cannot move from {phase_name(start)} to {phase_name(to)}", "run rig cleanup"
-        )
 
 
 @dataclass(frozen=True)
@@ -149,43 +93,6 @@ def write_state(lane: Lane, state: RunState) -> None:
     os.replace(tmp, path)
 
 
-SLOT_STRIDE = 1000
-
-
-def slot_ports(cfg: Config, slot: int) -> dict[str, int]:
-    return {k: v + slot * SLOT_STRIDE for k, v in cfg.ports.items()}
-
-
-def slot_project(cfg: Config, slot: int) -> str | None:
-    return (
-        cfg.compose_project
-        if slot == 0 or cfg.compose_project is None
-        else f"{cfg.compose_project}-{slot}"
-    )
-
-
-@dataclass(frozen=True)
-class Lease:
-    lane: str
-    slot: int
-    live: bool
-    started: str
-
-
-def lease_slot(leases: list[Lease], max_runs: int) -> tuple[int, Lease | None] | None:
-    if sum(lease.live for lease in leases) >= max_runs:
-        return None
-    held = {lease.slot for lease in leases}
-    free = next((slot for slot in range(max_runs) if slot not in held), None)
-    if free is not None:
-        return free, None
-    dead = sorted(
-        (lease for lease in leases if not lease.live and lease.slot < max_runs),
-        key=lambda lease: lease.started,
-    )
-    return (dead[0].slot, dead[0]) if dead else None
-
-
 def already_up(state: RunState, tree: Path) -> RigError:
     fix = (
         "rig cleanup"
@@ -234,14 +141,6 @@ def slot_zero_maybe_held(lane: Lane) -> bool:
     except StateError:
         return True
     return state is not None and state.slot == 0
-
-
-def max_runs_reached(cfg: Config, leases: list[Lease]) -> RigError:
-    names = ", ".join(sorted(lease.lane for lease in leases))
-    return RigError(
-        f"max_runs {cfg.max_runs} reached for {cfg.repo} (up lanes: {names})",
-        "rig cleanup --lane <name>, or raise max_runs in rig.toml",
-    )
 
 
 def running_setup(lane: Lane) -> tuple[int, str] | None:

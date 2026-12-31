@@ -9,10 +9,12 @@ from pathlib import Path
 from typing import get_args
 
 from rig.checkout import Checkout
-from rig.config import MAX_PORT, AppShape, Config, LogProbe, Mode, Probe, Step, app_shape, expand
+from rig.config import MAX_PORT, expand
 from rig.context import placeholders, port_vars
+from rig.domain.app import AppShape, Config, LogProbe, Mode, Probe, Step, app_shape
+from rig.domain.slots import SLOT_STRIDE, slot_ports
 from rig.errors import ConfigError, RigError
-from rig.lanes import SLOT_STRIDE, Lane, slot_ports
+from rig.lanes import Lane
 from rig.process import OUTPUT_TAIL
 
 

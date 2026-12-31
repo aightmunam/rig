@@ -7,9 +7,12 @@ import time
 from pathlib import Path
 
 from rig.checkout import Checkout
-from rig.config import Config, Mode, docker_bin, expand
+from rig.config import docker_bin, expand
+from rig.domain.app import Config, Mode
+from rig.domain.run import RunState
+from rig.domain.slots import slot_ports, slot_project
 from rig.errors import ConfigError, RigError
-from rig.lanes import Lane, RunState, slot_ports, slot_project
+from rig.lanes import Lane
 
 POETRY = "poetry"
 

@@ -8,19 +8,11 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from rig.checkout import MAIN_LANE, Checkout
-from rig.config import Config
+from rig.checkout import Checkout
+from rig.domain.app import Config
+from rig.domain.run import MAIN_LANE, Failure, Phase, RunState
 from rig.errors import RigError, StateError
-from rig.lanes import (
-    Failure,
-    Lane,
-    Phase,
-    RunState,
-    is_live,
-    read_state,
-    readable_lane_states,
-    stateless_slot,
-)
+from rig.lanes import Lane, is_live, read_state, readable_lane_states, stateless_slot
 
 
 @dataclass

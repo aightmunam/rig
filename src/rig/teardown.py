@@ -6,10 +6,11 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-from rig.config import Config
 from rig.context import compose_argv, compose_cmd, compose_env
+from rig.domain.app import Config
+from rig.domain.run import Phase, RunState, move
 from rig.errors import RigError
-from rig.lanes import Lane, Phase, RunState, holds_app, move, running_setup, stateless_slot
+from rig.lanes import Lane, holds_app, running_setup, stateless_slot
 from rig.process import (
     APP_PID,
     PidRecord,
