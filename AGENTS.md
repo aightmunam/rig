@@ -54,8 +54,8 @@ When `complexipy` fails, make the function simpler:
 | Path | Contents |
 |---|---|
 | `src/rig/__init__.py` | The entry point: the package docstring and `cli`. |
-| `src/rig/thoughts.py` | `rig thoughts`. `main()` in `cli.py` loads it only for that command. |
-| `src/rig/mem/` | `rig mem`. `main()` in `cli.py` loads it only for that command. |
+| `src/rig/thoughts.py` | `rig thoughts`. `cli()` in `__init__.py` loads it only for that command. |
+| `src/rig/mem/` | `rig mem`. `cli()` in `__init__.py` loads it only for that command. |
 | `tools/` | Scripts that a developer runs by hand: `mem_eval.py` measures the recall, and `mem_probe.py` proves that hook text reaches a model. `release.py` checks the version of a release tag and prints its notes, also in the release workflow. |
 | `CHANGELOG.md` | The release notes of each version. |
 | `tests/test_rig.py`, `tests/test_rig_start.py` | Tests for the modules of `src/rig/` except `thoughts.py` and `mem/`. |
@@ -72,20 +72,22 @@ The modules of `src/rig/`, in import order:
 
 1. `errors.py`: `RigError`, `ConfigError`, `StartFailed`, `StateError`.
 2. `domain/app.py`: `Config`, `Step`, `Mode`, `Deps`, the probe types and `AppShape`.
-3. `domain/run.py`: `Phase`, `Failure`, `RunState` (`ServerRun`, `WorkerRun` or `ToolRun`), and `move` with the allowed phase moves.
-4. `domain/slots.py`: the ports and compose project of a slot, `Lease`, and `lease_slot`.
-5. `config.py`: the `rig.toml` parsers, `load_config`, `expand`, and the verify and cache roots.
-6. `checkout.py`: `Checkout`, `resolve_checkout`, and the lane name of a checkout.
-7. `process.py`: ports, pids, process stop, spawn, pid records and `run_step`.
-8. `lanes.py`: `Lane`, the state file, the checks that a run is live, and the start lock.
-9. `context.py`: placeholders, the app env, the compose argv and env, and the mode.
-10. `validate.py`: `check_config` and the template, URL, slot, compose and deps checks.
-11. `probes.py`: the call headers and the ready and doctor probes.
-12. `teardown.py`: `teardown_plan`, `tear_down`, `recover` and the evidence dir.
-13. `command.py`: `Result`, `emit`, `Group`, `Ctx`, `Command`, and the owner and run checks.
-14. `run_commands.py`: `check`, `up`, `doctor`, `cleanup` and `info`.
-15. `drive_commands.py`: `db`, `call`, `run`, `routes`, `publish`, `queues`, `wait-settle` and `logs`.
-16. `cli.py`: `COMMANDS`, `build_parser`, `main` and `cli`.
+3. `domain/lane.py`: `MAIN_LANE`, the lane of the main checkout.
+4. `domain/run.py`: `Phase`, `Failure`, `RunState` (`ServerRun`, `WorkerRun` or `ToolRun`), and `move` with the allowed phase moves.
+5. `domain/slots.py`: the ports and compose project of a slot, `Lease`, and `lease_slot`.
+6. `args.py`: the arguments of each command, and the checks of a lane name and a run name.
+7. `config.py`: the `rig.toml` parsers, `load_config`, `expand`, and the verify and cache roots.
+8. `checkout.py`: `Checkout`, `resolve_checkout`, and the lane name of a checkout.
+9. `process.py`: ports, pids, process stop, spawn, pid records and `run_step`.
+10. `lanes.py`: `Lane`, the state file, the checks that a run is live, and the start lock.
+11. `context.py`: placeholders, the app env, the compose argv and env, and the mode.
+12. `validate.py`: `check_config` and the template, URL, slot, compose and deps checks.
+13. `probes.py`: the call headers and the ready and doctor probes.
+14. `teardown.py`: `teardown_plan`, `tear_down`, `recover` and the evidence dir.
+15. `command.py`: `Result`, `emit`, `Group`, `Ctx`, `Command`, and the owner and run checks.
+16. `run_commands.py`: `check`, `up`, `doctor`, `cleanup` and `info`.
+17. `drive_commands.py`: `db`, `call`, `run`, `routes`, `publish`, `queues`, `wait-settle` and `logs`.
+18. `cli.py`: `COMMANDS`, `build_parser` and `main`.
 
 A module imports only from modules earlier in this list.
 The modules of `domain/` hold rules only. They do no I/O: no files, processes, sockets, clock or environment. A test checks their imports.
@@ -144,7 +146,7 @@ A pushed `v*` tag publishes the release: `.github/workflows/release.yml` runs th
 1. Run the full suite on the release tree. It must print `OK`.
 2. Set the same version in `flake.nix` (`version`), `pyproject.toml` (`version`) and the 3 install lines of `README.md` (`vX.Y.Z`).
 3. Add the `CHANGELOG.md` entry of the version, with the date of the release (see below).
-4. Run `python3 tools/release.py check vX.Y.Z`. It must print `ok vX.Y.Z`.
+4. Run `python3 tools/release.py check vX.Y.Z`. It must print `ok vX.Y.Z`. Then run `nix build` and `result/bin/rig mem --help`: the release workflow does not test the nix build.
 5. Commit with the subject `Release X.Y.Z`.
 6. Merge to `main`. Get the user's OK before the push to `main`.
 7. Make an annotated tag on the release commit on `main`: `git tag -a vX.Y.Z -m X.Y.Z <commit>`.

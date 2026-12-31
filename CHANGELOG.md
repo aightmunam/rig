@@ -19,7 +19,7 @@ Each entry says what a user of rig sees. rig uses `MAJOR.MINOR.PATCH` versions.
 - `rig mem sync` pushes and pulls the shared notes and the profile with a git repo of yours. It refuses to push private paths.
 - `rig mem status` shows the state of the folder list, the profile, the links, the sync and the hooks.
 - The hooks run `~/.nix-profile/bin/rig`. When your `rig` is at another place, for example after `pipx`, set `RIG_MEM_BIN` to its path.
-- Each GitHub release has a wheel, a source archive and a `SHA256SUMS` file.
+- From this release on, each GitHub release has a wheel, a source archive and a `SHA256SUMS` file.
 
 See [docs/mem.md](https://github.com/aightmunam/rig/blob/v0.5.0/docs/mem.md).
 
