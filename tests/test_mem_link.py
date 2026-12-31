@@ -549,6 +549,21 @@ class JoinedLineTest(LinkTools, MemCase):
         self.assertEqual(self.run_link("link").stdout, "")
         self.assertEqual((index.read_text(), index.is_symlink()), (text, True))
 
+    def test_no_message_depends_on_a_target_index_that_is_not_shared(self):
+        listed = (self.home / "memory/private/folders.txt").read_text()
+        for word in ("private", "exclude"):
+            for text in ("- mum\n", "- [elm](elm.md)\n"):
+                with self.subTest(word, text=text):
+                    shutil.rmtree(self.home / "memory/private/projects", ignore_errors=True)
+                    self.folder().unlink() if self.folder().is_symlink() else None
+                    self.target(text)
+                    self.folder_list(
+                        f"{listed}{word} ~/memory/shared/projects/Developer-app/MEMORY.md\n"
+                    )
+                    self.memory("secret.md", "s\n")
+                    self.index("- [s](secret.md) hush, [elm](elm.md)\n")
+                    self.assertEqual(self.run_link("link").stdout, "")
+
     @unittest.skipIf(os.geteuid() == 0, "root writes in each folder")
     def test_no_line_is_named_when_the_note_fails_to_move(self):
         self.target("- [[secret]]\n")

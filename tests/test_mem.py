@@ -1168,6 +1168,13 @@ class TellingLineTest(MemCase):
             + telling("2", "other/MEMORY.md"),
         )
 
+    def test_an_index_that_links_a_shared_file_is_named(self):
+        self.write(f"{self.PROJECT}/oak.md", "x\n")
+        self.write(f"{self.PROJECT}/list.md", "- [[oak]]\n")
+        (self.home / self.PROJECT / "MEMORY.md").symlink_to("list.md")
+        r = self.mem("scope", f"~/{self.PROJECT}/oak.md", "private", cwd=self.home)
+        self.assertEqual((r.returncode, r.stdout), (0, "moved to private\n" + telling("1")))
+
     def test_an_index_that_is_not_shared_is_not_named(self):
         for word in ("private", "exclude"):
             with self.subTest(word):

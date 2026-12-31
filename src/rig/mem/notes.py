@@ -309,7 +309,7 @@ def drop_notes(
     leave stays as it is: a shared folder can have a private index, or a link to one.
     A line that also links another note keeps that one, or goes as a whole. For a line that goes,
     dropped.lost gets the other notes that no line links now, by the path of the index below place,
-    but no name of a note that leaves.
+    but no name of a note that leaves, and nothing for an index on another side.
     """
     from rig.domain.index import indented_below, link_to
 
@@ -323,7 +323,8 @@ def drop_notes(
         link = link_to(map(os.fsencode, own))
         of_notes = [str(p.relative_to(folder)) for p in notes if p.is_relative_to(folder)]
         lines = index.read_bytes().splitlines(keepends=True)
-        under = dropped.below.setdefault(place / folder / "MEMORY.md", set())
+        named_index = place / folder / "MEMORY.md"
+        under = dropped.below.setdefault(named_index, set())
         if of_notes:
             to_note = link_to(map(os.fsencode, of_notes))
             taken = {n for n, line in enumerate(lines) if to_note.search(with_decoded(line))}
@@ -343,8 +344,8 @@ def drop_notes(
                     under.add(rest.rstrip(b"\r\n"))
         if kept != lines:
             write_index(index, kept)
-        if gone := unlisted(index, gone):
-            dropped.lost.setdefault(place / folder / "MEMORY.md", {}).update(dict.fromkeys(gone))
+        if scope_of(named_index, home, folders) is side and (gone := unlisted(index, gone)):
+            dropped.lost.setdefault(named_index, {}).update(dict.fromkeys(gone))
 
 
 def unlisted(index: Path, names: Iterable[str]) -> list[str]:
@@ -377,7 +378,7 @@ def telling_messages(dropped: Dropped, home: Path, folders: Folders) -> Iterator
         if not names:
             continue
         for index in sorted(project.rglob("MEMORY.md")):
-            if index.is_symlink() or scope_of(index, home, folders) is not Scope.SHARED:
+            if scope_of(index, home, folders) is not Scope.SHARED:
                 continue
             if not index.is_file() or not os.access(index, os.R_OK):
                 continue
