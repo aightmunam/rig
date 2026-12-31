@@ -339,6 +339,7 @@ class JoinedLineTest(LinkTools, MemCase):
         folder = f"private ~/.claude/projects/{self.project('Developer/app')}/memory"
         self.folder_list(FOLDERS + f"{folder}/secret.md\n{folder}/hidden.md\n")
         self.memory("secret.md", "s\n")
+        self.memory("elm.md", "e\n")
 
     def index(self, text):
         self.memory("MEMORY.md", text)
@@ -367,6 +368,8 @@ class JoinedLineTest(LinkTools, MemCase):
     def test_an_existing_target_keeps_the_other_notes_of_a_line(self):
         self.target("- [a](a.md); [s](secret.md) hush\n")
         self.index("- [s](secret.md) hush; [b](b.md)\n")
+        self.write("memory/shared/projects/Developer-app/a.md", "a\n")
+        self.memory("b.md", "b\n")
         self.assertEqual(self.linked(), ("- [a](a.md)\n- [b](b.md)\n", ""))
 
     def test_an_unclear_line_names_no_private_note(self):
@@ -382,6 +385,25 @@ class JoinedLineTest(LinkTools, MemCase):
     def test_a_part_that_links_another_private_note_with_a_title_is_unclear(self):
         self.memory("hidden.md", "h\n")
         self.index('- [s](secret.md) hush; [elm](elm.md) by [h](hidden.md "mum")\n')
+        self.assertEqual(self.linked(), ("", self.lost("elm.md")))
+
+    def test_an_encoded_form_of_another_private_note_is_unclear(self):
+        self.folder_list(FOLDERS + f"private {self.folder()}/secret.md\nprivate {self.folder()}/hidden note.md\n")
+        for part in ("[h](hidden%20note.md) mum; [elm](elm.md)", "[elm](elm.md) by hidden%20note",
+                     "[elm](elm.md) by [h](Hidden%20Note.md)"):
+            with self.subTest(part):
+                shutil.rmtree(self.home / "memory/shared", ignore_errors=True)
+                shutil.rmtree(self.home / "memory/private/projects", ignore_errors=True)
+                self.folder().unlink() if self.folder().is_symlink() else None
+                for name in ("secret.md", "hidden note.md", "elm.md"):
+                    self.memory(name, "x\n")
+                self.index(f"- [s](secret.md) hush; {part}\n")
+                self.assertEqual(self.linked(), ("", self.lost("elm.md")))
+
+    def test_no_form_of_a_link_to_another_private_note_is_named(self):
+        self.memory("hidden.md", "h\n")
+        forms = ("~/x/hidden.md", "/x/Hidden.md", "%68idden.md", " hidden.md", "<hidden.md>", "sub/../hidden.md")
+        self.index("".join(f"- [s](secret.md) hush, [h]({form}) mum, [elm](elm.md)\n" for form in forms))
         self.assertEqual(self.linked(), ("", self.lost("elm.md")))
 
     def test_a_part_that_links_a_readme_that_goes_private_is_unclear(self):

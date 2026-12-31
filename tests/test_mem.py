@@ -623,7 +623,8 @@ class IndexLineTest(MemCase):
     def scope(self, text, note="oak.md", source="shared", side="private"):
         shutil.rmtree(self.home / "memory/shared", ignore_errors=True)
         shutil.rmtree(self.home / "memory/private/projects", ignore_errors=True)
-        self.write(f"memory/{source}/projects/app/{note}", "x\n")
+        for name in ("oak.md", "elm.md", "fir.md", "top.md", note):
+            self.write(f"memory/{source}/projects/app/{name}", "x\n")
         index = self.home / f"memory/{source}/projects/app/MEMORY.md"
         index.write_bytes(text)
         r = self.mem("scope", f"~/memory/{source}/projects/app/{note}", side, cwd=self.home)
@@ -665,9 +666,25 @@ class IndexLineTest(MemCase):
                  "elm.md"),
                 ("title", b"- [oak](oak.md) sun, [elm](elm.md \"Elm\")\n", "elm.md"),
                 ("title of the note", b"- [elm](elm.md) by [oak](oak.md \"sun\")\n", "elm.md"),
+                ("space after", b"- [oak](oak.md) sun, [elm](elm.md )\n", "elm.md"),
+                ("space before", b"- [oak](oak.md) sun, [elm]( elm.md)\n", "elm.md"),
+                ("angle brackets", b"- [oak](oak.md) sun, [elm](<elm.md>)\n", "elm.md"),
+                ("missing file", b"- [oak](oak.md) sun; [yew](yew.md)\n", "yew.md"),
+                ("home path", b"- [oak](oak.md) sun; [elm](~/elm.md)\n", "~/elm.md"),
+                ("other case", b"- [oak](oak.md) sun; [elm](Elm.md)\n", "Elm.md"),
                 ("named", b"- [oak](oak.md) sun; [elm](elm.md) near the Oak\n", "elm.md")):
             with self.subTest(name):
                 self.assertEqual(self.scope(b"keep\n" + text), (b"keep\n", "moved to private\n" + lost(names)))
+
+    def test_each_form_of_the_link_takes_the_note_out(self):
+        for target in (b"oak.md ", b" oak.md", b"<oak.md>", b"<./oak.md#top>", b"<oak.md> 'Oak'"):
+            with self.subTest(target):
+                out = self.scope(b"- [o](" + target + b") sun\n- [o](" + target + b") sun; [elm](<elm.md>) dry\n")
+                self.assertEqual(out, (b"- [elm](<elm.md>) dry\n", "moved to private\n"))
+
+    def test_an_encoded_link_takes_its_line(self):
+        out = self.scope(b"- [o](old%20oak.md) sun\n- [o](old%20oak.md) sun; [elm](elm.md)\n", "old oak.md")
+        self.assertEqual(out, (b"", "moved to private\n" + lost("elm.md")))
 
     def test_a_line_goes_when_the_note_is_the_second_link_of_a_part(self):
         out = self.scope(b"- [oak](oak.md) sun; [elm](elm.md), [fir](fir.md) tall\n", "fir.md")

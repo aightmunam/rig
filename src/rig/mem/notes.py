@@ -14,9 +14,10 @@ from rig.errors import RigError
 
 INDEX_NAMES = ("MEMORY.md", "README.md")
 LINK_TEXT = rb"\[(?:[^\[\]]|\[[^\[\]]*\])*"
-NOTE_PATH = rb"((?:(?!://)[^)#])*?\.md)"
-ANCHOR_OR_TITLE = rb"(?:#[^)]*|\s+[\"'(][^)]*)?"
-LINK_TARGET = re.compile(rb"\]\((?:\./)*" + NOTE_PATH + ANCHOR_OR_TITLE + rb"\)")
+NOTE_PATH = rb"((?!\s|\./)(?:(?!://|\]\()[^)#])*?\.md)"
+BEFORE_PATH = rb"\(\s*<?(?:\./)*"
+AFTER_PATH = rb"[\s>]*(?:[#\"'(][^)]*)?\)"
+LINK_TARGET = re.compile(rb"\]" + BEFORE_PATH + NOTE_PATH + AFTER_PATH)
 NOTE_LINK = re.compile(LINK_TEXT + LINK_TARGET.pattern)
 
 Note = namedtuple("Note", "path name description body scope repo edited")
@@ -240,14 +241,27 @@ def write_index(index: Path, lines: list) -> None:
 
 def note_links(text: bytes) -> list:
     """The path of each note that the text links."""
-    return [os.fsdecode(target) for target in LINK_TARGET.findall(text)]
+    # Without the cut, each open link reads the rest of the text.
+    return [os.fsdecode(target) for target in LINK_TARGET.findall(text[:text.rfind(b")") + 1])]
 
 
-def without_notes(line: bytes, own: list, names: list) -> bytes | None:
-    """The line without the parts that leave, or None when rig cannot tell which text is about which note.
+def with_decoded(text: bytes) -> bytes:
+    """The text as written, and once more without its percent codes."""
+    from urllib.parse import unquote_to_bytes  # slow to import, and each hook loads this module
+    return text + b"\n" + unquote_to_bytes(text)
+
+
+def holds(text: bytes, names: list) -> bool:
+    """Whether the text has one of the names as a whole word."""
+    both = os.fsdecode(with_decoded(text))
+    return any(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", both, re.IGNORECASE) for name in names)
+
+
+def without_notes(line: bytes, own: list, names: list, folder: Path) -> bytes | None:
+    """The line without the parts that leave, or None when rig is not sure which text is about which note.
 
     A part ends at "; " and links one note. The text before the first link goes too: it can be about any of them.
-    own has the paths of the notes that leave. A part that stays must not hold one of the names.
+    own has the paths of the notes that leave. A part that stays links a file of the folder and holds none of the names.
     """
     body = line.rstrip(b"\r\n")
     marker = re.match(rb"[ \t]*(?:(?:[-*+]|\d+\.)[ \t]+)?", body)[0]
@@ -256,11 +270,11 @@ def without_notes(line: bytes, own: list, names: list) -> bytes | None:
     if not first or any(len(note_links(part)) != 1 for part in parts) or not all(map(NOTE_LINK.match, parts[1:])):
         return None
     parts[0] = parts[0][first.start():]
-    stay = b"; ".join(part for part in parts if note_links(part)[0] not in own)
-    text = stay.decode("utf-8", "surrogateescape")
-    if any(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text, re.IGNORECASE) for name in names):
+    stay = [part for part in parts if note_links(part)[0] not in own]
+    there = {str(path.relative_to(folder)) for path in folder.rglob("*.md") if path.is_file()}
+    if holds(b"; ".join(stay), names) or any(note_links(part)[0] not in there for part in stay):
         return None
-    return marker + stay + line[len(body):]
+    return marker + b"; ".join(stay) + line[len(body):]
 
 
 def drop_notes(leaving: list, project: Path, lost: dict, place: Path, skip=()) -> None:
@@ -268,25 +282,24 @@ def drop_notes(leaving: list, project: Path, lost: dict, place: Path, skip=()) -
 
     leaving has the paths of the notes from project. An index in skip stays as it is.
     A line that also links another note keeps that one, or goes as a whole. For a line that goes, lost gets the
-    other notes that no line links now, by the path of the index below place.
+    other notes that no line links now, by the path of the index below place, but no name of a note that leaves.
     """
     names = [path.stem for path in leaving]
-    apart = {str(path).casefold() for path in leaving}
     for folder in dict.fromkeys(parent for path in leaving for parent in path.parents):
         index = project / folder / "MEMORY.md"
         if index in skip or not index.is_file():
             continue
         own = [str(path.relative_to(folder)) for path in leaving if path.is_relative_to(folder)]
         paths = b"|".join(re.escape(os.fsencode(path)) for path in own)
-        link = re.compile(rb"\((?:\./)*(?:" + paths + rb")" + ANCHOR_OR_TITLE + rb"\)")
+        link = re.compile(BEFORE_PATH + rb"(?:" + paths + rb")" + AFTER_PATH)
         lines = index.read_bytes().splitlines(keepends=True)
         kept, gone = [], []
         for line in lines:
-            if not link.search(line):
+            if not link.search(with_decoded(line)):
                 kept.append(line)
                 continue
-            others = [name for name in note_links(line) if os.path.normpath(folder / name).casefold() not in apart]
-            rest = without_notes(line, own, names) if others else b""
+            others = [name for name in note_links(line) if not holds(os.fsencode(name), names)]
+            rest = without_notes(line, own, names, project / folder) if others else b""
             if rest is None:
                 gone += others
             elif rest:
