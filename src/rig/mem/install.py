@@ -327,21 +327,11 @@ def problems(home: Path, cli: str) -> list[tuple[str, str]]:
     return found
 
 
-def codex_trust(home: Path) -> str:
-    wanted = entries("codex")
-    config = parse(read_bytes(home / FILES["codex"]), home / FILES["codex"], wanted)
-    return "not trusted" if untrusted(home, config, wanted) else "trusted"
-
-
 def state_of(home: Path, cli: str) -> str:
     """The state of the hooks of a CLI, in words without a path."""
     try:
-        found = {state for _, state in problems(home, cli)} - {"not trusted"}
-        if found:
-            return ", ".join(sorted(found))
-        return (
-            "not trusted" if cli == "codex" and codex_trust(home) == "not trusted" else "installed"
-        )
+        found = {state for _, state in problems(home, cli)}
+        return ", ".join(sorted(found - {"not trusted"} or found)) or "installed"
     except RigError, OSError:
         return "cannot be read"
 
