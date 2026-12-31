@@ -472,8 +472,12 @@ class DomainTest(unittest.TestCase):
             (root + "-one", root + "-two", True, True),
             (root + "-one", root + "-two", False, False),
             (root + "-one", "-h-" + "b" * 197 + "-two", True, False),
-            (root, root + "-two", False, True),
+            (root + "-one", root + "-one", False, True),
+            (root, root + "-two", True, True),
+            (root, root + "-two", False, False),
+            (root, root, False, True),
             (root + "-one", root, True, False),
+            (root[:-1], root[:-1] + "-" + "-two", False, True),
         ):
             with self.subTest(name=name[-6:], project=project[-6:], cut_alike=cut_alike):
                 self.assertIs(project_below(project, (name,), cut_alike), expected)

@@ -156,10 +156,13 @@ The name `-home-me-code-diary-tools` can stand for `~/code/diary-tools`, `~/code
 When a name fits a `private` or `scratch` path and also a `shared` path, `rig mem` takes it as private.
 So a shared project whose name starts with the name of a private folder, plus `-`, counts as private.
 
-A hash hides the rest of a cut name, so `rig mem` cannot see which folder it stands for. It again takes the private side:
+A hash hides the rest of a cut name. After a listed path whose name has 200 or more characters, `rig mem` cannot see if a cut name stands for a folder below that path or for another folder.
+It again takes the private side. When the first 200 characters are the same:
 
-- A cut name counts for a `private` or `scratch` path when that path has a cut name with the same first 200 characters.
-- A cut name counts for a `shared` path only when it is the name of that path. So a folder below a `shared` path with a cut name is private.
+- For a `private` or `scratch` path, the cut name counts as below it.
+- For a `shared` path, only the name of that path counts. So a folder below such a path is private.
+
+When the name of the listed path has less than 200 characters, a cut name that starts with it, plus `-`, counts as below it, as each other name does.
 
 ## Install the hooks
 

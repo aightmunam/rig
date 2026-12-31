@@ -85,15 +85,16 @@ def parts_below(place: str, root: str) -> list[str] | None:
 def project_below(project: str, names: Iterable[str], cut_alike: bool = False) -> bool:
     """Whether a project is one of the names, or a folder below one of them.
 
-    The hash of a cut name hides the rest of it. With cut_alike, two cut names that start the
-    same count too.
+    After a name of NAME_CHARS or more, a cut name can be a folder below it or a sibling. It
+    counts only with cut_alike.
     """
     return any(
         project == name
-        or project.startswith(name + "-")
         or (
-            cut_alike
-            and min(len(project), len(name)) > NAME_CHARS
+            project.startswith(name + "-")
+            if len(name) < NAME_CHARS
+            else cut_alike
+            and len(project) > NAME_CHARS
             and project[:NAME_CHARS] == name[:NAME_CHARS]
         )
         for name in names

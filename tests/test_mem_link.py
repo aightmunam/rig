@@ -675,6 +675,24 @@ class ClaudeNameTest(LinkTools, MemCase):
         rel = "other/" + "s" * 200
         self.check_side(f"shared ~/{rel}", self.cut(rel + "/sub"), "private")
 
+    def full(self):
+        """A folder whose name has 200 characters, and the cut name of its longer sibling."""
+        rel = "other/" + "f" * (199 - len(self.project("other")))
+        self.assertEqual(len(self.project(rel)), 200)
+        return rel, self.cut(rel + "f")
+
+    def test_a_long_sibling_of_a_shared_folder_with_a_full_name_is_private(self):
+        rel, sibling = self.full()
+        self.check_side(f"shared ~/{rel}", sibling, "private")
+
+    def test_a_shared_folder_with_a_full_name(self):
+        rel, _ = self.full()
+        self.check_side(f"shared ~/{rel}", self.project(rel), "shared")
+
+    def test_a_cut_name_after_the_full_name_of_a_private_folder_is_private(self):
+        rel, sibling = self.full()
+        self.check_side(f"shared ~/other\nprivate ~/{rel}", sibling, "private")
+
 
 class StartHookTest(LinkTools, HookCase):
     def test_start_hook_says_nothing_about_a_lost_line(self):
