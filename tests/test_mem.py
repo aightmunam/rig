@@ -242,31 +242,18 @@ class ScopeTest(MemCase):
         link = self.home / ".claude/projects" / self.project("Developer/y") / "memory"
         link.parent.mkdir(parents=True)
         link.symlink_to(self.home / "memory/shared/projects/y")
-        self.assertEqual(
-            self.scopes(),
-            {
-                "app.md": "shared",
-                "dot.md": "shared",
-                "scratch.md": "private",
-                "shared.md": "shared",
-                "private.md": "private",
-                "page.md": "private",
-                "linked.md": "shared",
-            },
-        )
+        listed = {
+            "app.md": "shared",
+            "dot.md": "shared",
+            "scratch.md": "private",
+            "shared.md": "shared",
+            "private.md": "private",
+            "page.md": "private",
+            "linked.md": "shared",
+        }
+        self.assertEqual(self.scopes(), listed)
         (self.home / "memory/private/folders.txt").unlink()
-        self.assertEqual(
-            self.scopes(),
-            {
-                "app.md": "private",
-                "dot.md": "private",
-                "scratch.md": "private",
-                "shared.md": "shared",
-                "private.md": "private",
-                "page.md": "private",
-                "linked.md": "shared",
-            },
-        )
+        self.assertEqual(self.scopes(), listed | {"app.md": "private", "dot.md": "private"})
 
     def test_a_note_has_its_repo_and_edit_date(self):
         from rig.mem.access import read_folders
