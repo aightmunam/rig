@@ -1,7 +1,5 @@
 """One run of an app: its phase, its state and the allowed moves."""
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 from enum import Enum
 from typing import ClassVar

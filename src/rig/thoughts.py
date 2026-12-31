@@ -1,7 +1,5 @@
 """Link, sync and check the ~/thoughts notes repo."""
 
-from __future__ import annotations
-
 import argparse
 import fcntl
 import getpass

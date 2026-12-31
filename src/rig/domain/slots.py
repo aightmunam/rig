@@ -1,7 +1,5 @@
 """How lanes share the ports and the compose project of one repo."""
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 
 from rig.domain.app import Config
