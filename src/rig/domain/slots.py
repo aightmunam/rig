@@ -15,11 +15,9 @@ def slot_ports(cfg: Config, slot: int) -> dict[str, int]:
 
 
 def slot_project(cfg: Config, slot: int) -> str | None:
-    return (
-        cfg.compose_project
-        if slot == 0 or cfg.compose_project is None
-        else f"{cfg.compose_project}-{slot}"
-    )
+    if not cfg.compose_project:
+        return None
+    return cfg.compose_project if slot == 0 else f"{cfg.compose_project}-{slot}"
 
 
 @dataclass(frozen=True)
