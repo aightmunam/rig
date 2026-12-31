@@ -494,7 +494,7 @@ def logs(ctx: Ctx) -> Result:
         raise RigError("logs --lines must be nonnegative", "use rig logs --lines 50")
     lane = ctx.paths
     if read_state(lane) is None:
-        raise RigError(f"no run of {ctx.config.repo} is up", "rig up")
+        require_up(ctx)
     lines = tail(lane.run_dir / "app.log", ctx.args.lines).splitlines() if ctx.args.lines else []
     if ctx.args.grep:
         lines = [line for line in lines if ctx.args.grep in line]

@@ -1414,11 +1414,12 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     def test_require_up_names_up_lanes(self):
         lane_a, _ = self.two_lanes()
         self.up_ok(lane_a)
-        r = run_rig("doctor", cwd=self.tmp / "demo", env=self.env)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("no run of demo is up", r.stderr)
-        self.assertIn("up lanes: lane-a", r.stderr)
-        self.assertIn("--lane lane-a", r.stderr)
+        for name in ("doctor", "logs"):
+            r = run_rig(name, cwd=self.tmp / "demo", env=self.env)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("no run of demo is up", r.stderr)
+            self.assertIn("up lanes: lane-a", r.stderr)
+            self.assertIn("--lane lane-a", r.stderr)
 
     def test_cleanup_named_lane_without_state_runs_no_down(self):
         lane_x = self.make_worktree(self.run_checkout(), "lane-x")
