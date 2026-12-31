@@ -236,8 +236,6 @@ def starting_state(
         rig_pid=os.getpid(),
         lane=lane.name,
         slot=lease.slot,
-        compose_project=slot_project(cfg, lease.slot),
-        compose_file=compose_path(cfg),
     )
 
 
@@ -367,7 +365,11 @@ def record_failure(lane: Lane, e: RigError | OSError) -> None:
 
 
 def start(cfg: Config, lane: Lane, state: RunState, plan: LaunchPlan, run: str) -> Result:
-    start_compose(cfg, plan, state)
+    if plan.compose_up:
+        state = replace(
+            state, compose_project=slot_project(cfg, state.slot), compose_file=compose_path(cfg)
+        )
+        start_compose(cfg, lane, plan.compose_up, state)
     run_dir = Path(plan.subs["run"])
     link_latest(Path(state.evidence), run)
     run_setup(plan, run_dir, state.lane)
@@ -385,16 +387,15 @@ def fields_text(data: Mapping[str, object], keys: Iterable[str]) -> str:
     return " ".join(f"{k}={data[k]}" for k in keys if data[k] is not None)
 
 
-def start_compose(cfg: Config, plan: LaunchPlan, state: RunState) -> None:
-    if not plan.compose_up:
-        return
+def start_compose(cfg: Config, lane: Lane, argv: list[str], state: RunState) -> None:
     rig_up = for_lane("rig up", state.lane)
     if state.compose_project:
         mark = compose_mark(state.repo, state.compose_project)
         mark.parent.mkdir(parents=True, exist_ok=True)
         mark.touch()
+    write_state(lane, state)
     r = run_bounded(
-        plan.compose_up,
+        argv,
         "compose up",
         # Docker itself stops the wait after ready_timeout.
         COMPOSE_TIMEOUT + cfg.ready_timeout,

@@ -106,18 +106,18 @@ def app_step(cfg: Config, lane: Lane, state: RunState | None) -> tuple[int | Non
 def compose_down_argv(
     cfg: Config, lane: Lane, state: RunState | None
 ) -> tuple[str | None, list[str] | None]:
-    slot = state.slot if state else stateless_slot(lane)
-    project = state.compose_project if state else None if slot is None else slot_project(cfg, slot)
-    # Without a state, only the mark shows that rig started the project.
-    started = state is not None or (project and compose_mark(cfg.repo, project).is_file())
-    if state and state.compose_project and state.compose_file:
-        compose = compose_cmd(state.compose_project, state.compose_file)
-    elif cfg.compose_project and slot is not None and started:
-        compose = compose_argv(cfg, "cleanup", slot)
+    if state is not None:
+        project = state.compose_project
+        if not project or not state.compose_file:
+            return None, None
+        compose = compose_cmd(project, state.compose_file)
     else:
-        compose = None
-    compose_down = [*compose, "down", "-v", "--remove-orphans"] if compose else None
-    return project, compose_down
+        slot = stateless_slot(lane)
+        project = slot_project(cfg, slot) if slot is not None else None
+        if slot is None or not project or not compose_mark(cfg.repo, project).is_file():
+            return None, None
+        compose = compose_argv(cfg, "cleanup", slot)
+    return project, [*compose, "down", "-v", "--remove-orphans"]
 
 
 def pid_line(

@@ -51,6 +51,8 @@ class Lane:
 
 def compose_mark(repo: str, project: str) -> Path:
     """The file that exists from the first compose up of project by rig to its compose down."""
+    if "/" in project or project in ("", ".", ".."):
+        raise RigError(f"invalid compose project {project!r}", "use a project name without a path")
     return cache_root() / repo / "compose" / project
 
 

@@ -1302,6 +1302,22 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("-p verify-demo-old", self.docker_log.read_text())
 
+    def test_cleanup_cannot_use_an_unrelated_file_as_a_compose_mark(self):
+        tree = self.run_checkout(replace={"verify-demo": "../unrelated"})
+        unrelated = self.tmp / "cache" / "demo" / "unrelated"
+        (unrelated.parent / "compose").mkdir(parents=True, exist_ok=True)
+        unrelated.write_text("keep")
+        run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertTrue(unrelated.exists())
+        self.assertEqual(self.docker_lines(), [])
+
+    def test_cleanup_ignores_compose_added_after_the_run(self):
+        tree = self.run_checkout()
+        self.write_state_file("UP", None, compose_project=None, compose_file=None)
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.docker_lines(), [])
+
     def test_cleanup_reads_state_that_up_wrote_before_the_lock(self):
         tree = self.run_checkout()
         compose_file = str(self.tmp / "verify" / "demo" / "compose.yaml")
@@ -2039,7 +2055,12 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_cleanup_bounds_a_hanging_compose_down(self):
         tree = self.run_checkout()
-        self.write_state_file("FAILED", None)
+        self.write_state_file(
+            "FAILED",
+            None,
+            compose_project="verify-demo",
+            compose_file=str(self.tmp / "verify" / "demo" / "compose.yaml"),
+        )
         start = time.monotonic()
         r = self.run_with_compose_timeout(tree, self.hanging_docker("down"), "cleanup")
         elapsed = time.monotonic() - start
@@ -2172,6 +2193,9 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("FAILED at step deps.sync (exit 2):", r.stderr)
         self.assertRegex(r.stderr, r"last lines of .+:\nno match for 42\n")
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(any(" down " in line for line in self.docker_lines()))
 
     def test_check_reports_failing_dependencies_and_never_syncs(self):
         tree = self.run_checkout(
@@ -2436,7 +2460,12 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_cleanup_without_permission_to_stop_pid_still_cleans(self):
         tree = self.run_checkout()
-        self.write_state_file("STARTING", 99999)
+        self.write_state_file(
+            "STARTING",
+            99999,
+            compose_project="verify-demo",
+            compose_file=str(self.tmp / "verify" / "demo" / "compose.yaml"),
+        )
         with mock.patch.dict(os.environ, self.env):
             ctx = command.Ctx(
                 checkout.Checkout(tree, "demo", "main", "abc1234"),
