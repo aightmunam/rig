@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from rig.domain.access import Folders, ListState
+    from rig.domain.access import Folders
 
 CLIS = ("claude", "codex", "gemini")
 LOGS = (*CLIS, "search", "unknown")
@@ -122,19 +122,6 @@ def read_log(home: Path, cli: str) -> list[dict[str, Any]]:
     return events
 
 
-def folder_list_state(home: Path) -> ListState:
-    from rig.domain.access import ListBad, ListMissing, ListRead
-    from rig.errors import ConfigError
-    from rig.mem.access import read_folders
-
-    try:
-        folders = read_folders(home)
-    except ConfigError:
-        return ListBad()
-    exists = (home / "memory" / "private" / "folders.txt").exists()
-    return ListRead(folders) if exists else ListMissing()
-
-
 def profile_state(home: Path) -> str:
     from rig.mem.notes import read_text
 
@@ -184,24 +171,26 @@ def cli_line(cli: str, events: list[dict[str, Any]]) -> str:
     return f"{cli}: last recall {last}; last error {error}"
 
 
-def status(home: Path) -> int:
-    from rig.domain.access import ListBad
-
+def status(home: Path, folders: Folders | None) -> None:
+    """Print the state of the folder list, the profile and the hooks. None is a bad list."""
     logs = {cli: read_log(home, cli) for cli in LOGS}
     since = time.time() - STATUS_DAYS * 86400
     recent = [
         event for events in logs.values() for event in events if event.get("time", 0) >= since
     ]
-    folder_list = folder_list_state(home)
-    print(f"folder list: {folder_list.state}")
+    if folders is None:
+        folder_list = "bad"
+    else:
+        exists = (home / "memory" / "private" / "folders.txt").exists()
+        folder_list = "ok" if exists else "missing"
+    print(f"folder list: {folder_list}")
     print(f"profile: {profile_state(home)}")
     counts = (
         "no counts without a folder list that can be read"
-        if isinstance(folder_list, ListBad)
-        else use_counts(home, folder_list.folders, recent)
+        if folders is None
+        else use_counts(home, folders, recent)
     )
     print(f"{STATUS_DAYS} days: {counts}")
     print("gemini: opened notes are not counted, it has no guard")
     for cli in (*CLIS, *(["unknown"] if logs["unknown"] else [])):
         print(cli_line(cli, logs[cli]))
-    return 0

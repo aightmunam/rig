@@ -254,12 +254,16 @@ def status(args: argparse.Namespace) -> int:
     from rig.mem.sync import last_sync
 
     home = mem_home()
-    status(home)
-    outside: int | str
     try:
-        outside = loose_notes(home, read_folders(home))
+        folders = read_folders(home)
     except ConfigError:
-        outside = "unknown without a folder list that can be read"
+        folders = None
+    status(home, folders)
+    outside = (
+        "unknown without a folder list that can be read"
+        if folders is None
+        else loose_notes(home, folders)
+    )
     print(f"notes outside ~/memory: {outside}")
     print(f"last sync: {last_sync(home)}")
     for cli in CLIS:

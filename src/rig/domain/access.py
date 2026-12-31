@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, fields
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 from rig.domain.notes import NAME_CHARS, Scope
 from rig.errors import ConfigError
@@ -20,26 +20,6 @@ class Folders:
     private: tuple[Path, ...] = ()
     scratch: tuple[Path, ...] = ()
     exclude: tuple[Path, ...] = ()
-
-
-@dataclass(frozen=True)
-class ListRead:
-    folders: Folders
-    state: ClassVar[str] = "ok"
-
-
-@dataclass(frozen=True)
-class ListMissing:
-    state: ClassVar[str] = "missing"
-    folders: ClassVar[Folders] = Folders()
-
-
-@dataclass(frozen=True)
-class ListBad:
-    state: ClassVar[str] = "bad"
-
-
-ListState = ListRead | ListMissing | ListBad
 
 
 def expand(path: str, home: Path) -> Path:

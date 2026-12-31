@@ -387,31 +387,6 @@ class DomainTest(unittest.TestCase):
                 parse_folders(data, path, home)
             self.assertEqual(caught.exception.msg, f"/list.txt:{problem}")
 
-    def test_folder_list_state_table(self):
-        from rig.domain.access import Folders, ListBad, ListMissing, ListRead
-        from rig.mem.state import folder_list_state
-
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        home = Path(tmp.name)
-        path = home / "memory/private/folders.txt"
-        path.parent.mkdir(parents=True)
-        read = Folders(private=(home / "journal",))
-        for data, expected, word in (
-            (None, ListMissing(), "missing"),
-            (b"", ListRead(Folders()), "ok"),
-            (b"private ~/journal", ListRead(read), "ok"),
-            (b"nonsense", ListBad(), "bad"),
-        ):
-            with self.subTest(data):
-                path.unlink(missing_ok=True)
-                if data is not None:
-                    path.write_bytes(data)
-                self.assertEqual(folder_list_state(home), expected)
-                self.assertEqual(expected.state, word)
-        self.assertEqual(ListMissing().folders, Folders())
-        self.assertFalse(hasattr(ListBad(), "folders"))
-
     def test_place_table(self):
         from rig.domain.access import parts_below
 
