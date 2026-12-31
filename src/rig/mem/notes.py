@@ -18,13 +18,6 @@ if TYPE_CHECKING:
 
     from rig.domain.access import Folders
 
-LINK_TEXT = rb"\[(?:[^\[\]]|\[[^\[\]]*\])*"
-NOTE_PATH = rb"((?!\s|\./)(?:(?!://|\]\()[^)#])*?\.md)"
-BEFORE_PATH = rb"\(\s*<?(?:\./)*"
-AFTER_PATH = rb"[\s>]*(?:[#\"'(][^)]*)?\)"
-LINK_TARGET = re.compile(rb"\]" + BEFORE_PATH + NOTE_PATH + AFTER_PATH)
-NOTE_LINK = re.compile(LINK_TEXT + LINK_TARGET.pattern)
-
 
 class NoSuchNote(RigError):
     def __init__(self) -> None:
@@ -240,8 +233,9 @@ def write_index(index: Path, lines: list[bytes]) -> None:
 
 def note_links(text: bytes) -> list[str]:
     """The path of each note that the text links."""
-    # Without the cut, each open link reads the rest of the text.
-    return [os.fsdecode(target) for target in LINK_TARGET.findall(text[: text.rfind(b")") + 1])]
+    from rig.domain.index import link_targets  # slow to import, and each hook loads this module
+
+    return list(map(os.fsdecode, link_targets(text)))
 
 
 def with_decoded(text: bytes) -> bytes:
@@ -263,27 +257,19 @@ def without_notes(line: bytes, own: list[str], names: list[str], folder: Path) -
     """The line without the parts that leave, or None when rig is not sure which text is about
     which note.
 
-    A part ends at "; " and links one note. The text before the first link goes too: it can be
-    about any of them. own has the paths of the notes that leave. A part that stays links a file
-    of the folder and holds none of the names.
+    own has the paths of the notes that leave. A part that stays links a file of the folder and
+    holds none of the names.
     """
-    body = line.rstrip(b"\r\n")
-    start = re.match(rb"[ \t]*(?:(?:[-*+]|\d+\.)[ \t]+)?", body)
-    marker = start[0] if start else b""
-    parts = body[len(marker) :].split(b"; ")
-    first = NOTE_LINK.search(parts[0])
-    if (
-        not first
-        or any(len(note_links(part)) != 1 for part in parts)
-        or not all(map(NOTE_LINK.match, parts[1:]))
-    ):
+    from rig.domain.index import split_line
+
+    parted = split_line(line)
+    if parted is None:
         return None
-    parts[0] = parts[0][first.start() :]
-    stay = [part for part in parts if note_links(part)[0] not in own]
+    stay = parted.without([os.fsencode(path) for path in own])
     there = {str(path.relative_to(folder)) for path in folder.rglob("*.md") if path.is_file()}
-    if holds(b"; ".join(stay), names) or any(note_links(part)[0] not in there for part in stay):
+    if holds(stay.body, names) or any(os.fsdecode(p.target) not in there for p in stay.parts):
         return None
-    return marker + b"; ".join(stay) + line[len(body) :]
+    return stay.text
 
 
 def drop_notes(
@@ -300,14 +286,15 @@ def drop_notes(
     lost gets the other notes that no line links now, by the path of the index below place, but no
     name of a note that leaves.
     """
+    from rig.domain.index import link_to
+
     names = [path.stem for path in leaving]
     for folder in dict.fromkeys(parent for path in leaving for parent in path.parents):
         index = project / folder / "MEMORY.md"
         if index in skip or not index.is_file():
             continue
         own = [str(path.relative_to(folder)) for path in leaving if path.is_relative_to(folder)]
-        paths = b"|".join(re.escape(os.fsencode(path)) for path in own)
-        link = re.compile(BEFORE_PATH + rb"(?:" + paths + rb")" + AFTER_PATH)
+        link = link_to(map(os.fsencode, own))
         lines = index.read_bytes().splitlines(keepends=True)
         kept, gone = [], []
         for line in lines:

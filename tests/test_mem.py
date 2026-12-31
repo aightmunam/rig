@@ -394,6 +394,29 @@ class DomainTest(unittest.TestCase):
             with self.subTest(project):
                 self.assertIs(project_below(project, ("-h-x", "-h-app")), expected)
 
+    def test_index_line_table(self):
+        from rig.domain.index import split_line
+
+        line = b"- by hand [a](a.md) one; [b](sub/b.md#x) two\r\n"
+        parted = split_line(line)
+        self.assertEqual([part.target for part in parted.parts], [b"a.md", b"sub/b.md"])
+        for leaving, rest in {
+            (b"a.md",): b"- [b](sub/b.md#x) two\r\n",
+            (b"sub/b.md",): b"- [a](a.md) one\r\n",
+            (b"b.md",): b"- [a](a.md) one; [b](sub/b.md#x) two\r\n",
+        }.items():
+            with self.subTest(leaving):
+                self.assertEqual(parted.without(leaving).text, rest)
+        for unclear in (
+            b"no link\n",
+            b"- [a](a.md) and [b](b.md)\n",
+            b"- [a](a.md); more\n",
+            b"- [a](a.md); see [b](b.md)\n",
+            b"- x](c.md) [a](a.md)\n",
+        ):
+            with self.subTest(unclear):
+                self.assertIsNone(split_line(unclear))
+
 
 class SearchTest(MemCase):
     def plant_private(self):
