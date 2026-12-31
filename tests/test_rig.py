@@ -1307,27 +1307,17 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         )
         state = self.state_file.read_text()
         self.state_file.unlink()
-        launcher = (
-            "import fcntl, json, runpy, sys\nfrom pathlib import Path\nfrom unittest import mock\n"
-            f"sys.path.insert(0, {str(ROOT / 'src')!r})\n"
-            'sys.argv[0] = "rig"\n'
+        setup = (
+            "import fcntl\nfrom pathlib import Path\n"
             "real = fcntl.flock\n"
             "def flock(f, op):\n"
             "    if op & fcntl.LOCK_EX:\n"
             f"        Path({str(self.state_file)!r}).write_text({state!r}, "
             'encoding="utf-8")\n'
             "    return real(f, op)\n"
-            'with mock.patch.object(fcntl, "flock", flock):\n'
-            '    runpy.run_module("rig", run_name="__main__")\n'
+            'mock.patch.object(fcntl, "flock", flock).start()\n'
         )
-        r = subprocess.run(
-            [sys.executable, "-c", launcher, "cleanup", "--dry-run"],
-            check=False,
-            cwd=tree,
-            env=self.env,
-            capture_output=True,
-            text=True,
-        )
+        r = self.run_patched_rig(setup, "cleanup", "--dry-run", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("-p verify-demo-raced", r.stdout)
 
@@ -2016,24 +2006,9 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         tree = self.run_checkout(
             'call = { header_cmd = ["sh", "-c", "sleep 2; echo X-Test: 1"] }\n'
         )
-        r = run_rig("up", cwd=tree, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        launcher = (
-            "import runpy, sys\nfrom unittest import mock\n"
-            f"sys.path.insert(0, {str(ROOT / 'src')!r})\n"
-            'sys.argv[0] = "rig"\n'
-            "import rig.run_commands\n"
-            'with mock.patch.object(rig.run_commands, "PROBE_TIMEOUT", 1):\n'
-            '    runpy.run_module("rig", run_name="__main__")\n'
-        )
-        r = subprocess.run(
-            [sys.executable, "-c", launcher, "doctor"],
-            check=False,
-            cwd=tree,
-            env=self.env,
-            capture_output=True,
-            text=True,
-        )
+        self.up_ok(tree)
+        setup = 'mock.patch("rig.run_commands.PROBE_TIMEOUT", 1).start()\n'
+        r = self.run_patched_rig(setup, "doctor", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(r.stdout.startswith("doctor ok pid="), r.stdout)
 
@@ -2045,26 +2020,34 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         docker.chmod(0o755)
         return {**self.env, "RIG_DOCKER": str(docker)}
 
-    def run_with_compose_timeout(
-        self, tree: Path, env: dict[str, str], *args: str
-    ) -> subprocess.CompletedProcess:
+    def run_patched_rig(
+        self, setup: str, *args: str, cwd: Path, env: dict[str, str]
+    ) -> subprocess.CompletedProcess[str]:
+        """Run the rig CLI in a process that first runs setup, which starts the patches."""
+        # Load subprocess before setup replaces the clock. So its timeout clock stays real.
         launcher = (
-            "import runpy, sys\nfrom unittest import mock\n"
+            "import runpy, subprocess, sys\nfrom unittest import mock\n"
             f"sys.path.insert(0, {str(ROOT / 'src')!r})\n"
-            'sys.argv[0] = "rig"\n'
-            "import rig.teardown, rig.run_commands\n"
-            'with mock.patch.object(rig.teardown, "COMPOSE_TIMEOUT", 1), '
-            'mock.patch.object(rig.run_commands, "COMPOSE_TIMEOUT", 1):\n'
-            '    runpy.run_module("rig", run_name="__main__")\n'
+            f'sys.argv[0] = "rig"\n{setup}'
+            'runpy.run_module("rig", run_name="__main__")\n'
         )
         return subprocess.run(
             [sys.executable, "-c", launcher, *args],
             check=False,
-            cwd=tree,
+            cwd=cwd,
             env=env,
             capture_output=True,
             text=True,
         )
+
+    def run_with_compose_timeout(
+        self, tree: Path, env: dict[str, str], *args: str
+    ) -> subprocess.CompletedProcess:
+        setup = (
+            'mock.patch("rig.teardown.COMPOSE_TIMEOUT", 1).start()\n'
+            'mock.patch("rig.run_commands.COMPOSE_TIMEOUT", 1).start()\n'
+        )
+        return self.run_patched_rig(setup, *args, cwd=tree, env=env)
 
     def test_up_bounds_a_hanging_compose_up(self):
         tree = self.run_checkout(replace={"timeout = 10": "timeout = 3"})
@@ -3719,25 +3702,12 @@ settle_timeout = 1
         self, tree: Path, env: dict[str, str], completed: Path, observed_at: float
     ) -> subprocess.CompletedProcess[str]:
         """Run wait-settle --timeout 60 with a clock at 100, then at observed_at after completed."""
-        # Load subprocess before replacing the CLI clock. So its timeout clock stays real.
-        launcher = (
-            "import runpy, subprocess, sys\nfrom pathlib import Path\n"
-            "from unittest import mock\n"
-            f"sys.path.insert(0, {str(ROOT / 'src')!r})\n"
-            'sys.argv[0] = "rig"\n'
-            f"completed = Path({str(completed)!r})\n"
+        setup = (
+            f"from pathlib import Path\ncompleted = Path({str(completed)!r})\n"
             f"clock = lambda: {observed_at!r} if completed.exists() else 100\n"
-            'with mock.patch("time.monotonic", side_effect=clock):\n'
-            '    runpy.run_module("rig", run_name="__main__")\n'
+            'mock.patch("time.monotonic", side_effect=clock).start()\n'
         )
-        return subprocess.run(
-            [sys.executable, "-c", launcher, "wait-settle", "--timeout", "60"],
-            check=False,
-            cwd=tree,
-            env=env,
-            capture_output=True,
-            text=True,
-        )
+        return self.run_patched_rig(setup, "wait-settle", "--timeout", "60", cwd=tree, env=env)
 
     def test_wait_settle_names_the_unsettled_queues(self):
         def row(name: str, ready: int, unacked: int) -> drive_commands.QueueRow:
