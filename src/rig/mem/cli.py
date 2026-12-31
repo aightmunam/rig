@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from rig.domain.access import Access, Folders
-    from rig.domain.notes import Scope
+    from rig.domain.notes import Note, Scope
     from rig.errors import RigError
 
 
@@ -133,36 +133,35 @@ def last_edit(home: Path, link: str) -> str | None:
     return found[1] if found else None
 
 
-def check(args: argparse.Namespace) -> int:
-    """Print each note that needs a second look. Return the exit code."""
+def note_problems(note: Note, home: Path, folders: Folders, access: Access) -> Iterator[str]:
+    """Yield why a note needs a second look."""
     import re
-    from concurrent.futures import ThreadPoolExecutor
     from pathlib import Path
 
     from rig.domain.notes import Scope
-    from rig.mem.notes import index_links, load_notes, location, read_text, scope_of, shown
+    from rig.mem.notes import index_links, location, read_text, scope_of
 
-    home, folders, access = session()
-    for note in sorted(load_notes(home, folders), key=lambda n: n.path):
-        if note.scope not in access.search:
-            continue
-        text = read_text(note.path) or ""
-        name = shown(note.path, home) + label(note.scope, access)
-        for path in sorted(set(re.findall(r"~/[\w./+@-]*\w", text.replace(str(home), "~")))):
-            target = home / path[2:]
-            secret = Scope.PRIVATE not in access.search and hidden(
-                target, home, folders, access.search
-            )
-            if "..." not in path and not os.path.exists(target) and not secret:
-                print(f"{name}: missing path {path}")
-        if note.repo and not any(
-            link in (read_text(index) or "")
-            for index, link in index_links(Path(location(note.path)), home)
-            if scope_of(index, home, folders) in access.search
-        ):
-            print(f"{name}: not in MEMORY.md")
+    text = read_text(note.path) or ""
+    for path in sorted(set(re.findall(r"~/[\w./+@-]*\w", text.replace(str(home), "~")))):
+        target = home / path[2:]
+        secret = Scope.PRIVATE not in access.search and hidden(target, home, folders, access.search)
+        if "..." not in path and not os.path.exists(target) and not secret:
+            yield f"missing path {path}"
+    if note.repo and not any(
+        link in (read_text(index) or "")
+        for index, link in index_links(Path(location(note.path)), home)
+        if scope_of(index, home, folders) in access.search
+    ):
+        yield "not in MEMORY.md"
 
-    rows = [
+
+def checked_pages(home: Path, folders: Folders, access: Access) -> list[tuple[str, str]]:
+    """(link, date of the check) of each Confluence page that a page map of the thoughts names."""
+    import re
+
+    from rig.mem.notes import read_text
+
+    return [
         row
         for page_map, scope in thought_pages(home, folders)
         if scope in access.search
@@ -172,13 +171,35 @@ def check(args: argparse.Namespace) -> int:
             r"\| (https://\S+) \| (\d{4}-\d\d-\d\d) \|", read_text(page_map) or ""
         )
     ]
-    with ThreadPoolExecutor(6) as pool:
-        edits = list(pool.map(lambda row: last_edit(home, row[0]), rows))
+
+
+def page_problems(rows: list[tuple[str, str]], edits: list[str | None]) -> Iterator[str]:
+    """Yield the pages that were edited after their check, or could not be read."""
     for (link, checked), edited in zip(rows, edits):
         if edited is None:
-            print(f"{link}: could not be read")
+            yield f"{link}: could not be read"
         elif edited > checked:
-            print(f"{link}: edited {edited}, checked {checked}")
+            yield f"{link}: edited {edited}, checked {checked}"
+
+
+def check(args: argparse.Namespace) -> int:
+    """Print each note that needs a second look. Return the exit code."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from rig.mem.notes import load_notes, shown
+
+    home, folders, access = session()
+    for note in sorted(load_notes(home, folders), key=lambda n: n.path):
+        if note.scope not in access.search:
+            continue
+        name = shown(note.path, home) + label(note.scope, access)
+        for problem in note_problems(note, home, folders, access):
+            print(f"{name}: {problem}")
+    rows = checked_pages(home, folders, access)
+    with ThreadPoolExecutor(6) as pool:
+        edits = list(pool.map(lambda row: last_edit(home, row[0]), rows))
+    for line in page_problems(rows, edits):
+        print(line)
     return 2 if None in edits else 0
 
 
