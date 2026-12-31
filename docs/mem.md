@@ -90,6 +90,7 @@ A line is named when one of these is true:
 - It is indented deeper than a line from which this run took the link of the note, with no line of the same or a smaller indent between them. Blank lines do not count.
 
 `rig mem` changes none of these lines, so read and correct them. It prints no text of a line and no name of a note.
+`scope` and `link` do not look in a `MEMORY.md` below a `private` or `exclude` path, and do not name it.
 The link of a session start names no line.
 
 A link whose path has a `)` is not seen as a link to another note, so that note can lose its line with no message.

@@ -218,7 +218,7 @@ def scope(args: argparse.Namespace) -> int:
         print(line)
     if moved and side is Scope.PRIVATE and (home / "memory" / ".git").is_dir():
         print("if a sync pushed the note, it stays in the git history of the remote")
-    for line in telling_messages(dropped, home):
+    for line in telling_messages(dropped, home, folders):
         print(line)
     return 0
 

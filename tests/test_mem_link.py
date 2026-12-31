@@ -522,6 +522,32 @@ class JoinedLineTest(LinkTools, MemCase):
         self.index("- [s](sub/secret.md) hush; [elm](elm.md) by [t](sub/table.csv)\n")
         self.assertEqual(self.linked(), ("", self.lost("elm.md")))
 
+    def test_an_index_that_is_not_shared_is_not_named(self):
+        listed = (self.home / "memory/private/folders.txt").read_text()
+        for word in ("private", "exclude"):
+            with self.subTest(word):
+                shutil.rmtree(self.home / "memory/private/projects", ignore_errors=True)
+                self.folder().unlink() if self.folder().is_symlink() else None
+                self.folder_list(f"{listed}{word} ~/memory/shared/projects/Developer-app/sub\n")
+                self.write("memory/shared/projects/Developer-app/sub/MEMORY.md", "- [[secret]]\n")
+                self.target("- [[secret]]\n")
+                self.memory("secret.md", "s\n")
+                self.assertEqual(
+                    self.run_link("link").stdout,
+                    "~/memory/shared/projects/Developer-app/MEMORY.md: line 1 can still tell about "
+                    "a note that went to the private side. Correct it\n",
+                )
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes in each folder")
+    def test_no_line_is_named_when_the_note_fails_to_move(self):
+        self.target("- [[secret]]\n")
+        private = self.moved("Developer-app", "private")
+        private.mkdir(parents=True)
+        private.chmod(0o500)
+        self.addCleanup(private.chmod, 0o700)
+        self.assertEqual(self.run_link("link", code=2).stdout, "")
+        self.assertTrue((self.folder() / "secret.md").is_file())
+
     def private_sub(self):
         """A subfolder that is private with its index. Return the text of that index."""
         self.folder_list(FOLDERS + f"private {self.folder()}/sub\n")

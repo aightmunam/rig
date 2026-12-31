@@ -362,7 +362,7 @@ def lost_lines(dropped: Dropped, home: Path) -> Iterator[str]:
             )
 
 
-def telling_messages(dropped: Dropped, home: Path) -> Iterator[str]:
+def telling_messages(dropped: Dropped, home: Path, folders: Folders) -> Iterator[str]:
     """Yield what to tell the user about each shared index that can still tell about a note."""
     from rig.domain.index import telling_lines
 
@@ -371,7 +371,9 @@ def telling_messages(dropped: Dropped, home: Path) -> Iterator[str]:
         if not names:
             continue
         for index in sorted(project.rglob("MEMORY.md")):
-            if index.is_symlink() or not index.is_file() or not os.access(index, os.R_OK):
+            if index.is_symlink() or scope_of(index, home, folders) is not Scope.SHARED:
+                continue
+            if not index.is_file() or not os.access(index, os.R_OK):
                 continue
             lines = index.read_bytes().splitlines(keepends=True)
             numbers = telling_lines(lines, names, dropped.below.get(index, set()))

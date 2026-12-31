@@ -303,7 +303,7 @@ def link(home: Path, folders: Folders, dry_run: bool) -> int:
     for line in lost_lines(dropped, home):
         print(line)
     code = max(report(result), report_unshared(home, folders))
-    for line in telling_messages(dropped, home):
+    for line in telling_messages(dropped, home, folders):
         print(line)
     return code
 

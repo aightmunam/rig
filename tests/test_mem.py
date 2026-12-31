@@ -1165,6 +1165,19 @@ class TellingLineTest(MemCase):
             + telling("2", "other/MEMORY.md"),
         )
 
+    def test_an_index_that_is_not_shared_is_not_named(self):
+        for word in ("private", "exclude"):
+            with self.subTest(word):
+                shutil.rmtree(self.home / "memory/private/projects", ignore_errors=True)
+                self.folder_list(FOLDERS + f"{word} ~/{self.PROJECT}/sub\n")
+                self.write(f"{self.PROJECT}/sub/MEMORY.md", "- the tall tree\n- [[oak]]\n")
+                self.write(f"{self.PROJECT}/oak.md", "---\nname: tall tree\n---\nx\n")
+                self.write(f"{self.PROJECT}/MEMORY.md", "- [[oak]]\n")
+                r = self.mem("scope", f"~/{self.PROJECT}/oak.md", "private")
+                self.assertEqual(
+                    (r.returncode, r.stdout), (0, "moved to private\n" + telling("1")), r.stderr
+                )
+
     def test_nothing_is_named_when_no_note_went_to_the_private_side(self):
         text = "- [[oak]]\n"
         out = self.scope(text, side="shared")
