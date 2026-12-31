@@ -3317,14 +3317,14 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
             git("-C", str(self.tmp / bare), "worktree", "add", "-q", str(self.tmp / bare / "../wt"))
         outer = make_checkout(self.tmp, "outer")
         git("-C", str(outer), "submodule", "--quiet", "add", str(source), "vendor/app")
-        for tree, main in (
+        for tree, is_main in (
             (self.tmp / "src" / "wt", False),
             (self.tmp / "app" / "wt", False),
             (outer / "vendor" / "app", True),
         ):
             with self.subTest(tree=tree):
                 found = checkout.resolve_checkout(tree, None)
-                self.assertEqual((found.repo, found.main), ("app", main))
+                self.assertEqual((found.repo, found.main), ("app", is_main))
 
     def test_resolve_checkout_of_a_repo_without_commits(self):
         tree = self.tmp / "fresh"
