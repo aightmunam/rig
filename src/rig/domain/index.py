@@ -58,7 +58,6 @@ def link_targets(text: bytes) -> list[bytes]:
 
 
 def link_to(paths: Iterable[bytes]) -> re.Pattern[bytes]:
-    """The pattern of a link to one of the paths."""
     return re.compile(BEFORE_PATH + rb"(?:" + b"|".join(map(re.escape, paths)) + rb")" + AFTER_PATH)
 
 

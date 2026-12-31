@@ -37,7 +37,6 @@ def label(scope: Scope, access: Access) -> str:
 
 
 def thought_pages(home: Path, folders: Folders) -> Iterator[tuple[Path, Scope]]:
-    """Yield (path, scope) of each page of ~/thoughts."""
     from rig.mem.notes import page_scope
 
     for path in (home / "thoughts").rglob("*.md"):
@@ -119,7 +118,6 @@ def search(args: argparse.Namespace) -> int:
 
 
 def last_edit(home: Path, link: str) -> str | None:
-    """Return the date of the last edit of a Confluence page, or None."""
     import re
     import subprocess
 

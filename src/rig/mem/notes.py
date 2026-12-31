@@ -110,7 +110,6 @@ def repo_of(real: str, home: Path) -> str:
 
 
 def read_text(path: Path) -> str | None:
-    """The text of a file, or None when it cannot be read."""
     try:
         return path.read_text(encoding="utf-8", errors="replace")
     except OSError:

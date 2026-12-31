@@ -78,7 +78,6 @@ def notes_in(files: Iterable[Path]) -> list[Path]:
 
 
 def loose_notes(home: Path, folders: Folders) -> int:
-    """How many notes are outside ~/memory."""
     return sum(
         scope_of(note, home, folders) is not None
         for folder, _ in note_folders(home, folders)
@@ -156,7 +155,6 @@ def transfer(source: Path, target: Path) -> bool:
 
 
 def move_files(pairs: list[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
-    """Move each (source, target) pair. Return the pairs that stay."""
     return [(source, target) for source, target in pairs if not transfer(source, target)]
 
 
@@ -232,7 +230,6 @@ def locked(home: Path) -> Iterator[None]:
 
 
 def link_all(home: Path, folders: Folders) -> Linked:
-    """Link each note folder that has a note."""
     if not folder_list(home).is_file():
         return Linked()
     with locked(home):

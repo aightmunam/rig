@@ -33,7 +33,6 @@ def one_word_per_stem(db: sqlite3.Connection, words: list[str]) -> list[str]:
 
 
 def recall(notes: list[Note], prompt: str, repo: str, limit: int = 3) -> list[Note]:
-    """The notes that fit the prompt, best first."""
     words = query_words(prompt)
     if len(words) < MIN_WORDS or not notes:
         return []
