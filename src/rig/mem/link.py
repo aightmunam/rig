@@ -198,15 +198,19 @@ def link_folder(
         target.mkdir(parents=True, exist_ok=True)
         os.symlink(target, move.folder)
         return []
+    rename_and_link(move.folder, target)
+    return []
+
+
+def rename_and_link(folder: Path, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        os.rename(move.folder, target)
-        os.symlink(target, move.folder)
+        os.rename(folder, target)
+        os.symlink(target, folder)
     except BaseException:
-        if not os.path.lexists(move.folder):
-            os.rename(target, move.folder)
+        if not os.path.lexists(folder):
+            os.rename(target, folder)
         raise
-    return []
 
 
 class LinkBusy(RigError):
