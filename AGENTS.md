@@ -60,10 +60,8 @@ When `complexipy` fails, make the function simpler:
 | `CHANGELOG.md` | The release notes of each version. |
 | `tests/test_rig.py`, `tests/test_rig_start.py` | Tests for the modules of `src/rig/` except `thoughts.py`, `mem/` and the domain modules of `rig mem`. |
 | `tests/test_thoughts.py` | Tests for `src/rig/thoughts.py`. |
-| `tests/test_mem.py` | Tests for the search, check and scope commands and the scope rules of `rig mem`. |
-| `tests/test_mem_hooks.py`, `tests/test_mem_guard.py` | Tests for the hooks and the guard. |
-| `tests/test_mem_install.py`, `tests/test_mem_link.py`, `tests/test_mem_sync.py` | Tests for `rig mem install`, `link` and `sync`. |
-| `tests/test_mem_eval.py`, `tests/test_mem_probe.py`, `tests/test_release.py` | Tests for the scripts in `tools/`. |
+| `tests/test_mem*.py` | Tests for `rig mem`, its domain modules and the `mem_*.py` scripts in `tools/`. |
+| `tests/test_release.py` | Tests for `tools/release.py`. |
 | `tests/parallel.py` | The test runner: one process for each CPU, one task for each test. |
 | `tests/fixtures/rig/` | The `demo` config and the `fake-docker` script. |
 | `docs/` | Long reference pages. The README links to each page. |
