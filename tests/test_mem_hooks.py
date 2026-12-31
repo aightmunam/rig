@@ -4,7 +4,6 @@ import hashlib
 import io
 import json
 import os
-import shlex
 import subprocess
 import sys
 import time
@@ -28,24 +27,7 @@ DAY = 86400
 
 class HookCase(MemCase):
     def run_mem(self, *args, stdin="", env=None, cwd=None, stdout=subprocess.PIPE):
-        base = {k: v for k, v in os.environ.items() if not k.startswith("RIG_MEM_")}
-        base.update(HOME=str(self.home), **(env or {}))
-        if "RIG_BIN" in os.environ:
-            cmd = shlex.split(os.environ["RIG_BIN"])
-        else:
-            cmd = [sys.executable, "-m", "rig"]
-            base["PYTHONPATH"] = str(ROOT / "src")
-        r = subprocess.run(
-            [*cmd, "mem", *args],
-            check=False,
-            cwd=cwd or self.home,
-            env=base,
-            input=stdin,
-            stdout=stdout,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=20,
-        )
+        r = self.mem(*args, cwd=cwd or self.home, stdin=stdin, env=env, stdout=stdout, timeout=20)
         self.assertEqual(r.stderr, "")
         return r
 

@@ -56,23 +56,37 @@ class MemCase(unittest.TestCase):
         path.symlink_to(target)
         return path
 
-    def mem(self, *args, cwd=None, before=None, mem_home=None):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("RIG_MEM_")}
-        env["HOME"] = str(self.home)
+    def mem(
+        self,
+        *args,
+        cwd=None,
+        before=None,
+        mem_home=None,
+        env=None,
+        stdin=None,
+        stdout=subprocess.PIPE,
+        timeout=None,
+    ):
+        base = {k: v for k, v in os.environ.items() if not k.startswith("RIG_MEM_")}
+        base["HOME"] = str(self.home)
         if mem_home:
-            env["RIG_MEM_HOME"] = str(mem_home)
+            base["RIG_MEM_HOME"] = str(mem_home)
+        base.update(env or {})
         if "RIG_BIN" in os.environ:
             cmd = shlex.split(os.environ["RIG_BIN"])
         else:
             cmd = [sys.executable, "-m", "rig"]
-            env["PYTHONPATH"] = str(ROOT / "src")
+            base["PYTHONPATH"] = str(ROOT / "src")
         return subprocess.run(
             [*cmd, "mem", *args],
             check=False,
             cwd=cwd or self.cwd,
-            env=env,
-            capture_output=True,
+            env=base,
+            input=stdin,
+            stdout=stdout,
+            stderr=subprocess.PIPE,
             text=True,
+            timeout=timeout,
             preexec_fn=before,
         )
 

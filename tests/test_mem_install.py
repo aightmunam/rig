@@ -3,14 +3,12 @@
 import importlib
 import json
 import os
-import shlex
 import stat
 import subprocess
-import sys
 import unittest
 from unittest import mock
 
-from tests.test_mem import ROOT, MemCase
+from tests.test_mem import MemCase
 
 WORDS = {
     "claude": {"SessionStart": "start", "UserPromptSubmit": "prompt", "PreToolUse": "guard"},
@@ -55,21 +53,7 @@ class InstallCase(MemCase):
         return path
 
     def run_install(self, *args, code=0, env=None):
-        base = {k: v for k, v in os.environ.items() if not k.startswith("RIG_MEM_")}
-        base.update(HOME=str(self.home), RIG_MEM_HOME=str(self.home), **(env or {}))
-        if "RIG_BIN" in os.environ:
-            cmd = shlex.split(os.environ["RIG_BIN"])
-        else:
-            cmd = [sys.executable, "-m", "rig"]
-            base["PYTHONPATH"] = str(ROOT / "src")
-        r = subprocess.run(
-            [*cmd, "mem", *args],
-            check=False,
-            cwd=self.cwd,
-            env=base,
-            capture_output=True,
-            text=True,
-        )
+        r = self.mem(*args, mem_home=self.home, env=env)
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
         return r
 
