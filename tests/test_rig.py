@@ -2400,6 +2400,22 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertTrue(lines[0].startswith("compose -p demo-verify -f"), lines[0])
         self.assertIn("exec -T", lines[0])
 
+    def test_db_and_publish_replace_invalid_utf8(self):
+        tree = self.db_checkout()
+        self.write_state_file("UP", None)
+        (self.state_file.parent / "payload").write_text("{}")
+        bad = self.tmp / "bad-output"
+        bad.write_text("#!/bin/sh\nprintf '\\377ok\\n'\n")
+        bad.chmod(0o755)
+        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
+        rig_toml.write_text(rig_toml.read_text() + f'publish = {{ name = "b", cmd = ["{bad}"] }}\n')
+        env = {**self.env, "RIG_DOCKER": str(bad)}
+        for name, arg in (("db", "select 1"), ("publish", str(self.state_file.parent / "payload"))):
+            with self.subTest(name=name):
+                r = run_rig(name, arg, "--proof", name, cwd=tree, env=env)
+                self.assertEqual((r.returncode, r.stdout), (0, "\ufffdok\n"), r.stderr)
+                self.assertIn("\ufffdok\n", self.proof(name))
+
     def test_db_without_compose_names_the_key(self):
         tree = self.db_checkout(compose=False)
         r = run_rig("db", "select 1", cwd=tree, env=self.env)

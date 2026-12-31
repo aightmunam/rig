@@ -167,6 +167,7 @@ def db(ctx: Ctx) -> Result:
             check=False,
             capture_output=True,
             text=True,
+            errors="replace",
             env=compose_env(slot_ports(cfg, slot)),
         )
     except OSError as e:
@@ -354,6 +355,7 @@ def publish(ctx: Ctx) -> Result:
             env=app_env(cfg, pick_mode(cfg, state.mode), tctx),
             capture_output=True,
             text=True,
+            errors="replace",
         )
     except OSError as e:
         raise RigError(
