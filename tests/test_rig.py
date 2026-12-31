@@ -738,6 +738,7 @@ class RigTest(unittest.TestCase):
             ),
             ("negative ready", full(ready, "timeout = -5 }\ndoctor"), "ready.timeout must be"),
             ("negative settle", demo + "settle_timeout = -3\n", "settle_timeout must be"),
+            ("no settle time", demo + "settle_timeout = 0\n", "settle_timeout must be"),
             *(
                 (
                     f"port {port} with max_runs {runs}",
@@ -3815,6 +3816,7 @@ settle_timeout = 1
         (self.state_file.parent / "app.log").write_text("one\ntwo\n")
         for name, option, value in (
             ("wait-settle", "--timeout", "-1"),
+            ("wait-settle", "--timeout", "0"),
             ("wait-settle", "--timeout", "nan"),
             ("wait-settle", "--timeout", "inf"),
             ("logs", "--lines", "-1"),
@@ -3822,7 +3824,7 @@ settle_timeout = 1
             with self.subTest(command=name, value=value):
                 r = run_rig(name, option, value, cwd=tree, env=self.env)
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-                self.assertRegex(r.stderr, r"\Aerror: .+\nfix: .+")
+                self.assertRegex(r.stderr, r"\Aerror: .+ must be .+\nfix: .+")
         r = run_rig("logs", "--lines", "0", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout, "\n")

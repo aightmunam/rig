@@ -40,7 +40,7 @@ All keys are optional.
 | `publish` | step | none | The step of `rig publish`. |
 | `queues` | step | none | The step of `rig queues` and `rig wait-settle`. |
 | `settle_queues` | list of strings | `[]` | The queues that `rig wait-settle` waits for. The command fails when the list is empty. |
-| `settle_timeout` | integer, `0` or more | `10` | The seconds that `rig wait-settle` waits. |
+| `settle_timeout` | integer, `1` or more | `10` | The seconds that `rig wait-settle` waits. |
 | `call` | table | none | `call.header_cmd`: a command whose output lines are `Name: value` headers for `rig call` and the probes. |
 | `deps` | table | none | See [Dependencies](#dependencies). |
 | `max_runs` | integer, `1` or more | `4` | The number of lanes that can be up at once. See [lanes.md](lanes.md). |

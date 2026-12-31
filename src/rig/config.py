@@ -283,7 +283,7 @@ def _config(skill_dir: Path, data: dict[str, Any]) -> Config:
         publish=optional_step["publish"],
         queues=optional_step["queues"],
         settle_queues=_str_list(t.get("settle_queues", []), "settle_queues"),
-        settle_timeout=_int(t.get("settle_timeout", SETTLE_TIMEOUT_DEFAULT), "settle_timeout", 0),
+        settle_timeout=_int(t.get("settle_timeout", SETTLE_TIMEOUT_DEFAULT), "settle_timeout", 1),
         call_header_cmd=_argv(call["header_cmd"], "call.header_cmd")
         if "header_cmd" in call
         else None,

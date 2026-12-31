@@ -468,9 +468,9 @@ def wait_settle(ctx: Ctx) -> Result:
             'add settle_queues = ["<queue>"] to rig.toml',
         )
     timeout = cfg.settle_timeout if ctx.args.timeout is None else ctx.args.timeout
-    if not 0 <= timeout < float("inf"):
+    if not 0 < timeout < float("inf"):
         raise RigError(
-            "wait-settle timeout must be finite and nonnegative", "use rig wait-settle --timeout 10"
+            "wait-settle timeout must be finite and more than 0", "use rig wait-settle --timeout 10"
         )
     deadline = time.monotonic() + timeout
     by_name = {}
