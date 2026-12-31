@@ -116,7 +116,6 @@ class RecallTest(HookCase):
 
     def test_which_prompts_find_a_note(self):
         many = [f"w{i}" for i in range(37)]
-        # (case and note name, description, prompts that stay silent, prompts that find the note)
         cases = (
             (
                 "weak",
@@ -154,7 +153,6 @@ class RecallTest(HookCase):
             ),
             ("harness", RELOAD, [f"<task-notification>\n{WORDS}</task-notification>"], [WORDS]),
         )
-        # A match in the body only prints nothing, so this note stays for each case.
         self.note("other", "Another thing.", WORDS)
         self.assertEqual(self.prompt(WORDS), "")
         for row, (name, description, silent, found) in enumerate(cases):
