@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from rig.config import expand
-from rig.context import app_env, compose_argv, compose_env
+from rig.context import app_env, compose_argv, compose_env, pick_mode
 from rig.domain.app import CmdProbe, Config, HostCmdProbe, LogProbe, Probe, UrlProbe
 from rig.domain.run import RunState, ServerRun
 from rig.errors import RigError
@@ -110,7 +110,7 @@ def host_cmd_body(
         proc = subprocess.Popen(
             argv,
             cwd=subs["tree"],
-            env=app_env(cfg, cfg.modes[state.mode], subs),
+            env=app_env(cfg, pick_mode(cfg, state.mode), subs),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

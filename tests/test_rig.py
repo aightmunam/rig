@@ -3153,6 +3153,11 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
     def test_cmd_probe_replaces_invalid_utf8(self):
         self.assertEqual(self.probe_failures(self.CMD_PROBE, "printf '\\377ok'"), {})
 
+    def test_host_cmd_probe_names_a_mode_that_is_gone(self):
+        doctor = '{ name = "a", host_cmd = ["true"], contains = "" }'
+        with self.assertRaisesRegex(errors.RigError, "mode gone is not in rig.toml"):
+            self.probe_failures(doctor, mode="gone")
+
     def test_parse_queues_reads_rows(self):
         QueueRow = drive_commands.QueueRow
         self.assertEqual(drive_commands.parse_queues("a\t0\t1\t1\n"), [QueueRow("a", 0, 1, 1)])
