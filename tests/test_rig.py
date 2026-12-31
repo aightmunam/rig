@@ -1252,11 +1252,11 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIs(app_domain.app_shape(step, {"app": 1}), app_domain.AppShape.SERVER)
         self.assertIs(app_domain.app_shape(step, {"db": 1}), app_domain.AppShape.WORKER)
 
-    def read_changed_state(self, **changes: object) -> run_domain.RunState:
+    def read_changed_state(
+        self, phase: str = "UP", pid: int | None = 99999, **changes: object
+    ) -> run_domain.RunState:
         """Read an old state file (no lane, slot, shape or compose keys) with some keys changed."""
-        self.write_state_file("UP", 99999)
-        state = json.loads(self.state_file.read_text())
-        self.state_file.write_text(json.dumps({**state, **changes}), encoding="utf-8")
+        self.write_state_file(phase, pid, **changes)
         with mock.patch.dict(os.environ, self.env):
             return lanes.read_state(lanes.Lane("demo", "main"))
 
@@ -1309,13 +1309,9 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_cleanup_uses_compose_project_from_state(self):
         tree = self.run_checkout()
-        self.env["FAKE_DOCKER_PS"] = "abc123"
-        self.write_state_file("FAILED", None)
-        state = json.loads(self.state_file.read_text())
         old_file = str(self.tmp / "verify" / "demo" / "compose.yaml")
-        self.state_file.write_text(
-            json.dumps({**state, "compose_project": "verify-demo-old", "compose_file": old_file}),
-            encoding="utf-8",
+        self.write_state_file(
+            "FAILED", None, compose_project="verify-demo-old", compose_file=old_file
         )
         r = run_rig("cleanup", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -1323,12 +1319,11 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_cleanup_reads_state_that_up_wrote_before_the_lock(self):
         tree = self.run_checkout()
-        self.write_state_file("FAILED", None)
-        state = {
-            **json.loads(self.state_file.read_text()),
-            "compose_project": "verify-demo-raced",
-            "compose_file": str(self.tmp / "verify" / "demo" / "compose.yaml"),
-        }
+        compose_file = str(self.tmp / "verify" / "demo" / "compose.yaml")
+        self.write_state_file(
+            "FAILED", None, compose_project="verify-demo-raced", compose_file=compose_file
+        )
+        state = self.state_file.read_text()
         self.state_file.unlink()
         launcher = (
             "import fcntl, json, runpy, sys\nfrom pathlib import Path\nfrom unittest import mock\n"
@@ -1337,7 +1332,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             "real = fcntl.flock\n"
             "def flock(f, op):\n"
             "    if op & fcntl.LOCK_EX:\n"
-            f"        Path({str(self.state_file)!r}).write_text({json.dumps(state)!r}, "
+            f"        Path({str(self.state_file)!r}).write_text({state!r}, "
             'encoding="utf-8")\n'
             "    return real(f, op)\n"
             'with mock.patch.object(fcntl, "flock", flock):\n'
@@ -1602,9 +1597,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_up_recovers_after_rig_killed_mid_start(self):
         tree = self.run_checkout()
-        self.write_state_file("STARTING", None)
-        state = json.loads(self.state_file.read_text())
-        self.state_file.write_text(json.dumps({**state, "rig_pid": os.getpid()}), encoding="utf-8")
+        self.write_state_file("STARTING", None, rig_pid=os.getpid())
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(r.stdout.startswith("ready pid="), r.stdout)
@@ -1781,30 +1774,8 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def write_lane_state(self, name: str, phase: str, pid: int | None, slot: int) -> Path:
         path = self.tmp / "cache" / "demo" / "lanes" / name / "run" / "state.json"
-        path.parent.mkdir(parents=True)
-        port = APP_PORT + slot * 1000
-        path.write_text(
-            json.dumps(
-                {
-                    "phase": phase,
-                    "repo": "demo",
-                    "tree": str(self.tmp / "wt" / name),
-                    "branch": f"wt-{name}",
-                    "head": "abc1234",
-                    "mode": "default",
-                    "pid": pid,
-                    "ports": {"app": port},
-                    "base": f"http://127.0.0.1:{port}",
-                    "started": "2026-11-05T10:00:00",
-                    "evidence": str(
-                        self.tmp / "cache" / "demo" / "lanes" / name / "evidence" / "r1"
-                    ),
-                    "lane": name,
-                    "slot": slot,
-                }
-            ),
-            encoding="utf-8",
-        )
+        own = {"tree": str(self.tmp / "wt" / name), "branch": f"wt-{name}", "lane": name}
+        self.write_state_file(phase, pid, APP_PORT + slot * 1000, path, slot=slot, **own)
         return path
 
     def test_cleanup_refuses_while_up_is_starting(self):
@@ -2217,9 +2188,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_doctor_names_an_interrupted_start(self):
         tree = self.run_checkout()
-        self.write_state_file("STARTING", None)
-        state = json.loads(self.state_file.read_text())
-        self.state_file.write_text(json.dumps({**state, "rig_pid": 99999}))
+        self.write_state_file("STARTING", None, rig_pid=99999)
         r = run_rig("doctor", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("interrupted", r.stderr)
@@ -2346,32 +2315,34 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn(self.COMPOSE_DOWN, self.docker_log.read_text())
         self.assertFalse(mark.exists())
 
-    def write_state_file(self, phase: str, pid: int | None, port: int = APP_PORT) -> None:
-        self.state_file.parent.mkdir(parents=True, exist_ok=True)
-        self.state_file.write_text(
-            json.dumps(
-                {
-                    "phase": phase,
-                    "repo": "demo",
-                    "tree": str(self.tmp / "demo"),
-                    "branch": "main",
-                    "head": "abc1234",
-                    "mode": "default",
-                    "pid": pid,
-                    "ports": {"app": port},
-                    "base": f"http://127.0.0.1:{port}",
-                    "evidence": str(self.tmp / "cache" / "demo" / "evidence" / "r1"),
-                    "started": "2026-11-05T10:00:00",
-                }
-            ),
-            encoding="utf-8",
-        )
+    def write_state_file(
+        self,
+        phase: str,
+        pid: int | None,
+        port: int = APP_PORT,
+        path: Path | None = None,
+        **extra: object,
+    ) -> None:
+        path = path or self.state_file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        state = {
+            "phase": phase,
+            "repo": "demo",
+            "tree": str(self.tmp / "demo"),
+            "branch": "main",
+            "head": "abc1234",
+            "mode": "default",
+            "pid": pid,
+            "ports": {"app": port},
+            "base": f"http://127.0.0.1:{port}",
+            "evidence": str(path.parent.parent / "evidence" / "r1"),
+            "started": "2026-11-05T10:00:00",
+        }
+        path.write_text(json.dumps({**state, **extra}), encoding="utf-8")
 
     def write_other_clone_state(self) -> Path:
-        self.write_state_file("UP", None)
         other = self.tmp / "other-clone" / "demo"
-        state = json.loads(self.state_file.read_text())
-        self.state_file.write_text(json.dumps({**state, "tree": str(other)}), encoding="utf-8")
+        self.write_state_file("UP", None, tree=str(other))
         return other
 
     def test_doctor_and_cleanup_refuse_run_of_other_clone(self):
@@ -2393,9 +2364,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_cleanup_recovers_from_state_without_app_port(self):
         tree = self.run_checkout()
-        self.write_state_file("UP", None)
-        state = json.loads(self.state_file.read_text())
-        self.state_file.write_text(json.dumps({**state, "ports": {}}), encoding="utf-8")
+        self.write_state_file("UP", None, ports={})
         r = run_rig("cleanup", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertFalse(self.state_file.exists())
@@ -2663,9 +2632,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                     self.assertIn(f" {values}", r.stdout)
                 run_rig("routes", cwd=tree, env=self.env)
                 self.assertEqual(header_log.read_text(), f"{values}\n")
-            self.write_state_file("UP", None)
-            state = json.loads(self.state_file.read_text())
-            self.state_file.write_text(json.dumps({**state, "mode": "real"}))
+            self.write_state_file("UP", None, mode="real")
 
     def test_db_runs_in_its_cwd(self):
         tree = self.db_checkout()
@@ -3623,10 +3590,7 @@ env = { ACTIVE_MODE = "{mode}", REMOVED = false }
         )
         active = (self.tmp / "active").resolve()
         active.mkdir()
-        self.write_state_file("UP", None, port=DB_PORT)
-        state = json.loads(self.state_file.read_text())
-        state.update(tree=str(active), mode="selected")
-        self.state_file.write_text(json.dumps(state))
+        self.write_state_file("UP", None, DB_PORT, tree=str(active), mode="selected")
         payload = (tree / "payload with spaces.json").resolve()
         payload.write_text('{"message": "hello"}')
         for _ in range(2):
@@ -3722,14 +3686,8 @@ settle_timeout = 1
         tree = self.queue_checkout(
             "name\tmessages_ready\tmessages_unacknowledged\tconsumers\nq\t0\t1\t2\nother\t3\t0\t0\n"
         )
-        state = json.loads(self.state_file.read_text())
-        state.update(
-            tree=str(self.tmp / "active"),
-            ports={"app": DB_PORT},
-            base=f"http://127.0.0.1:{DB_PORT}",
-        )
         (self.tmp / "active").mkdir()
-        self.state_file.write_text(json.dumps(state))
+        self.write_state_file("UP", None, DB_PORT, tree=str(self.tmp / "active"))
         self.env["DOCKER_HOST"] = "tcp://x"
         for flags in ((), ("--json",)):
             r = run_rig("queues", *flags, "--lane", "main", cwd=tree, env=self.env)
