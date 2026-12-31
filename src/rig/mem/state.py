@@ -68,8 +68,6 @@ def forget(home: Path, session: str) -> None:
 
 
 def remove_old_sessions(home: Path) -> None:
-    import shutil
-
     limit = time.time() - SESSION_DAYS * 86400
     try:
         folders = list(os.scandir(state_dir(home) / "sessions"))
@@ -78,6 +76,8 @@ def remove_old_sessions(home: Path) -> None:
     for folder in folders:
         try:
             if folder.stat().st_mtime < limit:
+                import shutil
+
                 shutil.rmtree(folder.path, ignore_errors=True)
         except OSError:
             continue

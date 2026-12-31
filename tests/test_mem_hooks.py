@@ -534,6 +534,35 @@ class StatusTest(HookCase):
         for word in ("journal", "folders.txt", "nonsense"):
             self.assertNotIn(word, out)
 
+    def test_a_hook_loads_only_the_modules_of_its_event(self):
+        code = (
+            "import sys; from rig.mem.hooks import hook; hook(sys.argv[1:]); "
+            "print(*sys.modules, file=sys.stderr)"
+        )
+        guard, recall = (
+            {"rig.domain.guard", "rig.mem.guard"},
+            {"rig.domain.recall", "rig.mem.recall"},
+        )
+        link = {"rig.domain.link", "rig.mem.link"}
+        run = {f"rig.domain.{name}" for name in ("app", "lane", "run", "slots")}
+        self.note("one")
+        env = {**os.environ, "HOME": str(self.home), "PYTHONPATH": str(ROOT / "src")}
+        env |= {"RIG_MEM_HOME": str(self.home), "RIG_MEM_OFF": ""}
+        for word, needed in (("start", link), ("guard", guard), ("prompt", recall)):
+            payload = {"session_id": "s1", "cwd": str(self.cwd), "hook_event_name": word}
+            payload |= {"source": "startup", "prompt": ASK, "tool_name": "Read", "tool_input": {}}
+            with self.subTest(word):
+                r = subprocess.run(
+                    [sys.executable, "-c", code, word, "--cli", "claude"],
+                    check=True,
+                    input=json.dumps(payload),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                loaded = set(r.stderr.split())
+                self.assertEqual(loaded & (guard | recall | link | run), needed)
+
     def test_status_of_a_new_home(self):
         (self.home / "memory/private/folders.txt").unlink()
         out = self.status()

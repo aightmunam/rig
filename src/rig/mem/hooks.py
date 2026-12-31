@@ -12,14 +12,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from rig.domain.access import ACCESS
-from rig.domain.guard import Denied
 from rig.domain.notes import claude_name
-from rig.domain.recall import recall_text
 from rig.mem.access import folder_of, mem_home, read_folders
 from rig.mem.cli import shown as short_path
-from rig.mem.guard import guard
 from rig.mem.notes import load_notes, read_text
-from rig.mem.recall import recall
 from rig.mem.state import (
     CLIS,
     PROFILE_CHARS,
@@ -112,6 +108,9 @@ def start(call: Call) -> str:
 
 
 def prompt(call: Call) -> str:
+    from rig.domain.recall import recall_text
+    from rig.mem.recall import recall
+
     seen = shown(call.home, call.session)
     notes = [
         n
@@ -133,6 +132,9 @@ def compact(call: Call) -> str:
 
 
 def check_call(call: Call) -> dict[str, str]:
+    from rig.domain.guard import Denied
+    from rig.mem.guard import guard
+
     answer = guard(call.payload, call.home, call.folders)
     if isinstance(answer, Denied):
         return {"permissionDecision": "deny", "permissionDecisionReason": answer.reason}

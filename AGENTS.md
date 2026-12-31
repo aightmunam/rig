@@ -114,7 +114,7 @@ The modules of `src/rig/mem/`, in import order:
 10. `hooks.py`: the answers to the hooks.
 
 An import at the top of a module takes only from modules earlier in this list.
-`cli.py` imports the other modules inside each command, and `state.py` does so inside the functions of `status`, so that a hook loads only what it needs.
+`cli.py` imports the other modules inside each command, `state.py` inside the functions of `status`, and `hooks.py` the modules of one event inside its handler, so that a hook loads only what it needs. A test checks the modules that each hook loads.
 
 The config of each repo is `~/.agents/verify/<repo>/rig.toml`, outside this repo.
 
