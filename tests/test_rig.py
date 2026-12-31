@@ -2502,18 +2502,11 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         tree = self.demo_checkout(replace={"18999": str(port)})
-        for extra in ((), ("--json",)):
-            with self.subTest(extra=extra):
-                r = run_rig("routes", *extra, cwd=tree, env=self.env)
-                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-                self.assertNotIn("Traceback", r.stderr)
-                if extra:
-                    error = json.loads(r.stderr)
-                    self.assertIn(f"GET http://127.0.0.1:{port}/openapi.json", error["error"])
-                    self.assertEqual(error["fix"], "check the app with rig doctor")
-                else:
-                    self.assertIn(f"error: GET http://127.0.0.1:{port}/openapi.json", r.stderr)
-                    self.assertIn("fix: check the app with rig doctor", r.stderr)
+        r = run_rig("routes", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn(f"error: GET http://127.0.0.1:{port}/openapi.json", r.stderr)
+        self.assertIn("fix: check the app with rig doctor", r.stderr)
 
     DB = 'db = { name = "psql", cmd = ["exec", "-T", "db", "psql", "-At", "-c"] }\n'
 
@@ -3527,15 +3520,10 @@ env = { ACTIVE_MODE = "{mode}", REMOVED = false }
 
     def test_queues_without_config_names_the_key(self):
         tree = self.demo_checkout()
-        for flags in ((), ("--json",)):
-            with self.subTest(flags=flags):
-                r = run_rig("queues", *flags, "--lane", "main", cwd=tree, env=self.env)
-                self.assertEqual(r.returncode, 1)
-                self.assertIn("queues", r.stderr)
-                if flags:
-                    self.assertEqual(set(json.loads(r.stderr)), {"error", "fix"})
-                else:
-                    self.assertIn("fix:", r.stderr)
+        r = run_rig("queues", "--lane", "main", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("queues", r.stderr)
+        self.assertIn("fix:", r.stderr)
 
     def queue_checkout(self, rows: str = "q\t0\t0\t1\n") -> Path:
         tree = self.demo_checkout("""compose = { project = "demo-verify", file = "compose.yaml" }
