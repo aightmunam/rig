@@ -352,9 +352,9 @@ def merge(s: Settings, upstream: str) -> list[str]:
             raise SyncFailed(Step.MERGE, stderr_tail(r))
         copies = [resolve_conflict(s.repo, path, code, s.host, sha) for code, path in conflicts]
         git(s.repo, "commit", "-q", "--no-edit", step=Step.MERGE)
-    except SyncFailed:
+    except (SyncFailed, OSError) as e:
         git(s.repo, "merge", "--abort", step=Step.MERGE, check=False)
-        raise
+        raise e if isinstance(e, SyncFailed) else SyncFailed(Step.MERGE, str(e)) from None
     return [copy for copy in copies if copy]
 
 
