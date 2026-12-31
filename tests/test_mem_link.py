@@ -36,6 +36,11 @@ class LinkTools:
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
         return r
 
+    def private_line(self, name, project="Developer/app"):
+        self.folder_list(
+            FOLDERS + f"private ~/.claude/projects/{self.project(project)}/memory/{name}\n"
+        )
+
 
 class LinkTest(LinkTools, MemCase):
     def load(self):
@@ -91,10 +96,7 @@ class LinkTest(LinkTools, MemCase):
                 self.assertTrue(moved)
 
     def test_note_with_a_private_line_goes_to_the_private_side(self):
-        self.folder_list(
-            FOLDERS
-            + f"private ~/.claude/projects/{self.project('Developer/app')}/memory/secret.md\n"
-        )
+        self.private_line("secret.md")
         self.memory("open.md", "open\n")
         self.memory("secret.md", "secret\n")
         self.memory("MEMORY.md", "- [o](open.md)\n- [s](secret.md)\n")
@@ -146,10 +148,7 @@ class LinkTest(LinkTools, MemCase):
         self.assertFalse(self.folder().is_symlink())
 
     def test_dry_run_counts_and_changes_nothing(self):
-        self.folder_list(
-            FOLDERS
-            + f"private ~/.claude/projects/{self.project('Developer/app')}/memory/secret.md\n"
-        )
+        self.private_line("secret.md")
         for name in ("a.md", "b.md", "secret.md"):
             self.memory(name, "x\n")
         before = sorted(str(p) for p in self.home.rglob("*"))
@@ -191,9 +190,7 @@ class LinkTest(LinkTools, MemCase):
         self.assertEqual(files(self.moved("Developer-app")), {"new.md": "n\n", "same.md": "s\n"})
 
     def test_private_note_with_a_taken_name_stays_in_place(self):
-        self.folder_list(
-            FOLDERS + f"private ~/.claude/projects/{self.project('Developer/app')}/memory/n.md\n"
-        )
+        self.private_line("n.md")
         old = self.write("memory/private/projects/Developer-app/n.md", "old\n")
         new = self.memory("n.md", "new\n")
         self.run_link("link", code=2)
@@ -220,11 +217,6 @@ class LinkTest(LinkTools, MemCase):
         self.assertEqual((first, refused), (Linked(), [True]))
         for project in ("a", "b"):
             self.assertEqual(files(self.folder(f"Developer/{project}")), {"n.md": "x\n"})
-
-    def private_line(self, name, project="Developer/app"):
-        self.folder_list(
-            FOLDERS + f"private ~/.claude/projects/{self.project(project)}/memory/{name}\n"
-        )
 
     def test_different_indexes_are_joined(self):
         self.private_line("secret.md")
@@ -680,10 +672,7 @@ class ClaudeNameTest(LinkTools, MemCase):
 
 class StartHookTest(LinkTools, HookCase):
     def test_start_hook_says_nothing_about_a_lost_line(self):
-        self.folder_list(
-            FOLDERS
-            + f"private ~/.claude/projects/{self.project('Developer/app')}/memory/secret.md\n"
-        )
+        self.private_line("secret.md")
         self.memory("secret.md", "s\n")
         self.memory("MEMORY.md", "- [s](secret.md), [elm](elm.md)\n- [[secret]]\n")
         self.assertEqual(self.start(env={"RIG_MEM_HOME": str(self.home)}), "")
@@ -775,10 +764,7 @@ class StartHookTest(LinkTools, HookCase):
 
 class UnlinkTest(LinkTools, MemCase):
     def test_unlink_restores_real_folders(self):
-        self.folder_list(
-            FOLDERS
-            + f"private ~/.claude/projects/{self.project('Developer/app')}/memory/secret.md\n"
-        )
+        self.private_line("secret.md")
         self.memory("open.md", "open\n")
         self.memory("secret.md", "secret\n")
         self.memory("data/t.csv", "t\n")
@@ -931,10 +917,7 @@ class UnlinkTest(LinkTools, MemCase):
                 shutil.rmtree(self.folder())
 
     def private_note(self):
-        self.folder_list(
-            FOLDERS
-            + f"private ~/.claude/projects/{self.project('Developer/app')}/memory/secret.md\n"
-        )
+        self.private_line("secret.md")
         for name, text in (("a.md", "a\n"), ("secret.md", "s\n"), ("MEMORY.md", "- [a](a.md)\n")):
             self.memory(name, text)
         self.run_link("link")
