@@ -927,8 +927,9 @@ class ThoughtsTest(unittest.TestCase):
     def test_init_removes_searchable_and_claude_md(self):
         code = self.checkout()
         self.write(code / "thoughts/searchable/shared/x.md", "x\n")
-        self.write(code / "thoughts/CLAUDE.md", "notes\n")
-        self.init(code)
+        (code / "thoughts/CLAUDE.md").symlink_to(self.tmp / "gone")
+        details = {a["detail"] for a in self.init(code) if a["kind"] == "remove"}
+        self.assertEqual(details, {"no longer used"})
         self.assertEqual(
             (
                 sorted(os.listdir(code / "thoughts")),
@@ -1007,6 +1008,8 @@ class ThoughtsTest(unittest.TestCase):
             (exit_code, list(checks), all(checks.values())),
             (0, ["links", "exclude", "tracked", "last_sync", "unsynced", "conflicts"], True),
         )
+        r = self.thoughts("status", cwd=code, repo=central)
+        self.assertIn(f"all 3 links point to {central}\n", r.stdout)
 
     def test_status_flags_tracked_thoughts(self):
         code, central = self.synced_checkout()

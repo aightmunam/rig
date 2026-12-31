@@ -727,7 +727,7 @@ def plan_init(s: Settings, checkout: Path, common: Path) -> list[Action]:
     targets = link_targets(s, checkout.name)
     entries = sorted(folder.iterdir()) if folder.is_dir() else []
     planned: dict[Path, bytes] = {}
-    actions = [Action("remove", str(p), "not a link") for p in entries if p.name in REMOVED]
+    actions = [Action("remove", str(p), "no longer used") for p in entries if p.name in REMOVED]
     actions += [
         plan_move(s, p, targets["shared"] / p.name, planned)
         for p in entries
@@ -813,7 +813,7 @@ def checkout_checks(s: Settings, cwd: Path) -> list[Check]:
         Check(
             "links",
             not bad,
-            f"wrong or missing: {', '.join(bad)}" if bad else "all 3 links point to ~/thoughts",
+            f"wrong or missing: {', '.join(bad)}" if bad else f"all 3 links point to {s.repo}",
         ),
         Check("exclude", "/thoughts" in lines_of(exclude), str(exclude)),
         Check(
