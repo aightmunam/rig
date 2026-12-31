@@ -1,4 +1,4 @@
-"""One run of an app: its phase, its state and the allowed moves."""
+"""One run of an app: its phase and state."""
 
 from dataclasses import dataclass
 from enum import Enum
@@ -6,21 +6,12 @@ from typing import ClassVar
 
 from rig.domain.app import AppShape
 from rig.domain.lane import MAIN_LANE
-from rig.errors import StateError
 
 
 class Phase(Enum):
     STARTING = "STARTING"
     UP = "UP"
     FAILED = "FAILED"
-
-
-MOVES: dict[Phase | None, set[Phase | None]] = {
-    None: {Phase.STARTING},
-    Phase.STARTING: {Phase.UP, Phase.FAILED, None},
-    Phase.FAILED: {None},
-    Phase.UP: {None},
-}
 
 
 @dataclass(frozen=True)
@@ -100,11 +91,3 @@ def for_lane(command: str, lane: str) -> str:
 
 def phase_name(phase: Phase | None) -> str:
     return phase.value if phase else "DOWN"
-
-
-def move(state: RunState | None, to: Phase | None) -> None:
-    start = state.phase if state else None
-    if to not in MOVES[start]:
-        raise StateError(
-            f"the run cannot move from {phase_name(start)} to {phase_name(to)}", "run rig cleanup"
-        )

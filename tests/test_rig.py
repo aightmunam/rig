@@ -3325,10 +3325,6 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
             started="2026-11-05T10:00:00",
         )
 
-    def test_move_rejects_up_to_starting(self):
-        with self.assertRaises(errors.StateError):
-            run_domain.move(self.run_state(), run_domain.Phase.STARTING)
-
     def test_db_start_failure_has_fix(self):
         tree = self.db_checkout()
         self.env["RIG_DOCKER"] = str(self.tmp / "missing-docker")

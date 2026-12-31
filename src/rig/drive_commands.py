@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import http.client
 import json
 import re
@@ -12,7 +10,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from rig.args import RUN_TIMEOUT
-from rig.command import Ctx, Result, lane_slot, require_up
+from rig.command import Ctx, Result, lane_slot, require_run, require_up
 from rig.config import expand, expand_known
 from rig.context import app_env, compose_argv, compose_env, pick_mode, placeholders, run_ctx
 from rig.domain.app import Config
@@ -406,8 +404,7 @@ def logs(ctx: Ctx) -> Result:
     if ctx.args.lines < 0:
         raise RigError("logs --lines must be nonnegative", "use rig logs --lines 50")
     lane = ctx.paths
-    if read_state(lane) is None:
-        require_up(ctx)
+    require_run(ctx)
     lines = tail(lane.run_dir / "app.log", ctx.args.lines).splitlines() if ctx.args.lines else []
     if ctx.args.grep:
         lines = [line for line in lines if ctx.args.grep in line]

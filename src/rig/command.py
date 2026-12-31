@@ -75,13 +75,10 @@ def check_owner(checkout: Checkout, lane: Lane, command: str) -> None:
     """
     from pathlib import Path
 
-    from rig.errors import RigError, StateError
-    from rig.lanes import read_state
+    from rig.errors import RigError
+    from rig.lanes import readable_state
 
-    try:
-        state = read_state(lane)
-    except StateError:
-        return
+    state = readable_state(lane)
     if state is None or Path(state.tree).resolve() == checkout.tree.resolve():
         return
     raise RigError(
@@ -92,8 +89,8 @@ def check_owner(checkout: Checkout, lane: Lane, command: str) -> None:
     )
 
 
-def require_up(ctx: Ctx) -> RunState:
-    from rig.domain.run import Phase, for_lane
+def require_run(ctx: Ctx) -> RunState:
+    from rig.domain.run import for_lane
     from rig.errors import RigError
     from rig.lanes import is_live, read_state, readable_lane_states
 
@@ -111,7 +108,17 @@ def require_up(ctx: Ctx) -> RunState:
             f"no run of {lane.repo} is up in lane {lane.name} (up lanes: {', '.join(names)})",
             f"{rig_up}, or " + ", or ".join(f"pass --lane {name}" for name in names),
         )
+    return state
+
+
+def require_up(ctx: Ctx) -> RunState:
+    from rig.domain.run import Phase, for_lane
+    from rig.errors import RigError
+
+    state = require_run(ctx)
     if state.phase is not Phase.UP:
+        lane = ctx.paths
+        rig_up = for_lane("rig up", lane.name)
         raise RigError(
             f"the run of {lane.repo} is {state.phase.value}, not UP",
             f"{for_lane('rig cleanup', lane.name)}, then {rig_up}",

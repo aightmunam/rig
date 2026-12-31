@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import contextlib
 import fcntl
 import os
@@ -35,7 +33,6 @@ from rig.domain.run import (
     ToolRun,
     WorkerRun,
     for_lane,
-    move,
     phase_name,
 )
 from rig.domain.slots import Lease, lease_slot, max_runs_reached, slot_ports, slot_project
@@ -190,7 +187,6 @@ def claim(
         evidence=str(evidence),
     )
     require_free_ports(slot_ports(cfg, slot))
-    move(None, Phase.STARTING)
     lease = Lease(lane.name, slot, True, datetime.now().isoformat(timespec="seconds"))
     state = starting_state(cfg, checkout, lane, lease, mode.name, evidence, base_ctx.get("base"))
     write_state(lane, state)
@@ -267,6 +263,10 @@ class LaunchPlan:
         return [*text(self.deps), *compose, *text([*self.setup, *app])]
 
 
+def resolve_step(step: Step, subs: dict[str, str]) -> ResolvedStep:
+    return step, [expand(t, subs) for t in step.cmd], expand(step.cwd, subs)
+
+
 def launch(
     cfg: Config, checkout: Checkout, lane: Lane, state: RunState, prepared: bool = True
 ) -> LaunchPlan:
@@ -294,40 +294,38 @@ def launch(
         else None
     )
 
-    def resolved(s: Step) -> ResolvedStep:
-        return s, [expand(t, subs) for t in s.cmd], expand(s.cwd, subs)
-
     app = mode.app or cfg.app
     return LaunchPlan(
         subs,
         app_env(cfg, mode, subs),
-        [resolved(s) for s in ((cfg.deps.check, cfg.deps.sync) if cfg.deps else ())],
+        [resolve_step(s, subs) for s in ((cfg.deps.check, cfg.deps.sync) if cfg.deps else ())],
         compose_up,
-        [resolved(s) for s in cfg.setup],
-        resolved(app) if app else None,
+        [resolve_step(s, subs) for s in cfg.setup],
+        resolve_step(app, subs) if app else None,
     )
-
-
-def run_dep(step: Step, ctx: dict[str, str]) -> tuple[int, Path, list[str], str]:
-    argv, cwd = [expand(t, ctx) for t in step.cmd], expand(step.cwd, ctx)
-    run_dir = Path(ctx["run"])
-    log = run_dir / f"{step.name}.log"
-    return run_step(step, argv, cwd, git_env(), log), log, argv, cwd
 
 
 def prepare_deps(cfg: Config, ctx: dict[str, str], lane: str) -> None:
     if cfg.deps is None:
         return
-    code, log, check_argv, cwd = run_dep(cfg.deps.check, ctx)
+
+    def run_dep(resolved: ResolvedStep) -> tuple[int, Path]:
+        step, argv, cwd = resolved
+        log = Path(ctx["run"]) / f"{step.name}.log"
+        return run_step(step, argv, cwd, git_env(), log), log
+
+    check = resolve_step(cfg.deps.check, ctx)
+    code, _ = run_dep(check)
     if code == 0:
         return
     rig_up = for_lane("rig up", lane)
-    sync_argv = [expand(t, ctx) for t in cfg.deps.sync.cmd]
+    sync = resolve_step(cfg.deps.sync, ctx)
+    _, sync_argv, cwd = sync
     print(
         f"dependencies: check exited {code}, syncing in {cwd}: {shlex.join(sync_argv)}",
         file=sys.stderr,
     )
-    code, log, _, _ = run_dep(cfg.deps.sync, ctx)
+    code, log = run_dep(sync)
     if code != 0:
         raise StartFailed(
             f"dependency sync in {cwd} exited {code}: {shlex.join(sync_argv)}\n"
@@ -337,8 +335,9 @@ def prepare_deps(cfg: Config, ctx: dict[str, str], lane: str) -> None:
             code,
             log,
         )
-    code, log, _, _ = run_dep(cfg.deps.check, ctx)
+    code, log = run_dep(check)
     if code != 0:
+        _, check_argv, cwd = check
         raise StartFailed(
             f"dependencies in {cwd} still fail after sync: {shlex.join(check_argv)} exited {code}\n"
             f"last lines of {log}:\n{tail(log, LOG_TAIL_LINES)}",
@@ -365,7 +364,6 @@ def record_failure(lane: Lane, e: RigError | OSError) -> None:
     failure = Failure(
         step, code, e.msg if isinstance(e, RigError) else str(e), str(log) if log else None
     )
-    move(state, Phase.FAILED)
     write_state(lane, replace(state, phase=Phase.FAILED, failure=failure))
 
 
@@ -383,7 +381,8 @@ def start(cfg: Config, lane: Lane, state: RunState, plan: LaunchPlan, run: str) 
     else:
         proc, state = spawn_app(plan, plan.app, lane, state)
         wait_ready(cfg, state, proc, plan, plan.app[0])
-    state = mark_up(lane, state)
+    state = replace(state, phase=Phase.UP)
+    write_state(lane, state)
     data = {"pid": state.pid, "base": state.base, "mode": state.mode, "evidence": state.evidence}
     return Result(0, data, "ready " + fields_text(data, data))
 
@@ -530,13 +529,6 @@ def wait_ready(
             None,
             app_log,
         )
-
-
-def mark_up(lane: Lane, state: RunState) -> RunState:
-    move(state, Phase.UP)
-    state = replace(state, phase=Phase.UP)
-    write_state(lane, state)
-    return state
 
 
 def check_startup(lane: Lane, rig_up: str) -> None:

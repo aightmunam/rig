@@ -6,7 +6,7 @@ from typing import NamedTuple
 
 from rig.context import compose_argv, compose_cmd, compose_env
 from rig.domain.app import Config
-from rig.domain.run import Phase, RunState, for_lane, move
+from rig.domain.run import Phase, RunState, for_lane
 from rig.domain.slots import slot_project
 from rig.errors import RigError
 from rig.lanes import Lane, compose_mark, holds_app, project_owner, running_setup, stateless_slot
@@ -178,8 +178,6 @@ def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
         run_compose_down(compose_down, state.ports if state else cfg.ports, cleanup)
     if project:
         compose_mark(cfg.repo, project).unlink(missing_ok=True)
-    if state is not None:
-        move(state, None)
     shutil.rmtree(run_dir, ignore_errors=True)
     problems, fixes = [], []
     if denied:
