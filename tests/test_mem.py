@@ -613,6 +613,81 @@ class NoteScopeCommandTest(MemCase):
                          (1, True))
 
 
+def lost(names, index="~/memory/shared/projects/app/MEMORY.md"):
+    return f"{index}: removed a line that also linked {names}. Add a line for each of them again\n"
+
+
+class IndexLineTest(MemCase):
+    """One line of an index can link several notes."""
+
+    def scope(self, text, note="oak.md", source="shared", side="private"):
+        shutil.rmtree(self.home / "memory/shared", ignore_errors=True)
+        shutil.rmtree(self.home / "memory/private/projects", ignore_errors=True)
+        self.write(f"memory/{source}/projects/app/{note}", "x\n")
+        index = self.home / f"memory/{source}/projects/app/MEMORY.md"
+        index.write_bytes(text)
+        r = self.mem("scope", f"~/memory/{source}/projects/app/{note}", side, cwd=self.home)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return index.read_bytes(), r.stdout
+
+    def test_a_line_keeps_the_other_notes(self):
+        oak, elm, fir = b"[oak](oak.md) needs `sun`", b"[elm](elm.md) dry", b"[fir](fir.md) tall"
+        line = b"- Trees: " + b"; ".join((oak, elm, fir)) + b"\n"
+        for name, text, note, expected in (
+                ("first", line, "oak.md", b"- " + elm + b"; " + fir + b"\n"),
+                ("middle", line, "elm.md", b"- " + oak + b"; " + fir + b"\n"),
+                ("last", line, "fir.md", b"- " + oak + b"; " + elm + b"\n"),
+                ("twice", b"  * [elm](elm.md); [oak](./oak.md#top) sun; [more](oak.md) shade\n", "oak.md",
+                 b"  * [elm](elm.md)\n"),
+                ("crlf", b"1. [oak](oak.md) sun; [elm](elm.md)\r\nkeep\r\n", "oak.md", b"1. [elm](elm.md)\r\nkeep\r\n"),
+                ("no newline", b"+ [oak](oak.md) sun; [elm](elm.md)", "oak.md", b"+ [elm](elm.md)"),
+                ("not utf-8", b"- [oak](oak.md) sun\xff; [elm](elm.md) \xfe\n", "oak.md", b"- [elm](elm.md) \xfe\n"),
+                ("longer word", b"- [oak](oak.md) sun; [elm](elm.md) oak-like\n", "oak.md",
+                 b"- [elm](elm.md) oak-like\n")):
+            with self.subTest(name):
+                self.assertEqual(self.scope(text, note), (expected, "moved to private\n"))
+
+    def test_a_line_keeps_the_other_notes_on_the_way_to_the_shared_side(self):
+        out = self.scope(b"- [oak](oak.md) sun; [elm](elm.md)\n", source="private", side="shared")
+        self.assertEqual(out, (b"- [elm](elm.md)\n", "moved to shared\n"))
+        out = self.scope(b"- [oak](oak.md) sun, [elm](elm.md)\n", source="private", side="shared")
+        self.assertEqual(out, (b"", "moved to shared\n" + lost("elm.md", "~/memory/private/projects/app/MEMORY.md")))
+
+    def test_an_unclear_line_is_removed_and_named(self):
+        for name, text, names in (
+                ("text segment", b"- [oak](oak.md) sun; and more; [elm](elm.md)\n", "elm.md"),
+                ("two links", b"- [oak](oak.md) sun, [elm](./elm.md#a); [fir](fir.md)\n", "elm.md, fir.md"),
+                ("text before a link", b"- [oak](oak.md) sun; by the [elm](elm.md)\n", "elm.md"),
+                ("backticks", b"- [oak](oak.md) `sun; shade`; [elm](elm.md)\n", "elm.md"),
+                ("named", b"- [oak](oak.md) sun; [elm](elm.md) near the Oak\n", "elm.md")):
+            with self.subTest(name):
+                self.assertEqual(self.scope(b"keep\n" + text), (b"keep\n", "moved to private\n" + lost(names)))
+
+    def test_a_line_without_another_note_is_removed_without_a_message(self):
+        out = self.scope(b"- [oak](oak.md) sun, see [site](https://x.net/a.md)\n")
+        self.assertEqual(out, (b"", "moved to private\n"))
+
+    def test_a_note_that_another_line_links_is_not_named(self):
+        out = self.scope(b"- [oak](oak.md) sun, [elm](elm.md), [fir](fir.md)\n- [elm](elm.md)\n")
+        self.assertEqual(out, (b"- [elm](elm.md)\n", "moved to private\n" + lost("fir.md")))
+
+    def test_the_index_in_the_folder_above_keeps_the_other_notes(self):
+        out = self.scope(b"- [top](top.md); [n](sub/oak.md) sun\n", "sub/oak.md")
+        self.assertEqual(out, (b"- [top](top.md)\n", "moved to private\n"))
+        out = self.scope(b"- [top](top.md) [n](sub/oak.md) sun\n", "sub/oak.md")
+        self.assertEqual(out, (b"", "moved to private\n" + lost("top.md")))
+
+    def test_the_lost_line_is_named_when_the_note_then_fails_to_move(self):
+        self.write("memory/shared/projects/app/oak.md", "x\n")
+        self.write("memory/shared/projects/app/MEMORY.md", "- [oak](oak.md) sun, [elm](elm.md)\n")
+        target = self.home / "memory/private/projects/app"
+        target.mkdir(parents=True)
+        target.chmod(0o500)
+        self.addCleanup(target.chmod, 0o700)
+        r = self.mem("scope", "~/memory/shared/projects/app/oak.md", "private", cwd=self.home)
+        self.assertEqual((r.returncode, r.stdout), (2, lost("elm.md")), r.stderr)
+
+
 class CheckScopeTest(MemCase):
     def test_check_leaves_private_notes_out_of_a_work_folder(self):
         self.write("memory/private/projects/journal/secret.md", "Start `~/gone.sh`.")

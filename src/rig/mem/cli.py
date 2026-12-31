@@ -148,7 +148,7 @@ def scope(args) -> int:
     from rig.errors import RigError
     from rig.mem.access import expand
     from rig.mem.link import busy, locked
-    from rig.mem.notes import NoSuchNote, Scope, move_note
+    from rig.mem.notes import NoSuchNote, Scope, lost_lines, move_note
 
     home, folders, access = session()
     side = Scope(args.side)
@@ -159,14 +159,19 @@ def scope(args) -> int:
             raise NoSuchNote()
     except OSError:
         raise NoSuchNote() from None
+    lost = {}
     try:
         with locked(home) as mine:
             if not mine:
                 raise busy()
-            moved = move_note(real, side, home, folders, access.search)
+            moved = move_note(real, side, home, folders, access.search, lost)
     except OSError as e:
+        for line in lost_lines(lost, home):
+            print(line)
         raise RigError(f"cannot move the note: {e.strerror}", "check the permissions of ~/memory") from None
     print(f"moved to {side.value}" if moved else f"already {side.value}")
+    for line in lost_lines(lost, home):
+        print(line)
     if moved and side is Scope.PRIVATE and (home / "memory" / ".git").is_dir():
         print("if a sync pushed the note, it stays in the git history of the remote")
     return 0

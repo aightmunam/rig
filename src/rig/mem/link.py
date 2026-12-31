@@ -10,8 +10,8 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from rig.errors import RigError
-from rig.mem.notes import (INDEX_NAMES, Scope, below, claude_name, drop_index_lines, scope_of, shared_project,
-                           write_index)
+from rig.mem.notes import (INDEX_NAMES, Scope, below, claude_name, drop_index_lines, lost_lines, scope_of,
+                           shared_project, write_index)
 from rig.mem.state import state_dir
 
 HOME_PROJECT = "_home"
@@ -149,8 +149,11 @@ def remove_empty(folder: Path) -> None:
             os.rmdir(path)
 
 
-def link_folder(home: Path, move: Move) -> list:
-    """Link one note folder. Return the (source, target) pairs that stay where they are."""
+def link_folder(home: Path, move: Move, lost: dict) -> list:
+    """Link one note folder. Return the (source, target) pairs that stay where they are.
+
+    lost takes the other notes of the index lines that go, as in drop_index_lines.
+    """
     target, private = (projects_dir(home, side) / move.project for side in (move.side, Scope.PRIVATE))
     fresh = bool(move.files) and not os.path.lexists(target)
     apart = [(path, private / path.relative_to(move.folder)) for path in move.apart]
@@ -158,9 +161,10 @@ def link_folder(home: Path, move: Move) -> list:
     kept = conflicts(apart + rest)
     if kept:
         return kept
-    for path in move.apart:
+    leaving = [path.relative_to(move.folder) for path in move.apart]
+    for path in leaving:
         for project in (move.folder, target):
-            drop_index_lines(project / path.relative_to(move.folder), project)
+            drop_index_lines(project / path, project, lost, target, leaving)
     kept = move_files(apart) or ([] if fresh else move_files(rest))
     if kept:
         return kept
@@ -194,8 +198,9 @@ def locked(home: Path):
             yield True
 
 
-def link_all(home: Path, folders) -> tuple | None:
+def link_all(home: Path, folders, lost: dict | None = None) -> tuple | None:
     """Link each note folder that has a note. Return (kept pairs, failures), or None when another link runs."""
+    lost = {} if lost is None else lost
     if not folder_list(home).is_file():
         return [], []
     with locked(home) as mine:
@@ -204,7 +209,7 @@ def link_all(home: Path, folders) -> tuple | None:
         kept, failures = [], []
         for move in plan(home, folders):
             try:
-                kept += link_folder(home, move)
+                kept += link_folder(home, move, lost)
             except OSError as e:
                 failures.append((move.folder, e))
     return kept, failures
@@ -249,9 +254,12 @@ def link(home: Path, folders, dry_run: bool) -> int:
             private = count if move.side is Scope.PRIVATE else len(notes_in(move.apart))
             print(f"{move.project}: {count - private} shared, {private} private")
         return report_unshared(home, folders)
-    result = link_all(home, folders)
+    lost = {}
+    result = link_all(home, folders, lost)
     if result is None:
         raise busy()
+    for line in lost_lines(lost, home):
+        print(line)
     return max(report(*result), report_unshared(home, folders))
 
 

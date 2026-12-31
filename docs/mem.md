@@ -18,7 +18,7 @@ It can also keep the notes of Claude in `~/memory` and sync the shared ones with
 |---|---|
 | `rig mem search [-n N] <words>...` | Prints two ranked lists, `Memories` and `Thoughts`, with at most `N` results each (default 5). A file matches when its name or its text holds any of the words. |
 | `rig mem check` | Lists each note that names a missing `~/` path or that no `MEMORY.md` of its project lists. Lists each page of `~/thoughts/global/*/page-map.md` that was edited after its "Checked" date. It changes nothing. |
-| `rig mem scope <note> shared\|private` | Moves a note between `~/memory/shared/projects/<project>/` and `~/memory/private/projects/<project>/`. It removes the line of the note from each `MEMORY.md` of the project that the note leaves. |
+| `rig mem scope <note> shared\|private` | Moves a note between `~/memory/shared/projects/<project>/` and `~/memory/private/projects/<project>/`. It takes the note out of each `MEMORY.md` of the project that the note leaves. See [Index lines](#index-lines). |
 | `rig mem install [--check] [claude\|codex\|gemini ...]` | Adds the hooks to the config of the agent CLIs. See [Install the hooks](#install-the-hooks). |
 | `rig mem uninstall` | Removes those hooks. |
 | `rig mem link [--dry-run]` | Moves the note folders of Claude to `~/memory` and leaves links. See [Link the notes of Claude](#link-the-notes-of-claude). |
@@ -55,6 +55,23 @@ It never reads `MEMORY.md` or `README.md` as a note.
 
 A note in a subfolder of a project can be in the `MEMORY.md` of its own folder or of any folder above it, up to the project folder.
 The link in the line is the path from the folder of that `MEMORY.md`, for example `(sub/note.md)`.
+
+## Index lines
+
+When `scope` or `link` moves a note to the other side, it takes the note out of each `MEMORY.md` that the note leaves.
+A line that links only this note goes.
+A line that also links other notes, such as `- Trees: [oak](oak.md) needs sun; [elm](elm.md)`, keeps them when all of these are true:
+
+- `; ` splits the line into parts, and each part links exactly one note.
+- Each part after the first starts with its link.
+- The parts that stay do not have the file name of the note that leaves, without `.md`, as a word.
+
+`rig mem` then removes the parts of the note that leaves. It also removes the text before the first link (`Trees: `), because that text can be about any of the notes.
+The line above becomes `- [elm](elm.md)` when `oak.md` moves.
+
+Else `rig mem` cannot tell which text is about which note, so it removes the whole line.
+`scope` and `link` then print the index and the other notes of the line, and you add a line for each of them again.
+The link of a session start prints nothing. `rig mem check` lists such a note as `not in MEMORY.md`.
 
 ## Scope of a note
 
@@ -162,6 +179,7 @@ Claude then reads and writes the same notes through the link.
 - A folder with an `exclude` path stays where it is.
 - A folder with no note stays too, unless its project is in `~/memory`. Then the folder gets its link, also when it is missing. So a second `link` finishes one that stopped.
 - When the target folder exists, `link` merges the two. It adds to `MEMORY.md` the lines that the target does not have.
+- A note that goes to the private side leaves the `MEMORY.md` of its shared project. See [Index lines](#index-lines).
 - `link` never writes over a file. When two different notes have one name, it moves nothing in that folder, names both and exits with `2`. It does this on each run until you rename or merge one of them.
 - With no folder list, `link` does nothing.
 - When a folder is linked to the shared side and the folder list does not share it now, `link` names it and exits with `2`. It still links the other folders. See [Change the side of a linked project](#change-the-side-of-a-linked-project).
@@ -200,7 +218,7 @@ A changed line in the folder list does not move the notes of a project that is l
 3. Change the folder list, before `unlink` and not after it.
 4. Run `rig mem unlink`, then `rig mem link`. They run for all projects, and make the notes of step 2 private again.
 5. For each note of step 2 that is private again and must be shared, run `rig mem scope <note> shared` from `~`, with its path below `~/memory/private/projects/`.
-6. Only for a project that is now shared: its notes are still in `~/memory/private/projects/<project>/`. For each note to share, run `rig mem scope <note> shared` from `~`. `scope` removes the line of the note from the private `MEMORY.md`, so copy that line to `~/memory/shared/projects/<project>/MEMORY.md` first.
+6. Only for a project that is now shared: its notes are still in `~/memory/private/projects/<project>/`. For each note to share, run `rig mem scope <note> shared` from `~`. `scope` takes the note out of the private `MEMORY.md` (see [Index lines](#index-lines)), so first copy its line, or its part of a line, to `~/memory/shared/projects/<project>/MEMORY.md`. Copy no text of a note that stays private.
 7. Run `rig mem sync`, and turn the schedule on again.
 
 `sync` refuses while a folder that is not shared is still linked to the shared side.

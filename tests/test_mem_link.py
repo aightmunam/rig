@@ -331,7 +331,77 @@ class LinkTest(LinkTools, MemCase):
         self.assertFalse((self.moved("Developer-app") / "n.md").exists())
 
 
+class JoinedLineTest(LinkTools, MemCase):
+    """link moves a private note that shares an index line with other notes."""
+
+    def setUp(self):
+        super().setUp()
+        folder = f"private ~/.claude/projects/{self.project('Developer/app')}/memory"
+        self.folder_list(FOLDERS + f"{folder}/secret.md\n{folder}/hidden.md\n")
+        self.memory("secret.md", "s\n")
+
+    def index(self, text):
+        self.memory("MEMORY.md", text)
+
+    def target(self, text):
+        return self.write("memory/shared/projects/Developer-app/MEMORY.md", text)
+
+    def linked(self, code=0):
+        r = self.run_link("link", code=code)
+        for word in ("secret", "hidden", "hush", "mum"):
+            self.assertNotIn(word, r.stdout + r.stderr)
+        text = (self.moved("Developer-app") / "MEMORY.md").read_text()
+        for word in ("secret", "hidden", "hush", "mum"):
+            self.assertNotIn(word, text)
+        return text, r.stdout
+
+    def lost(self, names):
+        return (f"~/memory/shared/projects/Developer-app/MEMORY.md: removed a line that also linked {names}. "
+                "Add a line for each of them again\n")
+
+    def test_a_new_project_keeps_the_other_notes_of_a_line(self):
+        self.memory("hidden.md", "h\n")
+        self.index("- Trees: [s](secret.md) hush; [h](hidden.md) mum; [elm](elm.md)\n")
+        self.assertEqual(self.linked(), ("- [elm](elm.md)\n", ""))
+
+    def test_an_existing_target_keeps_the_other_notes_of_a_line(self):
+        self.target("- [a](a.md); [s](secret.md) hush\n")
+        self.index("- [s](secret.md) hush; [b](b.md)\n")
+        self.assertEqual(self.linked(), ("- [a](a.md)\n- [b](b.md)\n", ""))
+
+    def test_an_unclear_line_names_no_private_note(self):
+        self.memory("hidden.md", "h\n")
+        self.index("- [s](secret.md) hush, [h](hidden.md) mum; [elm](elm.md)\n")
+        self.assertEqual(self.linked(), ("", self.lost("elm.md")))
+
+    def test_two_copies_that_lose_one_note_name_the_index_once(self):
+        self.target("- [s](secret.md) hush, [elm](elm.md)\n")
+        self.index("- [s](secret.md) hush and [elm](elm.md)\n")
+        self.assertEqual(self.linked(), ("", self.lost("elm.md")))
+
+    def test_a_note_that_the_joined_index_links_is_not_named(self):
+        self.target("- [s](secret.md) hush, [elm](elm.md)\n")
+        self.index("- [elm](elm.md)\n")
+        self.assertEqual(self.linked(), ("- [elm](elm.md)\n", ""))
+
+    def test_the_lost_line_is_named_when_a_file_then_fails_to_move(self):
+        self.target("- [s](secret.md) hush, [elm](elm.md)\n")
+        private = self.moved("Developer-app", "private")
+        private.mkdir(parents=True)
+        private.chmod(0o500)
+        self.addCleanup(private.chmod, 0o700)
+        r = self.run_link("link", code=2)
+        self.assertEqual(r.stdout, self.lost("elm.md"))
+
+
 class StartHookTest(LinkTools, HookCase):
+    def test_start_hook_says_nothing_about_a_lost_line(self):
+        self.folder_list(FOLDERS + f"private ~/.claude/projects/{self.project('Developer/app')}/memory/secret.md\n")
+        self.memory("secret.md", "s\n")
+        self.memory("MEMORY.md", "- [s](secret.md), [elm](elm.md)\n")
+        self.assertEqual(self.start(env={"RIG_MEM_HOME": str(self.home)}), "")
+        self.assertEqual((self.folder().is_symlink(), files(self.folder())), (True, {"MEMORY.md": ""}))
+        self.assertEqual(self.errors(), [])
     def test_start_hook_works_with_a_link_of_a_folder_that_is_no_longer_shared(self):
         self.write("memory/profile.md", "I like short answers.\n")
         self.memory("n.md", "x\n")
