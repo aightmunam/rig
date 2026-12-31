@@ -35,6 +35,59 @@ class GuardCase(HookCase):
                 self.assertEqual(self.decision(tool, tool_input, **kwargs), expected)
 
 
+class DomainTest(unittest.TestCase):
+    """The rules of rig.domain.guard that need no home."""
+
+    def test_private_place_table(self):
+        from rig.domain.guard import RealRoots
+
+        roots = RealRoots("/h/memory", "/disk/private", ("/h/journal",), "/h/.claude/projects")
+        claude = "/h/.claude/projects"
+        for place, is_link, expected in (
+            ("/disk/private/a.md", False, True),
+            ("/h/journal", False, True),
+            ("/h/journal-x/a.md", False, False),
+            ("/h/memory", False, True),
+            ("/h/memory/private/a.md", False, True),
+            ("/h/memory/new/a.md", True, True),
+            ("/h/memory/shared/a.md", False, False),
+            ("/h/memory/profile.md", False, False),
+            ("/h/memory/profile.md/x", False, True),
+            (f"{claude}/-h-journal/memory", False, True),
+            (f"{claude}/-h-journal-sub/memory/a.md", False, True),
+            (f"{claude}/-h-journal/memory", True, False),
+            (f"{claude}/-h-journal/chat.jsonl", False, False),
+            (f"{claude}/-disk-private/memory/a.md", False, False),
+            (f"{claude}/-h-app/memory/a.md", False, False),
+            (claude, False, False),
+            ("/h/app/a.md", False, False),
+        ):
+            with self.subTest(place=place, is_link=is_link):
+                self.assertIs(roots.private(place, is_link), expected)
+
+    def test_path_word_table(self):
+        from rig.domain.guard import path_words
+
+        for tool, tool_input, expected in (
+            ("Bash", {"command": "cat $HOME/a.md>b.md"}, {"~/a.md", "cat ~/a.md"}),
+            ("Read", {"file_path": "b.md"}, {"b.md"}),
+            ("Read", {"file_path": "${HOME}/a b.md"}, {"~/a b.md", "~/a"}),
+            ("Read", {"file_path": 3, "other": "/x"}, set()),
+            ("Read", {"file_path": "/" + "x" * 4096}, set()),
+            ("apply_patch", {"command": "*** Add File: a.md\n+/x"}, {"a.md"}),
+        ):
+            with self.subTest(tool=tool, tool_input=str(tool_input)[:40]):
+                self.assertEqual(path_words(tool, tool_input), expected)
+
+    def test_a_denied_call_opens_no_note(self):
+        from rig.domain.guard import Allowed, Denied
+
+        self.assertEqual(Denied().reason, REASON)
+        with self.assertRaises(TypeError):
+            Denied(notes=("a.md",))
+        self.assertFalse(hasattr(Allowed(("a.md",)), "reason"))
+
+
 class DenyTest(GuardCase):
     def test_guard_denies_a_private_read_from_a_work_repo(self):
         self.write("memory/private/a.md", "made up")

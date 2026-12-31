@@ -3,78 +3,50 @@
 from __future__ import annotations
 
 import os
-import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from rig.domain.access import ACCESS, expand, private_roots
-from rig.domain.guard import PATH_FIELDS, named_paths, words_of
+from rig.domain.guard import Allowed, Denied, RealRoots, path_words, with_tilde
 from rig.domain.notes import INDEX_NAMES, Scope
 from rig.mem.access import folder_of
 from rig.mem.cli import shown
-from rig.mem.notes import below, claude_project, location, named, scope_of
+from rig.mem.notes import below, claude_project, location, scope_of
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from rig.domain.access import Folders
 
-REASON = "This path is private to other folders. Ask the user if you need it."
 NOT_OPENING = ("Write", "Edit", "NotebookEdit", "apply_patch", "Glob")
-PATH_CHARS = 4096
-HOME_VARIABLE = re.compile(r"\$\{HOME\}|\$HOME")
 
 
 def paths_of(tool: str, tool_input: dict[str, Any], cwd: str, home: Path) -> set[str]:
-    text = HOME_VARIABLE.sub("~", named_paths(tool, tool_input))
-    fields = {
-        field: HOME_VARIABLE.sub("~", value)
-        for field, value in tool_input.items()
-        if field in PATH_FIELDS and isinstance(value, str)
-    }
-    whole = text.split("\n") if tool == "apply_patch" else fields.values()
-    bases = [cwd, *([os.path.join(cwd, expand(fields["path"], home))] if "path" in fields else [])]
+    bases, folder = [cwd], tool_input.get("path")
+    if isinstance(folder, str):
+        bases.append(os.path.join(cwd, expand(with_tilde(folder), home)))
     return {
         os.path.join(base, expand(word, home))
-        for word in {*words_of(text), *whole}
-        if word and len(word) <= PATH_CHARS
+        for word in path_words(tool, tool_input)
         for base in bases
     }
 
 
-def private_test(home: Path, folders: Folders) -> Callable[[str], bool]:
-    """A function that says whether a path or its target is private.
+def real_roots(home: Path, folders: Folders) -> RealRoots:
+    private_notes, *private_folders = map(os.path.realpath, private_roots(home, folders))
+    return RealRoots(
+        os.path.realpath(home / "memory"),
+        private_notes,
+        tuple(private_folders),
+        os.path.realpath(home / ".claude" / "projects"),
+    )
 
-    It resolves the roots one time.
-    """
-    roots = tuple(map(os.path.realpath, private_roots(home, folders)))
-    memory = os.path.realpath(home / "memory")
-    projects = os.path.realpath(home / ".claude" / "projects")
 
-    def private_place(place: str) -> bool:
-        if any(os.path.commonpath((place, root)) == root for root in roots):
-            return True
-        if os.path.commonpath((place, memory)) == memory:
-            parts = os.path.relpath(place, memory).split(os.sep)
-            return parts[0] != "shared" and parts != ["profile.md"]
-        if os.path.commonpath((place, projects)) != projects:
-            return False
-        parts = os.path.relpath(place, projects).split(os.sep)
-        return (
-            parts[1:2] == ["memory"]
-            and named(parts[0], folders.private)
-            and not os.path.islink(place)
-        )
-
-    def private(path: str) -> bool:
-        try:
-            return any(
-                map(private_place, {os.path.normpath(location(path)), os.path.realpath(path)})
-            )
-        except OSError, ValueError:
-            return False
-
-    return private
+def private(path: str, roots: RealRoots) -> bool:
+    """Whether a path or its target is private."""
+    try:
+        places = {os.path.normpath(location(path)), os.path.realpath(path)}
+        return any(roots.private(place, os.path.islink(place)) for place in places)
+    except OSError, ValueError:
+        return False
 
 
 def opened_note(path: str, home: Path, folders: Folders) -> str | None:
@@ -97,17 +69,16 @@ def opened_note(path: str, home: Path, folders: Folders) -> str | None:
     return shown(real, os.path.realpath(home)) if scope is Scope.SHARED else "private"
 
 
-def guard(event: dict[str, Any], home: Path, folders: Folders) -> tuple[str, list[str]]:
-    """The reason to deny the call, or an empty string, and the notes that an allowed call opens."""
+def guard(event: dict[str, Any], home: Path, folders: Folders) -> Denied | Allowed:
     tool, tool_input, cwd = event["tool_name"], event.get("tool_input"), event["cwd"]
     if not isinstance(tool_input, dict):
-        return "", []
+        return Allowed()
     paths = paths_of(tool, tool_input, cwd, home)
-    if ACCESS[folder_of(Path(cwd), home, folders)].guard and any(
-        map(private_test(home, folders), paths)
-    ):
-        return REASON, []
+    if ACCESS[folder_of(Path(cwd), home, folders)].guard:
+        roots = real_roots(home, folders)
+        if any(private(path, roots) for path in paths):
+            return Denied()
     if tool in NOT_OPENING:
-        return "", []
+        return Allowed()
     notes = (opened_note(path, home, folders) for path in sorted(paths) if path.endswith(".md"))
-    return "", list(dict.fromkeys(note for note in notes if note))
+    return Allowed(tuple(dict.fromkeys(note for note in notes if note)))

@@ -79,7 +79,7 @@ The modules of `src/rig/`, in import order:
 7. `domain/access.py`: `Folders` and the parse of the folder list, `Folder`, the strictest scope of the places of a note, and `ACCESS`, the notes that each kind of folder sees.
 8. `domain/recall.py`: the words of a prompt that find a note, and the text that shows the notes.
 9. `domain/index.py`: the links of an index such as MEMORY.md, and which parts of a line stay.
-10. `domain/guard.py`: the words of a tool call that can name a path.
+10. `domain/guard.py`: the words of a tool call that can name a path, `RealRoots` with the rule which path is private, and the answer `Denied` or `Allowed`.
 11. `args.py`: the arguments of each command, and the checks of a lane name and a run name.
 12. `config.py`: the `rig.toml` parsers, `load_config`, `expand`, and the verify and cache roots.
 13. `checkout.py`: `Checkout`, `resolve_checkout`, and the lane name of a checkout.

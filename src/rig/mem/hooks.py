@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from rig.domain.access import ACCESS
+from rig.domain.guard import Denied
 from rig.domain.notes import claude_name
 from rig.domain.recall import recall_text
 from rig.mem.access import folder_of, mem_home, read_folders
@@ -130,10 +131,12 @@ def compact(call: Call) -> str:
 
 
 def check_call(call: Call) -> dict[str, str]:
-    reason, opened = guard(call.payload, call.home, call.folders)
-    if opened:
-        call.log.update(event="opened", notes=opened)
-    return {"permissionDecision": "deny", "permissionDecisionReason": reason} if reason else {}
+    answer = guard(call.payload, call.home, call.folders)
+    if isinstance(answer, Denied):
+        return {"permissionDecision": "deny", "permissionDecisionReason": answer.reason}
+    if answer.notes:
+        call.log.update(event="opened", notes=answer.notes)
+    return {}
 
 
 def link_new_notes(home: Path, folders: Folders) -> None:
