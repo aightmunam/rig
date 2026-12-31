@@ -53,7 +53,18 @@ MAX_PORT = 65535
 
 
 def _need[T](value: object, kind: type[T], key: str, what: str) -> T:
-    if not isinstance(value, kind) or isinstance(value, bool) and kind is int:
+    if not isinstance(value, kind):
+        raise ConfigError(
+            f"rig.toml: {key} must be {what}, got {value!r}", f"write {key} as {what}"
+        )
+    return value
+
+
+def _int(value: object, key: str, low: int, high: int | None = None) -> int:
+    if type(value) is not int or value < low or high is not None and value > high:
+        what = (
+            f"an integer of {low} or more" if high is None else f"an integer from {low} to {high}"
+        )
         raise ConfigError(
             f"rig.toml: {key} must be {what}, got {value!r}", f"write {key} as {what}"
         )
@@ -146,7 +157,7 @@ def _ready(value: object) -> tuple[tuple[Probe, ...], int]:
         return tuple(_probe(v, f"ready[{i}]") for i, v in enumerate(value)), READY_TIMEOUT
     t = _need(value, dict, "ready", "a table or an array of tables")
     probe = _probe(t, "ready", PROBE_KEYS | {"timeout"})
-    return (probe,), _need(t.get("timeout", READY_TIMEOUT), int, "ready.timeout", "an integer")
+    return (probe,), _int(t.get("timeout", READY_TIMEOUT), "ready.timeout", 0)
 
 
 def _env(value: object, key: str) -> dict[str, str]:
@@ -185,16 +196,7 @@ def _deps(value: object) -> Deps:
 
 def _ports(value: object) -> dict[str, int]:
     t = _need(value, dict, "ports", "a table of name = port")
-    return {k: _need(v, int, f"ports.{k}", "an integer") for k, v in t.items()}
-
-
-def _max_runs(value: object) -> int:
-    if type(value) is not int or value < 1:
-        raise ConfigError(
-            f"rig.toml: max_runs must be at least 1, got {value!r}",
-            "write max_runs as an integer of 1 or more",
-        )
-    return value
+    return {k: _int(v, f"ports.{k}", 1, MAX_PORT) for k, v in t.items()}
 
 
 def _list(value: object, key: str) -> list[Any]:
@@ -279,14 +281,12 @@ def _config(skill_dir: Path, data: dict[str, Any]) -> Config:
         publish=optional_step["publish"],
         queues=optional_step["queues"],
         settle_queues=_str_list(t.get("settle_queues", []), "settle_queues"),
-        settle_timeout=_need(
-            t.get("settle_timeout", SETTLE_TIMEOUT_DEFAULT), int, "settle_timeout", "an integer"
-        ),
+        settle_timeout=_int(t.get("settle_timeout", SETTLE_TIMEOUT_DEFAULT), "settle_timeout", 0),
         call_header_cmd=_argv(call["header_cmd"], "call.header_cmd")
         if "header_cmd" in call
         else None,
         deps=_deps(t["deps"]) if "deps" in t else None,
-        max_runs=_max_runs(t.get("max_runs", MAX_RUNS_DEFAULT)),
+        max_runs=_int(t.get("max_runs", MAX_RUNS_DEFAULT), "max_runs", 1),
     )
 
 

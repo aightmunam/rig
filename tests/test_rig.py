@@ -719,6 +719,16 @@ class RigTest(unittest.TestCase):
                 self.TOOL + 'doctor = [{ name = "h", host_cmd = [], contains = "x" }]\n',
                 "doctor[0].host_cmd must hold a command",
             ),
+            ("negative ready", full(ready, "timeout = -5 }\ndoctor"), "ready.timeout must be"),
+            ("negative settle", demo + "settle_timeout = -3\n", "settle_timeout must be"),
+            *(
+                (
+                    f"port {port} with max_runs {runs}",
+                    self.TOOL.replace("18998", port) + f"max_runs = {runs}\n",
+                    f"ports.db must be an integer from 1 to 65535, got {port}",
+                )
+                for port, runs in (("-5", 1), ("0", 1), ("0", 4), ("70000", 1))
+            ),
             ("ready type", demo + "ready = 5\n", "a table or an array of tables"),
             (
                 "two probe kinds",
@@ -745,7 +755,7 @@ class RigTest(unittest.TestCase):
             ("mode", full('default_mode = "real"', 'default_mode = "nope"'), "default_mode"),
             ("same port", full("db = 18998", "db = 18999"), "18999"),
             ("settle", demo + 'settle_queues = ["demo.created"]\n', "settle_queues"),
-            ("no runs", demo + "max_runs = 0\n", "max_runs must be at least 1"),
+            ("no runs", demo + "max_runs = 0\n", "max_runs must be an integer of 1 or more"),
             (
                 "port overflow",
                 demo.replace("18999", "65000") + "max_runs = 2\n",

@@ -24,7 +24,7 @@ All keys are optional.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `ports` | table of name to integer | `{}` | The ports of the run. |
+| `ports` | table of name to integer, `1` to `65535` | `{}` | The ports of the run. |
 | `app` | step | none | The app process. `up` starts it and `cleanup` stops it. Without it and without a mode `app`, `up` runs compose and setup, then waits on the ready probes. |
 | `base_url` | string | `"http://127.0.0.1:{port.app}"` when `ports` has `app`, else none | The base URL of the app. It is the `{base}` placeholder. |
 | `venv` | string | none | The Python venv, as a path relative to the checkout. The value `"poetry"` asks `poetry env info -p` for the path. |
@@ -40,7 +40,7 @@ All keys are optional.
 | `publish` | step | none | The step of `rig publish`. |
 | `queues` | step | none | The step of `rig queues` and `rig wait-settle`. |
 | `settle_queues` | list of strings | `[]` | The queues that `rig wait-settle` waits for. The command fails when the list is empty. |
-| `settle_timeout` | integer | `10` | The seconds that `rig wait-settle` waits. |
+| `settle_timeout` | integer, `0` or more | `10` | The seconds that `rig wait-settle` waits. |
 | `call` | table | none | `call.header_cmd`: a command whose output lines are `Name: value` headers for `rig call` and the probes. |
 | `deps` | table | none | See [Dependencies](#dependencies). |
 | `max_runs` | integer, `1` or more | `4` | The number of lanes that can be up at once. See [lanes.md](lanes.md). |
