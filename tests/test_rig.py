@@ -3477,6 +3477,10 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
                 self.assertEqual(headers["Set-Cookie"], "<masked>, <masked>")
                 self.assertEqual(headers["Link"], "<a>; rel=first, <b>; rel=last")
 
+    def test_run_checked_replaces_invalid_utf8(self):
+        r = process.run_checked(["sh", "-c", r"printf '\377ok'"], "demo step", "fix it")
+        self.assertEqual(r.stdout, "\ufffdok")
+
     def test_run_checked_raises_with_output_tail(self):
         with self.assertRaises(errors.RigError) as caught:
             process.run_checked(["sh", "-c", "printf '%3000s' x; exit 3"], "demo step", "fix it")

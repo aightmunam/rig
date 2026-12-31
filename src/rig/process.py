@@ -44,7 +44,14 @@ def run_checked(
     timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
     r = subprocess.run(
-        argv, capture_output=True, text=True, cwd=cwd, env=env, timeout=timeout, check=False
+        argv,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        cwd=cwd,
+        env=env,
+        timeout=timeout,
+        check=False,
     )
     if r.returncode != 0:
         raise RigError(exit_text(what, r), fix)
