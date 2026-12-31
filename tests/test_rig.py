@@ -3172,28 +3172,20 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         log = self.state_file.parent / "deps.check.log"
         self.assertEqual(log.read_text(), f"b {evidence}\n")
 
-    def test_launch_plan_lines_match_dry_run(self):
+    def test_dry_run_json_lists_the_launch_commands(self):
         tree = self.run_checkout()
         r = run_rig("up", "--dry-run", "--json", "--run", "r1", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        cfg = config.load_config(self.tmp / "verify" / "demo")
-        with mock.patch.dict(os.environ, self.env):
-            lane = lanes.Lane("demo", "main")
-            state = run_domain.ServerRun(
-                phase=run_domain.Phase.STARTING,
-                repo="demo",
-                tree=str(tree),
-                branch="main",
-                head="abc1234",
-                mode=cfg.default_mode,
-                ports=slots_domain.slot_ports(cfg, 0),
-                base="",
-                evidence=str(lane.evidence_dir / "r1"),
-                started="",
-            )
-            plan = run_commands.launch(cfg, checkout.resolve_checkout(tree, None), lane, state)
-        self.assertEqual(plan.lines(), json.loads(r.stdout)["commands"])
-        self.assertTrue(plan.lines()[0].startswith("compose:"))
+        skill = self.tmp / "verify" / "demo"
+        compose = (
+            f"compose: {self.env['RIG_DOCKER']} compose -p verify-demo -f {skill}/compose.yaml "
+            "up -d --wait --wait-timeout 10"
+        )
+        app = (
+            f"http: cd {self.tmp}/cache/demo/run && python3 {skill}/serve.py "
+            f"--bind 127.0.0.1 {APP_PORT}"
+        )
+        self.assertEqual(json.loads(r.stdout)["commands"], [compose, app])
 
     def test_up_names_step_that_does_not_start(self):
         tree = self.run_checkout('setup = [ { name = "gone", cmd = ["/nonexistent/bin/tool"] } ]\n')
