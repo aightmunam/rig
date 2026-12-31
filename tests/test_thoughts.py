@@ -922,6 +922,28 @@ class ThoughtsTest(unittest.TestCase):
             (str(self.tmp / "thoughts/repos/code/shared"), False, True),
         )
 
+    def test_init_in_submodule_targets_its_own_checkout(self):
+        code, lib = self.checkout("super"), self.checkout("lib")
+        git(code, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "lib")
+        tree = self.tmp / "lib-wt"
+        git(code / "lib", "worktree", "add", "-q", str(tree))
+        link = code / "lib/thoughts/shared"
+        for cwd in (code / "lib", tree):
+            with self.subTest(cwd=cwd.name):
+                self.init(cwd)
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(os.readlink(link), str(self.tmp / "thoughts/repos/lib/shared"))
+                shutil.rmtree(code / "lib/thoughts")
+
+    def test_init_refuses_worktree_of_bare_repo(self):
+        remote = Remote(self.tmp / "git")
+        tree = self.tmp / "wt"
+        git(remote.bare, "worktree", "add", "-q", str(tree), "-b", "feature")
+        r = self.thoughts("init", cwd=tree)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("has no main checkout", r.stderr)
+        self.assertFalse((remote.root / "thoughts").exists())
+
     def test_init_dry_run_writes_nothing(self):
         code = self.checkout()
         central = self.tmp / "thoughts"

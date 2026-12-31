@@ -21,6 +21,7 @@ It moves the loose files of a real `thoughts/` folder into `~/thoughts/repos/<re
 It moves the files of real `shared`, `global` and `<user>` folders into their targets, then makes the links.
 Other subfolders of `thoughts/` stay in place.
 It stops when the thoughts repo is not the top of a git clone.
+It stops in a worktree of a bare repo, because a bare repo has no main checkout.
 Run `init` again at any time. It gives the same tree.
 `init --dry-run` prints the actions and changes nothing.
 

@@ -630,8 +630,18 @@ def git_out(cwd: Path, *args: str) -> str:
 
 
 def main_checkout(cwd: Path) -> tuple[Path, Path]:
-    common = Path(git_out(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-    return common.parent, common
+    git_dir, common = git_out(
+        cwd, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"
+    ).splitlines()
+    if git_dir == common:
+        return Path(git_out(cwd, "rev-parse", "--show-toplevel")), Path(common)
+    # For a submodule, the first entry is the git dir. git reads the checkout from its config.
+    first = git_out(cwd, "worktree", "list", "--porcelain").splitlines()[0]
+    try:
+        top = git_out(Path(first.removeprefix("worktree ")), "rev-parse", "--show-toplevel")
+    except GitError as e:
+        raise GitError(f"{common} has no main checkout: {e}") from None
+    return Path(top), Path(common)
 
 
 def lines_of(path: Path) -> list[str]:
