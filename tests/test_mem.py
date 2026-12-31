@@ -1154,7 +1154,6 @@ class TellingLineTest(MemCase):
 
     def test_each_index_of_the_project_is_named(self):
         self.write(f"{self.PROJECT}/other/MEMORY.md", "keep\n- [[oak]]\n")
-        shutil.copytree(self.home / self.PROJECT / "other", self.home / "kept")
         index = self.home / self.PROJECT / "other/MEMORY.md"
         self.write(f"{self.PROJECT}/oak.md", "x\n")
         self.write(f"{self.PROJECT}/MEMORY.md", "- [[oak]]\n")

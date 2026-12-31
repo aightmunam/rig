@@ -34,7 +34,7 @@ def claude_name(path: Path | str) -> str:
     """The name of the Claude note folder of a path, by the rule of Claude."""
     text = str(path)
     if not text.isascii():
-        import unicodedata  # half a millisecond that a hook on a plain path does not need
+        import unicodedata
 
         text = unicodedata.normalize("NFC", text)
     # Claude counts UTF-16 units, so a character above U+FFFF is two.

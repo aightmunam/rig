@@ -549,10 +549,18 @@ class StatusTest(HookCase):
         self.note("one")
         env = {**os.environ, "HOME": str(self.home), "PYTHONPATH": str(ROOT / "src")}
         env |= {"RIG_MEM_HOME": str(self.home), "RIG_MEM_OFF": ""}
-        for word, needed in (("start", link), ("guard", guard), ("prompt", recall)):
+        slow = {"unicodedata", "urllib.parse"}
+        for word, needed in (
+            ("start", link),
+            ("guard", guard),
+            ("prompt", recall),
+            ("start", link | index),
+        ):
+            if index <= needed:
+                self.memory("new.md", "x\n")
             payload = {"session_id": "s1", "cwd": str(self.cwd), "hook_event_name": word}
             payload |= {"source": "startup", "prompt": ASK, "tool_name": "Read", "tool_input": {}}
-            with self.subTest(word):
+            with self.subTest(word, needed=sorted(needed)):
                 r = subprocess.run(
                     [sys.executable, "-c", code, word, "--cli", "claude"],
                     check=True,
@@ -562,7 +570,7 @@ class StatusTest(HookCase):
                     text=True,
                 )
                 loaded = set(r.stderr.split())
-                self.assertEqual(loaded & (guard | recall | link | index | run), needed)
+                self.assertEqual(loaded & (guard | recall | link | index | run | slow), needed)
 
     def test_status_of_a_new_home(self):
         (self.home / "memory/private/folders.txt").unlink()

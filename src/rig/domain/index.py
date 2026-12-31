@@ -1,4 +1,6 @@
-"""The links of an index file such as MEMORY.md, and the parts of a line that stay."""
+"""The links of an index file such as MEMORY.md, the parts of a line that stay, and the lines
+that can still tell about a note that left.
+"""
 
 from __future__ import annotations
 
@@ -101,14 +103,14 @@ def indented_below(lines: list[bytes], taken: Collection[int]) -> set[bytes]:
 
 def comparable(text: str) -> str:
     """A text in one Unicode form and one case."""
-    from unicodedata import normalize  # a hook that reads no index does not need it
+    from unicodedata import normalize
 
     return normalize("NFC", normalize("NFC", text).casefold())
 
 
 def written_forms(line: bytes) -> list[str]:
     """A line as written, without its percent codes, and both without Markdown escapes."""
-    from urllib.parse import unquote  # slow to import, and each hook loads this module
+    from urllib.parse import unquote
 
     text = line.decode(errors="surrogateescape")
     return [

@@ -78,7 +78,7 @@ The modules of `src/rig/`, in import order:
 6. `domain/notes.py`: `Note`, `Scope`, the project names, and the parse of a note.
 7. `domain/access.py`: `Folders`, the parse and the `ListState` of the folder list, `Folder`, the strictest scope of the places of a note, and `ACCESS`, the notes that each kind of folder sees.
 8. `domain/recall.py`: the words of a prompt that find a note, the order and cutoff of the notes, and the text that shows the notes.
-9. `domain/index.py`: the links of an index such as MEMORY.md, and which parts of a line stay.
+9. `domain/index.py`: the links of an index such as MEMORY.md, which parts of a line stay, and which lines can still tell about a note that left.
 10. `domain/guard.py`: the words of a tool call that can name a path, `RealRoots` with the rule which path is private, and the answer `Denied` or `Allowed`.
 11. `domain/link.py`: `Move` (`SharedMove` or `PrivateMove`), and the result `Linked` or `LinkBusy`.
 12. `domain/sync.py`: the rule which paths of ~/memory a push may carry.
