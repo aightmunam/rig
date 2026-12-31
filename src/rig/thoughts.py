@@ -761,9 +761,11 @@ def plan_init(s: Settings, checkout: Path, common: Path) -> list[Action]:
     return actions
 
 
-def apply(a: Action) -> None:
+def apply(s: Settings, a: Action) -> None:
     path = Path(a.path)
-    if a.kind in ("link", "relink"):
+    if a.kind in ("absorb", "conflict"):
+        move_file(s, path, Path(a.detail))
+    elif a.kind in ("link", "relink"):
         Path(a.detail).mkdir(parents=True, exist_ok=True)
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.is_symlink():
@@ -784,20 +786,6 @@ def apply(a: Action) -> None:
         path.write_text(text + ("" if text.endswith("\n") or not text else "\n") + a.detail + "\n")
 
 
-def run_actions(actions: list[Action], dry_run: bool, do: Callable[[Action], None]) -> list[Action]:
-    if not dry_run:
-        for a in actions:
-            do(a)
-    return actions
-
-
-def apply_init(s: Settings, a: Action) -> None:
-    if a.kind in ("absorb", "conflict"):
-        move_file(s, Path(a.path), Path(a.detail))
-    else:
-        apply(a)
-
-
 def require_work_tree(repo: Path) -> None:
     top = Path(git_out(repo, "rev-parse", "--show-toplevel"))
     if top.resolve() != repo.resolve() or not (repo / ".git").is_dir():
@@ -807,7 +795,11 @@ def require_work_tree(repo: Path) -> None:
 def init(s: Settings, cwd: Path, dry_run: bool) -> list[Action]:
     require_work_tree(s.repo)
     checkout, common = main_checkout(cwd)
-    return run_actions(plan_init(s, checkout, common), dry_run, lambda a: apply_init(s, a))
+    actions = plan_init(s, checkout, common)
+    if not dry_run:
+        for a in actions:
+            apply(s, a)
+    return actions
 
 
 def checkout_checks(s: Settings, cwd: Path) -> list[Check]:
