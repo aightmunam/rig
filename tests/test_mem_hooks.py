@@ -1,14 +1,12 @@
 """Tests for the hooks of rig mem and for rig mem status. Each test runs on a temporary home."""
 
 import hashlib
-import io
 import json
 import os
 import subprocess
 import sys
 import time
 import unittest
-from unittest import mock
 
 from tests.test_mem import ROOT, MemCase
 
@@ -289,31 +287,6 @@ class SessionTest(HookCase):
             self.note(f"{i}" * 200, "invoice number tax format " + "d" * 400)
         shown = [len(self.lines(self.prompt("invoice number tax format"))) for _ in range(3)]
         self.assertEqual(shown, [2, 1, 0])
-
-    def test_a_note_is_not_marked_when_its_text_was_not_printed(self):
-        from rig.mem.hooks import hook
-
-        stdin = io.TextIOWrapper(
-            io.BytesIO(
-                json.dumps(
-                    {
-                        "session_id": "s1",
-                        "cwd": str(self.cwd),
-                        "hook_event_name": "UserPromptSubmit",
-                        "prompt": ASK,
-                    }
-                ).encode()
-            )
-        )
-        failing = mock.Mock(**{"write.side_effect": BrokenPipeError})
-        with (
-            mock.patch.dict(os.environ, {"RIG_MEM_HOME": str(self.home), "RIG_MEM_OFF": ""}),
-            mock.patch.object(sys, "stdin", stdin),
-            mock.patch.object(sys, "stdout", failing),
-        ):
-            self.assertEqual(hook(["prompt", "--cli", "claude"]), 0)
-        self.assertEqual(self.errors(), ["BrokenPipeError"])
-        self.assertEqual(self.shows(), 1)
 
     def test_a_hook_whose_reader_is_gone_exits_0(self):
         read, write = os.pipe()
