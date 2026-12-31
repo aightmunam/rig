@@ -15,7 +15,9 @@ class ConfigError(RigError):
 
 
 class StartFailed(RigError):
-    def __init__(self, msg: str, fix: str, step: str, exit_code: int | None = None, log: Path | None = None):
+    def __init__(
+        self, msg: str, fix: str, step: str, exit_code: int | None = None, log: Path | None = None
+    ):
         super().__init__(msg, fix)
         self.step = step
         self.exit_code = exit_code

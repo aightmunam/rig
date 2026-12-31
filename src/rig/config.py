@@ -101,7 +101,9 @@ class Config:
 
 def _need[T](value: object, kind: type[T], key: str, what: str) -> T:
     if not isinstance(value, kind) or isinstance(value, bool) and kind is int:
-        raise ConfigError(f"rig.toml: {key} must be {what}, got {value!r}", f"write {key} as {what}")
+        raise ConfigError(
+            f"rig.toml: {key} must be {what}, got {value!r}", f"write {key} as {what}"
+        )
     return value
 
 
@@ -194,7 +196,12 @@ class LogProbe:
 
 
 Probe = UrlProbe | CmdProbe | HostCmdProbe | LogProbe
-PROBE_KINDS: dict[str, Callable[[str, Any, str], Probe]] = {"url": UrlProbe, "cmd": CmdProbe, "host_cmd": HostCmdProbe, "log": LogProbe}
+PROBE_KINDS: dict[str, Callable[[str, Any, str], Probe]] = {
+    "url": UrlProbe,
+    "cmd": CmdProbe,
+    "host_cmd": HostCmdProbe,
+    "log": LogProbe,
+}
 LIST_KINDS = {"cmd", "host_cmd"}
 LOG_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
 
@@ -205,13 +212,21 @@ def _probe(value: object, where: str, keys: set[str] = PROBE_KEYS) -> Probe:
     if len(kinds) != 1:
         *rest, last = PROBE_KINDS
         names = f"{', '.join(rest)} and {last}"
-        raise ConfigError(f"rig.toml: {where} needs exactly one of {names}", f"keep one of {names} in {where}")
+        raise ConfigError(
+            f"rig.toml: {where} needs exactly one of {names}", f"keep one of {names} in {where}"
+        )
     name = _need(_get(t, "name", f"{where}.name"), str, f"{where}.name", "a string")
     kind = kinds[0]
-    target: str | tuple[str, ...] = _str_list(t[kind], f"{where}.{kind}") if kind in LIST_KINDS else _need(t[kind], str, f"{where}.{kind}", "a string")
+    target: str | tuple[str, ...] = (
+        _str_list(t[kind], f"{where}.{kind}")
+        if kind in LIST_KINDS
+        else _need(t[kind], str, f"{where}.{kind}", "a string")
+    )
     if kind == "log" and not LOG_NAME.fullmatch(str(target)):
-        raise ConfigError(f"rig.toml: {where}.log must be a file name in the run dir, got {target!r}",
-                          f"write {where}.log as a file name in the run dir, for example app.log")
+        raise ConfigError(
+            f"rig.toml: {where}.log must be a file name in the run dir, got {target!r}",
+            f"write {where}.log as a file name in the run dir, for example app.log",
+        )
     contains = _need(_get(t, "contains", f"{where}.contains"), str, f"{where}.contains", "a string")
     return PROBE_KINDS[kind](name, target, contains)
 
@@ -234,7 +249,10 @@ def _env(value: object, key: str) -> dict[str, str]:
 
 def _mode_env(value: object, key: str) -> dict[str, str | None]:
     t = _need(value, dict, key, "a table of NAME = value, or NAME = false to remove NAME")
-    return {k: None if v is False else _need(v, str, f"{key}.{k}", "a string or false") for k, v in t.items()}
+    return {
+        k: None if v is False else _need(v, str, f"{key}.{k}", "a string or false")
+        for k, v in t.items()
+    }
 
 
 def _mode(name: str, value: object) -> Mode:
@@ -250,7 +268,12 @@ def _mode(name: str, value: object) -> Mode:
 def _deps(value: object) -> Deps:
     t = _table(value, "deps", {"check", "sync", "cwd"})
     cwd = _need(t.get("cwd", "{tree}"), str, "deps.cwd", "a string")
-    return Deps(*(Step(f"deps.{k}", _str_list(_get(t, k, f"deps.{k}"), f"deps.{k}"), cwd) for k in ("check", "sync")))
+    return Deps(
+        *(
+            Step(f"deps.{k}", _str_list(_get(t, k, f"deps.{k}"), f"deps.{k}"), cwd)
+            for k in ("check", "sync")
+        )
+    )
 
 
 def _ports(value: object) -> dict[str, int]:
@@ -260,7 +283,10 @@ def _ports(value: object) -> dict[str, int]:
 
 def _max_runs(value: object) -> int:
     if type(value) is not int or value < 1:
-        raise ConfigError(f"rig.toml: max_runs must be at least 1, got {value!r}", "write max_runs as an integer of 1 or more")
+        raise ConfigError(
+            f"rig.toml: max_runs must be at least 1, got {value!r}",
+            "write max_runs as an integer of 1 or more",
+        )
     return value
 
 
@@ -269,8 +295,25 @@ def _list(value: object, key: str) -> list[Any]:
 
 
 TOP_KEYS = {
-    "venv", "ports", "base_url", "compose", "env", "setup", "app", "ready", "doctor", "modes",
-    "default_mode", "openapi", "db", "publish", "queues", "settle_queues", "settle_timeout", "call", "deps",
+    "venv",
+    "ports",
+    "base_url",
+    "compose",
+    "env",
+    "setup",
+    "app",
+    "ready",
+    "doctor",
+    "modes",
+    "default_mode",
+    "openapi",
+    "db",
+    "publish",
+    "queues",
+    "settle_queues",
+    "settle_timeout",
+    "call",
+    "deps",
     "max_runs",
 }
 DEFAULT_MODE = "default"
@@ -279,7 +322,9 @@ DEFAULT_MODE = "default"
 def _compose(t: dict[str, Any]) -> tuple[str | None, str | None, tuple[str, ...]]:
     compose = _table(t.get("compose", {}), "compose", {"project", "file", "services"})
     if compose and not {"project", "file"} <= set(compose):
-        raise ConfigError("rig.toml: compose needs project and file", "add compose.project and compose.file")
+        raise ConfigError(
+            "rig.toml: compose needs project and file", "add compose.project and compose.file"
+        )
     return (
         _need(compose["project"], str, "compose.project", "a string") if compose else None,
         _need(compose["file"], str, "compose.file", "a string") if compose else None,
@@ -290,7 +335,10 @@ def _compose(t: dict[str, Any]) -> tuple[str | None, str | None, tuple[str, ...]
 def _config(skill_dir: Path, data: dict[str, Any]) -> Config:
     t = _table(data, "rig.toml", TOP_KEYS)
     compose_project, compose_file, compose_services = _compose(t)
-    modes = {k: _mode(k, v) for k, v in _need(t.get("modes", {}), dict, "modes", "a table of mode tables").items()}
+    modes = {
+        k: _mode(k, v)
+        for k, v in _need(t.get("modes", {}), dict, "modes", "a table of mode tables").items()
+    }
     call = _table(t.get("call", {}), "call", {"header_cmd"})
     optional_step = {k: _step(t[k], k) if k in t else None for k in ("db", "publish", "queues")}
     ready, ready_timeout = _ready(t.get("ready", []))
@@ -301,16 +349,22 @@ def _config(skill_dir: Path, data: dict[str, Any]) -> Config:
         skill_dir=skill_dir,
         venv=_need(t["venv"], str, "venv", "a string") if "venv" in t else None,
         ports=ports,
-        base_url=_need(t["base_url"], str, "base_url", "a string") if "base_url" in t else default_base,
+        base_url=_need(t["base_url"], str, "base_url", "a string")
+        if "base_url" in t
+        else default_base,
         compose_project=compose_project,
         compose_file=compose_file,
         compose_services=compose_services,
         env=_env(t.get("env", {}), "env"),
-        setup=tuple(_step(v, f"setup[{i}]") for i, v in enumerate(_list(t.get("setup", []), "setup"))),
+        setup=tuple(
+            _step(v, f"setup[{i}]") for i, v in enumerate(_list(t.get("setup", []), "setup"))
+        ),
         app=_step(t["app"], "app") if "app" in t else None,
         ready=ready,
         ready_timeout=ready_timeout,
-        doctor=tuple(_probe(v, f"doctor[{i}]") for i, v in enumerate(_list(t.get("doctor", []), "doctor"))),
+        doctor=tuple(
+            _probe(v, f"doctor[{i}]") for i, v in enumerate(_list(t.get("doctor", []), "doctor"))
+        ),
         modes=modes or {DEFAULT_MODE: Mode(DEFAULT_MODE, {}, None)},
         default_mode=_need(t.get("default_mode", DEFAULT_MODE), str, "default_mode", "a string"),
         openapi=_need(t.get("openapi", "/openapi.json"), str, "openapi", "a string"),
@@ -318,8 +372,12 @@ def _config(skill_dir: Path, data: dict[str, Any]) -> Config:
         publish=optional_step["publish"],
         queues=optional_step["queues"],
         settle_queues=_str_list(t.get("settle_queues", []), "settle_queues"),
-        settle_timeout=_need(t.get("settle_timeout", SETTLE_TIMEOUT_DEFAULT), int, "settle_timeout", "an integer"),
-        call_header_cmd=_str_list(call["header_cmd"], "call.header_cmd") if "header_cmd" in call else None,
+        settle_timeout=_need(
+            t.get("settle_timeout", SETTLE_TIMEOUT_DEFAULT), int, "settle_timeout", "an integer"
+        ),
+        call_header_cmd=_str_list(call["header_cmd"], "call.header_cmd")
+        if "header_cmd" in call
+        else None,
         deps=_deps(t["deps"]) if "deps" in t else None,
         max_runs=_max_runs(t.get("max_runs", MAX_RUNS_DEFAULT)),
     )
@@ -343,7 +401,9 @@ def expand(template: str, ctx: dict[str, str]) -> str:
         name = match.group(1)
         if name not in ctx:
             known = ", ".join("{" + k + "}" for k in sorted(ctx))
-            raise ConfigError(f"unknown placeholder {{{name}}} in {template!r}", f"use one of: {known}")
+            raise ConfigError(
+                f"unknown placeholder {{{name}}} in {template!r}", f"use one of: {known}"
+            )
         return ctx[name]
 
     return PLACEHOLDER.sub(value, template)

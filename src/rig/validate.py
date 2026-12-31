@@ -24,8 +24,20 @@ def _probe_templates(probe: Probe, key: str) -> list[tuple[str, str]]:
     return [(f"{key}.{k}", t) for k, t in probe.templates()]
 
 
-NOT_TEMPLATES = {"repo", "skill_dir", "venv", "ports", "compose_project", "compose_services", "ready_timeout",
-                 "default_mode", "settle_queues", "settle_timeout", "deps", "max_runs"}
+NOT_TEMPLATES = {
+    "repo",
+    "skill_dir",
+    "venv",
+    "ports",
+    "compose_project",
+    "compose_services",
+    "ready_timeout",
+    "default_mode",
+    "settle_queues",
+    "settle_timeout",
+    "deps",
+    "max_runs",
+}
 TOML_KEYS = {"compose_file": "compose.file", "call_header_cmd": "call.header_cmd"}
 
 
@@ -76,13 +88,18 @@ PG_URL = re.compile(r"postgres(?:ql)?://[^\s\"']+", re.IGNORECASE)
 
 
 def libpq_extra_hosts(text: str) -> list[str]:
-    """The hosts that libpq also tries: the 2nd and later hosts of the list, and host= or hostaddr= in the query."""
+    """The hosts that libpq also tries.
+
+    They are the 2nd and later hosts of the list, and host= or hostaddr= in the query.
+    """
     hosts = []
     for url in PG_URL.findall(text):
         rest = url.split("://", 1)[1]
         authority = re.split(r"[/?#]", rest, maxsplit=1)[0].rsplit("@", 1)[-1]
         for item in authority.split(",")[1:]:
-            hosts.append(item[1:item.find("]")] if item.startswith("[") else item.rsplit(":", 1)[0])
+            hosts.append(
+                item[1 : item.find("]")] if item.startswith("[") else item.rsplit(":", 1)[0]
+            )
         query = rest.split("?", 1)[1].split("#", 1)[0] if "?" in rest else ""
         for key, value in urllib.parse.parse_qsl(query):
             if key in ("host", "hostaddr"):
@@ -95,31 +112,52 @@ def check_config(cfg: Config, checkout: Checkout, lane: Lane, prepared: bool = T
         subs = placeholders(cfg, checkout, lane, venv=prepared or cfg.deps is None)
     except ConfigError as e:
         return [f"{e.msg} ({e.fix})"]
-    return (port_clashes(cfg) + cross_key_problems(cfg) + deps_template_problems(cfg, subs)
-            + template_problems(cfg, subs) + slot_problems(cfg))
+    return (
+        port_clashes(cfg)
+        + cross_key_problems(cfg)
+        + deps_template_problems(cfg, subs)
+        + template_problems(cfg, subs)
+        + slot_problems(cfg)
+    )
 
 
 def port_clashes(cfg: Config) -> list[str]:
     ports = list(cfg.ports.values())
-    return [f"ports: {port} is used by {', '.join(k for k, v in cfg.ports.items() if v == port)}"
-            for port in sorted({v for v in ports if ports.count(v) > 1})]
+    return [
+        f"ports: {port} is used by {', '.join(k for k, v in cfg.ports.items() if v == port)}"
+        for port in sorted({v for v in ports if ports.count(v) > 1})
+    ]
 
 
 def cross_key_problems(cfg: Config) -> list[str]:
     problems = []
     if cfg.settle_queues and cfg.queues is None:
-        problems.append(f"settle_queues: {', '.join(cfg.settle_queues)} needs a queues step to read them")
+        problems.append(
+            f"settle_queues: {', '.join(cfg.settle_queues)} needs a queues step to read them"
+        )
     if cfg.default_mode not in cfg.modes:
-        problems.append(f"default_mode: {cfg.default_mode} is not in modes ({', '.join(cfg.modes)})")
+        problems.append(
+            f"default_mode: {cfg.default_mode} is not in modes ({', '.join(cfg.modes)})"
+        )
     apps = [cfg.app, *(m.app for m in cfg.modes.values() if m.app)]
     if not cfg.ready and any(app_shape(app, cfg.ports) is AppShape.WORKER for app in apps):
-        problems.append("ready: an app without ports.app needs a ready probe, for example a log probe")
+        problems.append(
+            "ready: an app without ports.app needs a ready probe, for example a log probe"
+        )
     kinds = (("ready", cfg.ready), ("doctor", cfg.doctor))
     if any((mode.app or cfg.app) is None for mode in cfg.modes.values()):
-        problems += [f"{kind}: probe {p.name} reads app.log, and no app runs (add app to rig.toml)"
-                     for kind, probes in kinds for p in probes if isinstance(p, LogProbe) and p.log == "app.log"]
-    return problems + [f"{kind}[{i}]: {problem}"
-                       for kind, probes in kinds for i, p in enumerate(probes) for problem in p.problems(cfg)]
+        problems += [
+            f"{kind}: probe {p.name} reads app.log, and no app runs (add app to rig.toml)"
+            for kind, probes in kinds
+            for p in probes
+            if isinstance(p, LogProbe) and p.log == "app.log"
+        ]
+    return problems + [
+        f"{kind}[{i}]: {problem}"
+        for kind, probes in kinds
+        for i, p in enumerate(probes)
+        for problem in p.problems(cfg)
+    ]
 
 
 def deps_template_problems(cfg: Config, subs: dict[str, str]) -> list[str]:
@@ -172,47 +210,68 @@ def deps_problems(cfg: Config, checkout: Checkout, lane: Lane) -> list[str]:
         return [f"deps.check: {shlex.join(argv)} did not start: {e}"]
     if r.returncode == 0:
         return []
-    out = (r.stdout + r.stderr).strip()[-(OUTPUT_TAIL // 2):]
-    return [f"deps.check: {shlex.join(argv)} exited {r.returncode} in {cwd}" + (f"\n{out}" if out else "")]
+    out = (r.stdout + r.stderr).strip()[-(OUTPUT_TAIL // 2) :]
+    return [
+        f"deps.check: {shlex.join(argv)} exited {r.returncode} in {cwd}"
+        + (f"\n{out}" if out else "")
+    ]
 
 
 def slot_problems(cfg: Config) -> list[str]:
     if cfg.max_runs == 1:
         return []
     top = cfg.max_runs - 1
-    problems = [f"ports.{k}: port {p} of slot {top} is above {MAX_PORT} (lower it, or lower max_runs)"
-                for k, p in slot_ports(cfg, top).items() if p > MAX_PORT]
+    problems = [
+        f"ports.{k}: port {p} of slot {top} is above {MAX_PORT} (lower it, or lower max_runs)"
+        for k, p in slot_ports(cfg, top).items()
+        if p > MAX_PORT
+    ]
     span = max(cfg.ports.values(), default=0) - min(cfg.ports.values(), default=0)
     if span >= SLOT_STRIDE:
-        problems.append(f"ports span {span}, must be under {SLOT_STRIDE} (slot ports step by {SLOT_STRIDE})")
+        problems.append(
+            f"ports span {span}, must be under {SLOT_STRIDE} (slot ports step by {SLOT_STRIDE})"
+        )
     if cfg.compose_file and (compose := cfg.skill_dir / cfg.compose_file).is_file():
-        problems += compose_problems(cfg.compose_file, compose.read_text(encoding="utf-8"), set(port_vars(cfg.ports)))
+        problems += compose_problems(
+            cfg.compose_file, compose.read_text(encoding="utf-8"), set(port_vars(cfg.ports))
+        )
     return problems
 
 
-HOST_PORT = re.compile(r"(?<![\d.:\]-])(?:\d{1,3}(?:\.\d{1,3}){3}:|\[[0-9A-Fa-f:.]*\]:)?(\d{2,5})(?:-\d{2,5})?:\d+")
+HOST_PORT = re.compile(
+    r"(?<![\d.:\]-])(?:\d{1,3}(?:\.\d{1,3}){3}:|\[[0-9A-Fa-f:.]*\]:)?(\d{2,5})(?:-\d{2,5})?:\d+"
+)
 PUBLISHED_PORT = re.compile(r"^\s*-?\s*published\s*:\s*[\"']?(\d+)")
 PORT_VAR = re.compile(r"\$\{(VERIFY_\w+_PORT)\b")
 
 
 def compose_problems(name: str, text: str, rig_vars: set[str]) -> list[str]:
     uncommented = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
-    problems = [f"{name}: {var} is not set by rig (rig sets {', '.join(sorted(rig_vars))})"
-                for var in dict.fromkeys(PORT_VAR.findall(uncommented)) if var not in rig_vars]
+    problems = [
+        f"{name}: {var} is not set by rig (rig sets {', '.join(sorted(rig_vars))})"
+        for var in dict.fromkeys(PORT_VAR.findall(uncommented))
+        if var not in rig_vars
+    ]
     ports_indent = None
     for line in text.splitlines():
         body = line.split("#", 1)[0]
         if not body.strip():
             continue
         indent = len(body) - len(body.lstrip())
-        if ports_indent is not None and (indent < ports_indent or
-                                         indent == ports_indent and not body.lstrip().startswith("-")):
+        if ports_indent is not None and (
+            indent < ports_indent or indent == ports_indent and not body.lstrip().startswith("-")
+        ):
             ports_indent = None
         if m := re.match(r"\s*ports\s*:(.*)", body):
             ports_indent, body = indent, m.group(1)
-        hosts = (HOST_PORT.findall(body) if ports_indent is not None else []) + PUBLISHED_PORT.findall(body)
-        problems += [f"{name}: host port {p} is fixed, so a second run clashes (use ${{VERIFY_<KEY>_PORT:-{p}}})"
-                     for p in hosts]
+        hosts = (
+            HOST_PORT.findall(body) if ports_indent is not None else []
+        ) + PUBLISHED_PORT.findall(body)
+        problems += [
+            f"{name}: host port {p} is fixed, "
+            f"so a second run clashes (use ${{VERIFY_<KEY>_PORT:-{p}}})"
+            for p in hosts
+        ]
         if re.match(r"\s*container_name\s*:", body):
             problems.append(f"{name}: container_name is fixed, so a second run clashes (remove it)")
     return problems

@@ -18,10 +18,18 @@ def venv_path(venv: str, tree: Path, deadline: float | None = None) -> Path:
     if venv != POETRY:
         return tree / venv
     try:
-        r = subprocess.run([POETRY, "env", "info", "-p"], check=False, cwd=tree, capture_output=True, text=True,
-                           timeout=None if deadline is None else deadline - time.monotonic())
+        r = subprocess.run(
+            [POETRY, "env", "info", "-p"],
+            check=False,
+            cwd=tree,
+            capture_output=True,
+            text=True,
+            timeout=None if deadline is None else deadline - time.monotonic(),
+        )
     except FileNotFoundError as e:
-        raise ConfigError("venv: poetry is not on PATH", "install poetry, or set venv to a path") from e
+        raise ConfigError(
+            "venv: poetry is not on PATH", "install poetry, or set venv to a path"
+        ) from e
     if r.returncode != 0 or not r.stdout.strip():
         raise ConfigError(
             f"venv: 'poetry env info -p' in {tree} found no venv: {r.stderr.strip()}",
@@ -33,8 +41,14 @@ def venv_path(venv: str, tree: Path, deadline: float | None = None) -> Path:
 VENV_LATER = "{venv}"
 
 
-def placeholders(cfg: Config, checkout: Checkout, lane: Lane, deadline: float | None = None,
-                 venv: bool = True, slot: int = 0) -> dict[str, str]:
+def placeholders(
+    cfg: Config,
+    checkout: Checkout,
+    lane: Lane,
+    deadline: float | None = None,
+    venv: bool = True,
+    slot: int = 0,
+) -> dict[str, str]:
     project = slot_project(cfg, slot)
     ctx = {
         "tree": str(checkout.tree),
@@ -50,7 +64,11 @@ def placeholders(cfg: Config, checkout: Checkout, lane: Lane, deadline: float | 
     elif cfg.venv is not None:
         path = venv_path(cfg.venv, checkout.tree, deadline=deadline)
         if not path.is_dir():
-            fix = "rig up runs deps.sync first" if cfg.deps else f"create the venv of {checkout.tree} first"
+            fix = (
+                "rig up runs deps.sync first"
+                if cfg.deps
+                else f"create the venv of {checkout.tree} first"
+            )
             raise ConfigError(f"venv: {path} is not a directory", fix)
         ctx["venv"] = str(path)
     if cfg.base_url is not None:
@@ -59,7 +77,11 @@ def placeholders(cfg: Config, checkout: Checkout, lane: Lane, deadline: float | 
 
 
 def app_env(cfg: Config, mode: Mode, ctx: dict[str, str]) -> dict[str, str]:
-    env = {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"], **{k: expand(v, ctx) for k, v in cfg.env.items()}}
+    env = {
+        "HOME": os.environ["HOME"],
+        "PATH": os.environ["PATH"],
+        **{k: expand(v, ctx) for k, v in cfg.env.items()},
+    }
     for k, v in mode.env.items():
         if v is None:
             env.pop(k, None)
@@ -69,7 +91,9 @@ def app_env(cfg: Config, mode: Mode, ctx: dict[str, str]) -> dict[str, str]:
 
 
 def port_vars(ports: dict[str, int]) -> dict[str, str]:
-    return {f"VERIFY_{re.sub(r'[^A-Za-z0-9]', '_', k).upper()}_PORT": str(v) for k, v in ports.items()}
+    return {
+        f"VERIFY_{re.sub(r'[^A-Za-z0-9]', '_', k).upper()}_PORT": str(v) for k, v in ports.items()
+    }
 
 
 def compose_env(ports: dict[str, int]) -> dict[str, str]:
@@ -79,7 +103,10 @@ def compose_env(ports: dict[str, int]) -> dict[str, str]:
 def compose_argv(cfg: Config, what: str, slot: int = 0) -> list[str]:
     project, file = slot_project(cfg, slot), compose_path(cfg)
     if project is None or file is None:
-        raise RigError(f"{what} needs compose, and rig.toml has none", "add compose to rig.toml: compose = { project, file }")
+        raise RigError(
+            f"{what} needs compose, and rig.toml has none",
+            "add compose to rig.toml: compose = { project, file }",
+        )
     return compose_cmd(project, file)
 
 
@@ -95,8 +122,15 @@ def run_ctx(cfg: Config, state: RunState, deadline: float | None = None) -> dict
     checkout = Checkout(Path(state.tree), state.repo, state.branch, state.head)
     ports = {f"port.{k}": str(v) for k, v in state.ports.items()}
     base = {} if state.base is None else {"base": state.base}
-    return {**placeholders(cfg, checkout, Lane(cfg.repo, state.lane), deadline=deadline, slot=state.slot), **ports,
-            **base, "mode": state.mode, "evidence": state.evidence}
+    return {
+        **placeholders(
+            cfg, checkout, Lane(cfg.repo, state.lane), deadline=deadline, slot=state.slot
+        ),
+        **ports,
+        **base,
+        "mode": state.mode,
+        "evidence": state.evidence,
+    }
 
 
 def pick_mode(cfg: Config, name: str | None) -> Mode:

@@ -3,6 +3,7 @@
 HTTPServer.server_bind calls socket.getfqdn between bind and listen. On the
 macOS CI runners that lookup takes 35 s, so the server listens too late.
 """
+
 import runpy
 import socket
 

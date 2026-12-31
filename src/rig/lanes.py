@@ -66,7 +66,9 @@ def phase_name(phase: Phase | None) -> str:
 def move(state: RunState | None, to: Phase | None) -> None:
     start = state.phase if state else None
     if to not in MOVES[start]:
-        raise StateError(f"the run cannot move from {phase_name(start)} to {phase_name(to)}", "run rig cleanup")
+        raise StateError(
+            f"the run cannot move from {phase_name(start)} to {phase_name(to)}", "run rig cleanup"
+        )
 
 
 @dataclass(frozen=True)
@@ -105,11 +107,19 @@ def read_state(lane: Lane) -> RunState | None:
         if not isinstance(data, dict):
             raise TypeError(f"{type(data).__name__} is not a JSON object")
         failure = data.get("failure")
-        state = RunState(**{**data, "phase": Phase(data["phase"]), "shape": AppShape(data.get("shape", "server")),
-                            "failure": None if failure is None else Failure(**failure)})
+        state = RunState(
+            **{
+                **data,
+                "phase": Phase(data["phase"]),
+                "shape": AppShape(data.get("shape", "server")),
+                "failure": None if failure is None else Failure(**failure),
+            }
+        )
         if not (state.pid is None or type(state.pid) is int):
             raise TypeError(f"pid {state.pid!r} is not an integer")
-        if not (isinstance(state.ports, dict) and all(type(v) is int for v in state.ports.values())):
+        if not (
+            isinstance(state.ports, dict) and all(type(v) is int for v in state.ports.values())
+        ):
             raise TypeError(f"ports {state.ports!r} is not a table of integer ports")
         if state.shape is AppShape.SERVER and "app" not in state.ports:
             raise TypeError(f"ports {state.ports!r} has no integer app port")
@@ -124,7 +134,8 @@ def write_state(lane: Lane, state: RunState) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name("state.json.tmp")
     data = {**asdict(state), "phase": state.phase.value, "shape": state.shape.value}
-    # Lane main at slot 0 drops lane and slot, so a 0.2.1 rig can read a state with no compose project.
+    # Lane main at slot 0 drops lane and slot.
+    # So a 0.2.1 rig can read a state with no compose project.
     if state.lane == MAIN_LANE:
         del data["lane"]
     if state.slot == 0:
@@ -146,7 +157,11 @@ def slot_ports(cfg: Config, slot: int) -> dict[str, int]:
 
 
 def slot_project(cfg: Config, slot: int) -> str | None:
-    return cfg.compose_project if slot == 0 or cfg.compose_project is None else f"{cfg.compose_project}-{slot}"
+    return (
+        cfg.compose_project
+        if slot == 0 or cfg.compose_project is None
+        else f"{cfg.compose_project}-{slot}"
+    )
 
 
 @dataclass(frozen=True)
@@ -164,19 +179,31 @@ def lease_slot(leases: list[Lease], max_runs: int) -> tuple[int, Lease | None] |
     free = next((slot for slot in range(max_runs) if slot not in held), None)
     if free is not None:
         return free, None
-    dead = sorted((lease for lease in leases if not lease.live and lease.slot < max_runs), key=lambda lease: lease.started)
+    dead = sorted(
+        (lease for lease in leases if not lease.live and lease.slot < max_runs),
+        key=lambda lease: lease.started,
+    )
     return (dead[0].slot, dead[0]) if dead else None
 
 
 def already_up(state: RunState, tree: Path) -> RigError:
-    fix = "rig cleanup" if Path(state.tree).resolve() == tree.resolve() else f"pass --lane NAME, or rig cleanup in {state.tree}"
+    fix = (
+        "rig cleanup"
+        if Path(state.tree).resolve() == tree.resolve()
+        else f"pass --lane NAME, or rig cleanup in {state.tree}"
+    )
     pid = [f"pid {state.pid}"] if state.pid is not None else []
     port = [f"port {state.ports['app']}"] if "app" in state.ports else []
-    return RigError(f"already up in {state.tree} ({', '.join([*pid, *port, f'mode {state.mode}'])})", fix)
+    return RigError(
+        f"already up in {state.tree} ({', '.join([*pid, *port, f'mode {state.mode}'])})", fix
+    )
 
 
 def repo_lanes(repo: str) -> list[Lane]:
-    names = [MAIN_LANE, *sorted(p.name for p in (cache_root() / repo / "lanes").glob("*") if p.is_dir())]
+    names = [
+        MAIN_LANE,
+        *sorted(p.name for p in (cache_root() / repo / "lanes").glob("*") if p.is_dir()),
+    ]
     return [Lane(repo, name) for name in names]
 
 
@@ -194,7 +221,9 @@ def readable_lane_states(repo: str) -> list[tuple[Lane, RunState]]:
 
 
 def stateless_slot(lane: Lane) -> int | None:
-    if lane.name != MAIN_LANE or any(slot_zero_maybe_held(other) for other in repo_lanes(lane.repo) if other != lane):
+    if lane.name != MAIN_LANE or any(
+        slot_zero_maybe_held(other) for other in repo_lanes(lane.repo) if other != lane
+    ):
         return None
     return 0
 
@@ -209,8 +238,10 @@ def slot_zero_maybe_held(lane: Lane) -> bool:
 
 def max_runs_reached(cfg: Config, leases: list[Lease]) -> RigError:
     names = ", ".join(sorted(lease.lane for lease in leases))
-    return RigError(f"max_runs {cfg.max_runs} reached for {cfg.repo} (up lanes: {names})",
-                    "rig cleanup --lane <name>, or raise max_runs in rig.toml")
+    return RigError(
+        f"max_runs {cfg.max_runs} reached for {cfg.repo} (up lanes: {names})",
+        "rig cleanup --lane <name>, or raise max_runs in rig.toml",
+    )
 
 
 def running_setup(lane: Lane) -> tuple[int, str] | None:
@@ -241,7 +272,9 @@ def hold_lane(lane: Lane, busy: Callable[[RunState | None], RigError]) -> Iterat
 def start_lease(lane: Lane, tree: Path) -> contextlib.AbstractContextManager[None]:
     def busy(state: RunState | None) -> RigError:
         if state is None:
-            return RigError(f"another rig up of lane {lane.name} is starting", "wait for it to finish")
+            return RigError(
+                f"another rig up of lane {lane.name} is starting", "wait for it to finish"
+            )
         return already_up(state, tree)
 
     return hold_lane(lane, busy)
@@ -272,8 +305,13 @@ def server_holds(lane: Lane, state: RunState) -> bool:
 
 def worker_holds(lane: Lane, state: RunState) -> bool:
     record = recorded_process(lane.run_dir / APP_PID)
-    return (state.pid is not None and alive(state.pid) and record is not None and record.pid == state.pid
-            and is_recorded(record))
+    return (
+        state.pid is not None
+        and alive(state.pid)
+        and record is not None
+        and record.pid == state.pid
+        and is_recorded(record)
+    )
 
 
 HOLDS: dict[AppShape, Callable[[Lane, RunState], bool]] = {

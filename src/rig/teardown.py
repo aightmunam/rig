@@ -10,17 +10,32 @@ from rig.config import Config
 from rig.context import compose_argv, compose_cmd, compose_env
 from rig.errors import RigError
 from rig.lanes import Lane, Phase, RunState, holds_app, move, running_setup, stateless_slot
-from rig.process import APP_PID, PidRecord, alive, exit_text, is_recorded, leads_group, recorded_process, run_bounded, stop
+from rig.process import (
+    APP_PID,
+    PidRecord,
+    alive,
+    exit_text,
+    is_recorded,
+    leads_group,
+    recorded_process,
+    run_bounded,
+    stop,
+)
 
 COMPOSE_TIMEOUT = 600
 
 
 def recover(cfg: Config, lane: Lane, state: RunState) -> None:
-    why = {Phase.FAILED: "failed startup", Phase.STARTING: "interrupted startup", Phase.UP: "app that exited"}
+    why = {
+        Phase.FAILED: "failed startup",
+        Phase.STARTING: "interrupted startup",
+        Phase.UP: "app that exited",
+    }
     print(f"previous run: recovering {why[state.phase]}", file=sys.stderr)
     kept = Path(state.evidence) / "run"
-    shutil.copytree(lane.run_dir, kept, dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns("state.json*"))
+    shutil.copytree(
+        lane.run_dir, kept, dirs_exist_ok=True, ignore=shutil.ignore_patterns("state.json*")
+    )
     tear_down(cfg, lane, state)
     print(f"previous run: logs kept at {kept}", file=sys.stderr)
 
@@ -45,9 +60,20 @@ def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPl
     record = recorded_process(lane.run_dir / APP_PID)
     if state is not None and pid is None and record is not None and is_recorded(record):
         pid = record.pid
-    reused = pid is not None and record is not None and record.pid == pid and alive(pid) and not is_recorded(record)
-    kill = (state is not None and pid is not None and alive(pid) and not reused
-            and (state.phase is not Phase.UP or holds_app(lane, state)))
+    reused = (
+        pid is not None
+        and record is not None
+        and record.pid == pid
+        and alive(pid)
+        and not is_recorded(record)
+    )
+    kill = (
+        state is not None
+        and pid is not None
+        and alive(pid)
+        and not reused
+        and (state.phase is not Phase.UP or holds_app(lane, state))
+    )
     slot = state.slot if state else stateless_slot(lane)
     if state and state.compose_project and state.compose_file:
         compose = compose_cmd(state.compose_project, state.compose_file)
@@ -65,13 +91,18 @@ def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPl
     return TeardownPlan(setup, pid if kill else None, compose_down, lines)
 
 
-def pid_line(pid: int | None, kill: bool, reused: bool, record: PidRecord | None, port: int | None) -> str:
+def pid_line(
+    pid: int | None, kill: bool, reused: bool, record: PidRecord | None, port: int | None
+) -> str:
     if kill:
         return f"stop pid {pid}"
     if pid is None:
         return "no app pid"
     if reused and record is not None:
-        return f"skip pid {pid}: another process has this pid now (rig started its app at {record.started})"
+        return (
+            f"skip pid {pid}: another process has this pid now "
+            f"(rig started its app at {record.started})"
+        )
     if port is None:
         return f"skip pid {pid}: it is not running, or it is not the process rig started"
     return f"skip pid {pid}: it is not running, or it does not own port {port}"
@@ -93,15 +124,23 @@ def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
         except PermissionError:
             denied.append(("app pid", f"-{pid}" if group else str(pid), pid))
     if compose_down:
-        r = run_bounded(compose_down, "compose down", COMPOSE_TIMEOUT, "check docker, then rig cleanup",
-                        env=compose_env(state.ports if state else cfg.ports))
+        r = run_bounded(
+            compose_down,
+            "compose down",
+            COMPOSE_TIMEOUT,
+            "check docker, then rig cleanup",
+            env=compose_env(state.ports if state else cfg.ports),
+        )
         if r.returncode != 0:
             raise RigError(exit_text("compose down", r), "fix it, then rig cleanup")
     if state is not None:
         move(state, None)
     shutil.rmtree(run_dir, ignore_errors=True)
     if denied:
-        raise RigError(f"no permission to stop {' and '.join(f'{what} {n}' for what, _, n in denied)}; "
-                       f"compose is down and {run_dir} is removed",
-                       f"stop it as its owner (sudo kill -- {' '.join(arg for _, arg, _ in denied)}), then rig cleanup")
+        raise RigError(
+            f"no permission to stop {' and '.join(f'{what} {n}' for what, _, n in denied)}; "
+            f"compose is down and {run_dir} is removed",
+            f"stop it as its owner (sudo kill -- {' '.join(arg for _, arg, _ in denied)}), "
+            "then rig cleanup",
+        )
     return lines

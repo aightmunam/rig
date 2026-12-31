@@ -16,7 +16,15 @@ from pathlib import Path
 from rig.checkout import Checkout, run_name
 from rig.command import Ctx, Result, failed_start, require_up
 from rig.config import AppShape, Config, Mode, Step, app_shape, cache_root, expand
-from rig.context import app_env, compose_argv, compose_env, compose_path, pick_mode, placeholders, run_ctx
+from rig.context import (
+    app_env,
+    compose_argv,
+    compose_env,
+    compose_path,
+    pick_mode,
+    placeholders,
+    run_ctx,
+)
 from rig.errors import RigError, StartFailed
 from rig.lanes import (
     Failure,
@@ -63,14 +71,25 @@ from rig.validate import check_config, deps_problems, invalid
 
 def check(ctx: Ctx) -> Result:
     problems, deps = check_config(ctx.config, ctx.checkout, ctx.paths), ctx.config.deps
-    if not problems and deps and (problems := deps_problems(ctx.config, ctx.checkout, ctx.paths)) and not ctx.args.json:
+    if (
+        not problems
+        and deps
+        and (problems := deps_problems(ctx.config, ctx.checkout, ctx.paths))
+        and not ctx.args.json
+    ):
         sync = shlex.join(deps.sync.cmd)
-        raise RigError(f"dependencies of {ctx.config.repo} are not ready:\n  " + "\n  ".join(problems),
-                       f"rig up (it runs deps.sync: {sync}), or run {sync} yourself")
+        raise RigError(
+            f"dependencies of {ctx.config.repo} are not ready:\n  " + "\n  ".join(problems),
+            f"rig up (it runs deps.sync: {sync}), or run {sync} yourself",
+        )
     if problems and not ctx.args.json:
         raise invalid(ctx.config, problems)
     data = {"repo": ctx.config.repo, "ok": not problems, "problems": problems}
-    return Result(1, data, "\n".join(problems)) if problems else Result(0, data, f"ok {ctx.config.repo}")
+    return (
+        Result(1, data, "\n".join(problems))
+        if problems
+        else Result(0, data, f"ok {ctx.config.repo}")
+    )
 
 
 def up_args(parser: argparse.ArgumentParser) -> None:
@@ -88,7 +107,9 @@ def up(ctx: Ctx) -> Result:
     lane = ctx.paths
     evidence = lane.evidence_dir / run
     if ctx.args.dry_run:
-        state = starting_state(cfg, checkout, lane, Lease(lane.name, 0, True, ""), mode.name, evidence, "")
+        state = starting_state(
+            cfg, checkout, lane, Lease(lane.name, 0, True, ""), mode.name, evidence, ""
+        )
         return up_dry_run(cfg, launch(cfg, checkout, lane, state, prepared=False))
 
     root = cache_root() / cfg.repo
@@ -116,16 +137,26 @@ def down_leftover(cfg: Config, slot: int) -> None:
     except OSError:
         return
     if r.stdout.strip():
-        run_bounded([*compose, "down", "-v", "--remove-orphans"], "compose down", COMPOSE_TIMEOUT, fix, env=env)
+        run_bounded(
+            [*compose, "down", "-v", "--remove-orphans"],
+            "compose down",
+            COMPOSE_TIMEOUT,
+            fix,
+            env=env,
+        )
 
 
-def claim(cfg: Config, checkout: Checkout, lane: Lane, mode: Mode, evidence: Path) -> tuple[RunState, dict[str, str]]:
+def claim(
+    cfg: Config, checkout: Checkout, lane: Lane, mode: Mode, evidence: Path
+) -> tuple[RunState, dict[str, str]]:
     recover_own_lane(cfg, checkout, lane)
     others = {other.name: (other, s) for other, s in lane_states(cfg.repo)}
     leases = [Lease(name, s.slot, True, s.started) for name, (_, s) in others.items()]
     leased = lease_slot(leases, cfg.max_runs)
     if leased is None:
-        leases = [Lease(name, s.slot, is_live(other, s), s.started) for name, (other, s) in others.items()]
+        leases = [
+            Lease(name, s.slot, is_live(other, s), s.started) for name, (other, s) in others.items()
+        ]
         leased = lease_slot(leases, cfg.max_runs)
     if leased is None:
         raise max_runs_reached(cfg, leases)
@@ -157,16 +188,35 @@ def require_free_ports(ports: dict[str, int]) -> None:
         if owner:
             raise RigError(
                 f"port {port} is in use:\n{owner}",
-                f"stop that process or change ports.{name} in rig.toml (a leftover rig run: rig cleanup)",
+                f"stop that process or change ports.{name} in rig.toml "
+                "(a leftover rig run: rig cleanup)",
             )
 
 
-def starting_state(cfg: Config, checkout: Checkout, lane: Lane, lease: Lease, mode: str, evidence: Path,
-                   base: str | None) -> RunState:
+def starting_state(
+    cfg: Config,
+    checkout: Checkout,
+    lane: Lane,
+    lease: Lease,
+    mode: str,
+    evidence: Path,
+    base: str | None,
+) -> RunState:
     return RunState(
-        phase=Phase.STARTING, repo=cfg.repo, tree=str(checkout.tree), branch=checkout.branch, head=checkout.head,
-        mode=mode, pid=None, ports=slot_ports(cfg, lease.slot), base=base, evidence=str(evidence),
-        started=lease.started, rig_pid=os.getpid(), lane=lane.name, slot=lease.slot,
+        phase=Phase.STARTING,
+        repo=cfg.repo,
+        tree=str(checkout.tree),
+        branch=checkout.branch,
+        head=checkout.head,
+        mode=mode,
+        pid=None,
+        ports=slot_ports(cfg, lease.slot),
+        base=base,
+        evidence=str(evidence),
+        started=lease.started,
+        rig_pid=os.getpid(),
+        lane=lane.name,
+        slot=lease.slot,
         compose_project=slot_project(cfg, lease.slot),
         compose_file=compose_path(cfg),
         shape=app_shape(cfg.modes[mode].app or cfg.app, cfg.ports),
@@ -192,23 +242,46 @@ class LaunchPlan:
         ]
 
 
-def launch(cfg: Config, checkout: Checkout, lane: Lane, state: RunState, prepared: bool = True) -> LaunchPlan:
+def launch(
+    cfg: Config, checkout: Checkout, lane: Lane, state: RunState, prepared: bool = True
+) -> LaunchPlan:
     mode = cfg.modes[state.mode]
     base = placeholders(cfg, checkout, lane, venv=prepared or cfg.deps is None, slot=state.slot)
     subs = {**base, "mode": mode.name, "evidence": state.evidence}
-    compose_up = [*compose_argv(cfg, "up", state.slot), "up", "-d", "--wait", "--wait-timeout", str(cfg.ready_timeout),
-                  *cfg.compose_services] if cfg.compose_project else None
+    compose_up = (
+        [
+            *compose_argv(cfg, "up", state.slot),
+            "up",
+            "-d",
+            "--wait",
+            "--wait-timeout",
+            str(cfg.ready_timeout),
+            *cfg.compose_services,
+        ]
+        if cfg.compose_project
+        else None
+    )
+
     def resolved(s: Step) -> ResolvedStep:
         return s, [expand(t, subs) for t in s.cmd], expand(s.cwd, subs)
 
     app = mode.app or cfg.app
-    return LaunchPlan(base, subs, app_env(cfg, mode, subs), compose_up, [resolved(s) for s in cfg.setup],
-                      resolved(app) if app else None)
+    return LaunchPlan(
+        base,
+        subs,
+        app_env(cfg, mode, subs),
+        compose_up,
+        [resolved(s) for s in cfg.setup],
+        resolved(app) if app else None,
+    )
 
 
 def up_dry_run(cfg: Config, plan: LaunchPlan) -> Result:
-    lines = [f"{s.name}: cd {shlex.quote(expand(s.cwd, plan.base))} && {shlex.join(expand(t, plan.base) for t in s.cmd)}"
-             for s in ((cfg.deps.check, cfg.deps.sync) if cfg.deps else ())] + plan.lines()
+    lines = [
+        f"{s.name}: cd {shlex.quote(expand(s.cwd, plan.base))} && "
+        f"{shlex.join(expand(t, plan.base) for t in s.cmd)}"
+        for s in ((cfg.deps.check, cfg.deps.sync) if cfg.deps else ())
+    ] + plan.lines()
     return Result(0, {"commands": lines}, "\n".join(lines))
 
 
@@ -227,17 +300,30 @@ def prepare_deps(cfg: Config, ctx: dict[str, str]) -> None:
     if code == 0:
         return
     sync_argv = [expand(t, ctx) for t in cfg.deps.sync.cmd]
-    print(f"dependencies: check exited {code}, syncing in {cwd}: {shlex.join(sync_argv)}", file=sys.stderr)
+    print(
+        f"dependencies: check exited {code}, syncing in {cwd}: {shlex.join(sync_argv)}",
+        file=sys.stderr,
+    )
     code, log, _, _ = run_dep(cfg.deps.sync, ctx)
     if code != 0:
-        raise StartFailed(f"dependency sync in {cwd} exited {code}: {shlex.join(sync_argv)}\n"
-                          f"last lines of {log}:\n{tail(log, LOG_TAIL_LINES)}",
-                          "fix the lock file or deps.sync in rig.toml, then rig up", "deps.sync", code, log)
+        raise StartFailed(
+            f"dependency sync in {cwd} exited {code}: {shlex.join(sync_argv)}\n"
+            f"last lines of {log}:\n{tail(log, LOG_TAIL_LINES)}",
+            "fix the lock file or deps.sync in rig.toml, then rig up",
+            "deps.sync",
+            code,
+            log,
+        )
     code, log, _, _ = run_dep(cfg.deps.check, ctx)
     if code != 0:
-        raise StartFailed(f"dependencies in {cwd} still fail after sync: {shlex.join(check_argv)} exited {code}\n"
-                          f"last lines of {log}:\n{tail(log, LOG_TAIL_LINES)}",
-                          "fix the dependency or deps.check in rig.toml, then rig up", "deps.check", code, log)
+        raise StartFailed(
+            f"dependencies in {cwd} still fail after sync: {shlex.join(check_argv)} exited {code}\n"
+            f"last lines of {log}:\n{tail(log, LOG_TAIL_LINES)}",
+            "fix the dependency or deps.check in rig.toml, then rig up",
+            "deps.check",
+            code,
+            log,
+        )
     print("dependencies: synced", file=sys.stderr)
 
 
@@ -250,8 +336,12 @@ def record_failure(lane: Lane, e: RigError | OSError) -> None:
     state = read_state(lane)
     if state is None or state.phase is not Phase.STARTING:
         return
-    step, code, log = (e.step, e.exit_code, e.log) if isinstance(e, StartFailed) else (None, None, None)
-    failure = Failure(step, code, e.msg if isinstance(e, RigError) else str(e), str(log) if log else None)
+    step, code, log = (
+        (e.step, e.exit_code, e.log) if isinstance(e, StartFailed) else (None, None, None)
+    )
+    failure = Failure(
+        step, code, e.msg if isinstance(e, RigError) else str(e), str(log) if log else None
+    )
     move(state, Phase.FAILED)
     write_state(lane, replace(state, phase=Phase.FAILED, failure=failure))
 
@@ -279,10 +369,17 @@ def fields_text(data: Mapping[str, object], keys: Iterable[str]) -> str:
 def start_compose(plan: LaunchPlan, state: RunState) -> None:
     if not plan.compose_up:
         return
-    r = run_bounded(plan.compose_up, "compose up", COMPOSE_TIMEOUT, "check docker and the compose services, then rig up",
-                    env=compose_env(state.ports))
+    r = run_bounded(
+        plan.compose_up,
+        "compose up",
+        COMPOSE_TIMEOUT,
+        "check docker and the compose services, then rig up",
+        env=compose_env(state.ports),
+    )
     if r.returncode != 0:
-        raise StartFailed(exit_text("compose up", r), "fix it, then rig up", "compose", r.returncode)
+        raise StartFailed(
+            exit_text("compose up", r), "fix it, then rig up", "compose", r.returncode
+        )
 
 
 def link_latest(evidence: Path, run: str) -> None:
@@ -299,11 +396,19 @@ def run_setup(plan: LaunchPlan, run_dir: Path) -> None:
         log = run_dir / f"{step.name}.log"
         code = run_step(step, argv, cwd, plan.env, log)
         if code != 0:
-            raise StartFailed(f"setup step {step.name} exited {code}, last lines of {log}:\n{tail(log, LOG_TAIL_LINES)}",
-                              "fix the step, then rig up", step.name, code, log)
+            raise StartFailed(
+                f"setup step {step.name} exited {code}, last lines of {log}:\n"
+                f"{tail(log, LOG_TAIL_LINES)}",
+                "fix the step, then rig up",
+                step.name,
+                code,
+                log,
+            )
 
 
-def spawn_app(plan: LaunchPlan, resolved: ResolvedStep, lane: Lane, state: RunState) -> tuple[subprocess.Popen[bytes], RunState]:
+def spawn_app(
+    plan: LaunchPlan, resolved: ResolvedStep, lane: Lane, state: RunState
+) -> tuple[subprocess.Popen[bytes], RunState]:
     app, argv, cwd = resolved
     run_dir = Path(plan.subs["run"])
     with (run_dir / "app.log").open("w") as out:
@@ -315,7 +420,10 @@ def spawn_app(plan: LaunchPlan, resolved: ResolvedStep, lane: Lane, state: RunSt
 
 
 def ready_delays() -> Iterator[float]:
-    """The seconds between ready polls: short at first for a fast app, then 1 s to keep the probes of a slow app cheap."""
+    """The seconds between ready polls.
+
+    Short at first for a fast app, then 1 s to keep the probes of a slow app cheap.
+    """
     yield from (0.1, 0.2, 0.4, 0.8)
     while True:
         yield 1
@@ -330,37 +438,66 @@ def wait_probes(cfg: Config, state: RunState, plan: LaunchPlan) -> None:
     delays = ready_delays()
     while failing := not_ready(cfg, state, plan.subs, headers, deadline):
         if time.monotonic() >= deadline:
-            raise StartFailed(f"not ready after {cfg.ready_timeout}s, failing: {failing}",
-                              f"read the logs in {plan.subs['run']}, then rig up", "ready")
+            raise StartFailed(
+                f"not ready after {cfg.ready_timeout}s, failing: {failing}",
+                f"read the logs in {plan.subs['run']}, then rig up",
+                "ready",
+            )
         time.sleep(next(delays))
 
 
-def wait_ready(cfg: Config, state: RunState, proc: subprocess.Popen[bytes], plan: LaunchPlan, app: Step) -> None:
+def wait_ready(
+    cfg: Config, state: RunState, proc: subprocess.Popen[bytes], plan: LaunchPlan, app: Step
+) -> None:
     app_log = Path(plan.subs["run"]) / "app.log"
     deadline = time.monotonic() + cfg.ready_timeout
     headers = call_headers(cfg, plan.subs, deadline - time.monotonic())
     delays = ready_delays()
     while failing := not_ready(cfg, state, plan.subs, headers, deadline):
         if proc.poll() is not None:
-            raise StartFailed(f"app exited {proc.returncode} during startup, last lines of {app_log}:\n"
-                              f"{tail(app_log, APP_LOG_TAIL_LINES)}\nready probes failing: {failing}",
-                              "fix the app start, then rig up", app.name, proc.returncode, app_log)
+            raise StartFailed(
+                f"app exited {proc.returncode} during startup, last lines of {app_log}:\n"
+                f"{tail(app_log, APP_LOG_TAIL_LINES)}\nready probes failing: {failing}",
+                "fix the app start, then rig up",
+                app.name,
+                proc.returncode,
+                app_log,
+            )
         if time.monotonic() >= deadline:
-            raise StartFailed(f"app not ready after {cfg.ready_timeout}s, failing: {failing}\n{tail(app_log, APP_LOG_TAIL_LINES)}",
-                              "read the app log, then rig up", app.name, None, app_log)
+            raise StartFailed(
+                f"app not ready after {cfg.ready_timeout}s, failing: {failing}\n"
+                f"{tail(app_log, APP_LOG_TAIL_LINES)}",
+                "read the app log, then rig up",
+                app.name,
+                None,
+                app_log,
+            )
         time.sleep(next(delays))
     if state.shape is AppShape.WORKER:
-        # A worker can print its ready text and then exit. Give it time to do so before the check below.
+        # A worker can print its ready text and then exit.
+        # Give it time to do so before the check below.
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=WORKER_GRACE)
     if state.shape is AppShape.WORKER and proc.poll() is not None:
-        raise StartFailed(f"app exited {proc.returncode} after its ready probes passed, last lines of {app_log}:\n"
-                          f"{tail(app_log, APP_LOG_TAIL_LINES)}",
-                          f"make the app cmd of {app.name} run in the foreground, then rig up", app.name, proc.returncode, app_log)
+        raise StartFailed(
+            f"app exited {proc.returncode} after its ready probes passed, "
+            f"last lines of {app_log}:\n"
+            f"{tail(app_log, APP_LOG_TAIL_LINES)}",
+            f"make the app cmd of {app.name} run in the foreground, then rig up",
+            app.name,
+            proc.returncode,
+            app_log,
+        )
     if state.shape is AppShape.SERVER and not owns_port(proc.pid, port := state.ports["app"]):
-        raise StartFailed(f"port {port} is ready, but neither app pid {proc.pid} nor its process group owns it:\n{port_owner(port)}",
-                          f"make the app cmd of {app.name} run the server in the foreground (no daemon, no setsid), "
-                          "then stop the process above and rig cleanup", app.name, None, app_log)
+        raise StartFailed(
+            f"port {port} is ready, but neither app pid {proc.pid} nor its process group owns it:\n"
+            f"{port_owner(port)}",
+            f"make the app cmd of {app.name} run the server in the foreground "
+            "(no daemon, no setsid), then stop the process above and rig cleanup",
+            app.name,
+            None,
+            app_log,
+        )
 
 
 def mark_up(lane: Lane, state: RunState) -> RunState:
@@ -377,25 +514,55 @@ def doctor(ctx: Ctx) -> Result:
         raise failed_start(current)
     if current is not None and current.phase is Phase.STARTING:
         if not is_live(lane, current):
-            raise RigError(f"the start of {current.repo} was interrupted: rig up pid {current.rig_pid} no longer holds {lane.start_lock}\n"
-                           f"log: {lane.run_dir}", "rig up (it recovers the interrupted run)")
-        raise RigError(f"the run of {current.repo} is still starting (rig up pid {current.rig_pid})",
-                       "wait for rig up to finish")
+            raise RigError(
+                f"the start of {current.repo} was interrupted: "
+                f"rig up pid {current.rig_pid} no longer holds {lane.start_lock}\n"
+                f"log: {lane.run_dir}",
+                "rig up (it recovers the interrupted run)",
+            )
+        raise RigError(
+            f"the run of {current.repo} is still starting (rig up pid {current.rig_pid})",
+            "wait for rig up to finish",
+        )
     state = require_up(ctx)
     port = state.ports.get("app")
     if state.shape is not AppShape.TOOL and (state.pid is None or not alive(state.pid)):
-        raise RigError(f"app pid {state.pid} is not running", "read run/app.log, then rig cleanup and rig up")
-    if state.shape is AppShape.SERVER and state.pid is not None and not owns_port(state.pid, app_port := state.ports["app"]):
-        raise RigError(f"port {app_port} is not owned by app pid {state.pid}:\n{port_owner(app_port)}", "rig cleanup, then rig up")
+        raise RigError(
+            f"app pid {state.pid} is not running", "read run/app.log, then rig cleanup and rig up"
+        )
+    if (
+        state.shape is AppShape.SERVER
+        and state.pid is not None
+        and not owns_port(state.pid, app_port := state.ports["app"])
+    ):
+        raise RigError(
+            f"port {app_port} is not owned by app pid {state.pid}:\n{port_owner(app_port)}",
+            "rig cleanup, then rig up",
+        )
     if state.shape is AppShape.WORKER and not holds_app(lane, state):
-        raise RigError(f"app pid {state.pid} is not the process rig started", "rig cleanup, then rig up")
+        raise RigError(
+            f"app pid {state.pid} is not the process rig started", "rig cleanup, then rig up"
+        )
     dctx = run_ctx(cfg, state)
-    failing = failing_probes(cfg, state, cfg.doctor, dctx, call_headers(cfg, dctx, HTTP_TIMEOUT),
-                             time.monotonic() + PROBE_TIMEOUT)
+    failing = failing_probes(
+        cfg,
+        state,
+        cfg.doctor,
+        dctx,
+        call_headers(cfg, dctx, HTTP_TIMEOUT),
+        time.monotonic() + PROBE_TIMEOUT,
+    )
     if failing:
         raise RigError(f"doctor probes failed: {failing}", "read run/app.log")
-    data = {"pid": state.pid, "port": port, "tree": state.tree, "branch": state.branch, "head": state.head,
-            "mode": state.mode, "probes": {p.name: "ok" for p in cfg.doctor}}
+    data = {
+        "pid": state.pid,
+        "port": port,
+        "tree": state.tree,
+        "branch": state.branch,
+        "head": state.head,
+        "mode": state.mode,
+        "probes": {p.name: "ok" for p in cfg.doctor},
+    }
     fields = fields_text(data, ("pid", "port", "tree", "branch", "head", "mode"))
     return Result(0, data, f"doctor ok {fields}" + "".join(f" {p.name}=ok" for p in cfg.doctor))
 
@@ -404,8 +571,11 @@ def cleanup(ctx: Ctx) -> Result:
     cfg, lane = ctx.config, ctx.paths
 
     def busy(state: RunState | None) -> RigError:
-        return RigError(f"the run of {cfg.repo} is still starting (rig up pid {state.rig_pid if state else '?'})",
-                        "wait for rig up to finish, or stop that pid, then rig cleanup")
+        return RigError(
+            f"the run of {cfg.repo} is still starting "
+            f"(rig up pid {state.rig_pid if state else '?'})",
+            "wait for rig up to finish, or stop that pid, then rig cleanup",
+        )
 
     with hold_lane(lane, busy):
         return clean_lane(ctx, readable_state(lane))
@@ -418,7 +588,9 @@ def clean_lane(ctx: Ctx, state: RunState | None) -> Result:
         return Result(0, {"commands": lines}, "\n".join(lines))
     lines = tear_down(cfg, lane, state)
     ports = state.ports if state else cfg.ports if stateless_slot(lane) == 0 else {}
-    busy = [f"port {p} is still in use:\n{owner}" for p in ports.values() if (owner := port_owner(p))]
+    busy = [
+        f"port {p} is still in use:\n{owner}" for p in ports.values() if (owner := port_owner(p))
+    ]
     kept = evidence_kept(lane, state)
     text = [*lines, *busy, f"evidence kept at {kept}"]
     if busy:
@@ -434,14 +606,25 @@ def info(ctx: Ctx) -> Result:
     cfg, checkout, lane = ctx.config, ctx.checkout, ctx.paths
     state = read_state(lane)
     data = {
-        "repo": cfg.repo, "lane": lane.name, "tree": str(checkout.tree), "branch": checkout.branch, "head": checkout.head,
-        "config": str(cfg.skill_dir / "rig.toml"), "phase": phase_name(state.phase if state else None),
-        "run_tree": state.tree if state else None, "pid": state.pid if state else None,
-        "mode": state.mode if state else None, "base": state.base if state else None,
-        "ports": state.ports if state else cfg.ports, "slot": state.slot if state else None,
-        "run": str(lane.run_dir), "evidence": str(evidence_kept(lane, state)),
-        "lanes": [{"lane": other.name, "slot": s.slot, "phase": s.phase.value.lower(), "tree": s.tree}
-                  for other, s in readable_lane_states(cfg.repo)],
+        "repo": cfg.repo,
+        "lane": lane.name,
+        "tree": str(checkout.tree),
+        "branch": checkout.branch,
+        "head": checkout.head,
+        "config": str(cfg.skill_dir / "rig.toml"),
+        "phase": phase_name(state.phase if state else None),
+        "run_tree": state.tree if state else None,
+        "pid": state.pid if state else None,
+        "mode": state.mode if state else None,
+        "base": state.base if state else None,
+        "ports": state.ports if state else cfg.ports,
+        "slot": state.slot if state else None,
+        "run": str(lane.run_dir),
+        "evidence": str(evidence_kept(lane, state)),
+        "lanes": [
+            {"lane": other.name, "slot": s.slot, "phase": s.phase.value.lower(), "tree": s.tree}
+            for other, s in readable_lane_states(cfg.repo)
+        ],
     }
     field = ctx.args.field
     if field is None:
