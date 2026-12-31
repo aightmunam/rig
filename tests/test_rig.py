@@ -3137,6 +3137,13 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         self.assertNotIn("AUDIENCES", env)
         self.assertEqual(env["PYTHONPATH"], "/t")
 
+    def test_app_env_without_home(self):
+        cfg = config.load_config(self.demo_checkout().parent / "verify" / "demo")
+        with mock.patch.dict(os.environ):
+            del os.environ["HOME"]
+            env = context.app_env(cfg, cfg.modes[cfg.default_mode], {})
+        self.assertEqual(list(env), ["PATH"])
+
     def run_state(self, phase, pid: int | None = None):
         return run_domain.ServerRun(
             phase=phase,

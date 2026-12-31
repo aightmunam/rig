@@ -90,8 +90,7 @@ def placeholders(
 
 def app_env(cfg: Config, mode: Mode, ctx: dict[str, str]) -> dict[str, str]:
     env = {
-        "HOME": os.environ["HOME"],
-        "PATH": os.environ["PATH"],
+        **{k: os.environ[k] for k in ("HOME", "PATH") if k in os.environ},
         **{k: expand(v, ctx) for k, v in cfg.env.items()},
     }
     for k, v in mode.env.items():
