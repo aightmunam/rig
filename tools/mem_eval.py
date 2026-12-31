@@ -453,21 +453,18 @@ def first_of_each_kind(prompts: list, labels: dict) -> list:
 def current_run(name: str, ids) -> dict:
     """The run row of each id. A run of another ranking or of other labels is refused."""
     ranking, labels = file_hash(*RANKING), file_hash(rows_path(f"{name}-labels"))
+    other_ranking = f"run {name} again"
+    other_labels = f"the labels are different now, run {name} again"
+    if name == "final":
+        other_ranking = "the result is for another ranking"
+        other_labels = "the labels changed after the only run"
     run = {}
     for number, row in read_rows(f"{name}-run", RUN_FIELDS, ids):
         place = f"{rows_path(f'{name}-run')}:{number}"
         if row["ranking"] != ranking:
-            fix = "the result is for another ranking" if name == "final" else f"run {name} again"
-            raise SetupError(f"{place}: recall.py is different now, {fix}")
+            raise SetupError(f"{place}: recall.py is different now, {other_ranking}")
         if row["labels"] != labels:
-            raise SetupError(
-                f"{place}: "
-                + (
-                    "the labels changed after the only run"
-                    if name == "final"
-                    else f"the labels are different now, run {name} again"
-                )
-            )
+            raise SetupError(f"{place}: {other_labels}")
         run[row["id"]] = row
     return run
 
