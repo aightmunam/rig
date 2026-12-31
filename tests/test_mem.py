@@ -1134,6 +1134,16 @@ class TellingLineTest(MemCase):
         out = self.scope("  - [oak](oak.md)\n  level\n    below level\n")
         self.assertEqual(out, ("  level\n    below level\n", "moved to private\n"))
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads each file")
+    def test_an_index_that_cannot_be_read_does_not_stop_the_command(self):
+        closed = self.write(f"{self.PROJECT}/other/MEMORY.md", "- [[oak]]\n")
+        closed.chmod(0)
+        self.addCleanup(closed.chmod, 0o600)
+        self.write(f"{self.PROJECT}/oak.md", "x\n")
+        self.write(f"{self.PROJECT}/MEMORY.md", "- [[oak]]\n")
+        r = self.mem("scope", f"~/{self.PROJECT}/oak.md", "private", cwd=self.home)
+        self.assertEqual((r.returncode, r.stdout), (0, "moved to private\n" + telling("1")))
+
     def test_an_indented_line_that_lost_a_part_is_named(self):
         out = self.scope("- [oak](oak.md) sun\n  - [oak](oak.md) a; [elm](elm.md) b\n")
         self.assertEqual(out, ("  - [elm](elm.md) b\n", "moved to private\n" + telling("1")))

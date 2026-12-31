@@ -371,7 +371,7 @@ def telling_messages(dropped: Dropped, home: Path) -> Iterator[str]:
         if not names:
             continue
         for index in sorted(project.rglob("MEMORY.md")):
-            if index.is_symlink() or not index.is_file():
+            if index.is_symlink() or not index.is_file() or not os.access(index, os.R_OK):
                 continue
             lines = index.read_bytes().splitlines(keepends=True)
             numbers = telling_lines(lines, names, dropped.below.get(index, set()))
