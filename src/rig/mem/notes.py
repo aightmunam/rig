@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from rig.domain.access import private_roots
-from rig.domain.notes import INDEX_NAMES, Note, Scope, claude_name, parse
+from rig.domain.notes import INDEX_NAMES, Note, Scope, claude_name, note_from
 from rig.errors import RigError
 
 if TYPE_CHECKING:
@@ -157,14 +157,8 @@ def load_notes(home: Path, folders: Folders) -> list[Note]:
             edited = time.strftime("%Y-%m-%d", time.localtime(path.stat().st_mtime))
         except OSError:
             continue
-        fields, body = parse(text)
-        description = fields.get("description") or next(
-            (line.strip() for line in body.split("\n") if line.strip()), ""
-        )
         repo = repo_of(os.path.realpath(path), home)
-        notes.append(
-            Note(path, fields.get("name") or path.stem, description, body, scope, repo, edited)
-        )
+        notes.append(note_from(path, text, scope, repo, edited))
     return notes
 
 

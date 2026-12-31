@@ -5,6 +5,7 @@ It prints counts and scores, never a prompt or a note."""
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import os
@@ -402,7 +403,9 @@ def run_set(name: str) -> None:
     home = mem_home()
     listed = listed_notes()
     notes = [
-        n._replace(repo=hook_repo(n.repo)) for n in shared_notes(home) if str(n.path) in listed
+        dataclasses.replace(n, repo=hook_repo(n.repo))
+        for n in shared_notes(home)
+        if str(n.path) in listed
     ]
     if gone := len(listed - {str(n.path) for n in notes}):
         raise SetupError(

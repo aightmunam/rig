@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from enum import Enum
 from pathlib import Path
 from unittest import mock
 
@@ -312,6 +313,31 @@ class ScopeTest(MemCase):
 
 class DomainTest(unittest.TestCase):
     """The rules of rig.domain that need no home."""
+
+    def test_each_type_is_a_frozen_dataclass_or_an_enum(self):
+        for name in sorted(path.stem for path in (ROOT / "src/rig/domain").glob("[!_]*.py")):
+            module = importlib.import_module(f"rig.domain.{name}")
+            for kind in vars(module).values():
+                if not isinstance(kind, type) or kind.__module__ != module.__name__:
+                    continue
+                with self.subTest(module=name, kind=kind.__name__):
+                    frozen = getattr(kind, "__dataclass_params__", None)
+                    self.assertTrue(issubclass(kind, Enum) or (frozen and frozen.frozen))
+
+    def test_note_text_table(self):
+        from rig.domain.notes import Note, Scope, note_from
+
+        path = Path("/m/elm.md")
+        for text, name, description, body in (
+            ("---\nname: Elm\ndescription: A tree.\n---\nBody", "Elm", "A tree.", "Body"),
+            ("\n  First line. \nSecond", "elm", "First line.", "\n  First line. \nSecond"),
+            ("---\nname:\n---\n", "elm", "", ""),
+        ):
+            with self.subTest(text):
+                self.assertEqual(
+                    note_from(path, text, Scope.SHARED, "app", "2026-01-02"),
+                    Note(path, name, description, body, Scope.SHARED, "app", "2026-01-02"),
+                )
 
     def test_folder_list_table(self):
         from rig.domain.access import Folders, parse_folders

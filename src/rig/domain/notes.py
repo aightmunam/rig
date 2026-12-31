@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from enum import Enum
 from itertools import takewhile
 from pathlib import Path
-from typing import NamedTuple
 
 INDEX_NAMES = ("MEMORY.md", "README.md")
 HOME_PROJECT = "_home"
 
 
-class Note(NamedTuple):
+@dataclass(frozen=True)
+class Note:
     path: Path
     name: str
     description: str
@@ -37,6 +38,15 @@ def project_name(claude: str, prefix: str) -> str:
         return HOME_PROJECT
     short = claude.removeprefix(prefix + "-")
     return claude if short in ("", ".", "..") else short
+
+
+def note_from(path: Path, text: str, scope: Scope, repo: str, edited: str) -> Note:
+    """The note in a text. Its first line with words is the description when it names none."""
+    fields, body = parse(text)
+    description = fields.get("description") or next(
+        (line.strip() for line in body.split("\n") if line.strip()), ""
+    )
+    return Note(path, fields.get("name") or path.stem, description, body, scope, repo, edited)
 
 
 def parse(text: str) -> tuple[dict[str, str], str]:
