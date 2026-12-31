@@ -2591,6 +2591,26 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         self.assertFalse(self.state_file.exists())
         self.assertEqual(self.docker_log.read_text() if self.docker_log.exists() else "", "")
 
+    def test_resolve_checkout_reads_git_in_two_calls(self):
+        tree = make_checkout(self.tmp, "demo")
+        head = subprocess.run(["git", "-C", str(tree), "rev-parse", "--short", "HEAD"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        with mock.patch.object(checkout.subprocess, "run", wraps=subprocess.run) as run:
+            found = checkout.resolve_checkout(tree, None)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(found, checkout.Checkout(tree.resolve(), "demo", "main", head, True, None))
+
+    def test_resolve_checkout_of_a_repo_without_commits(self):
+        tree = self.tmp / "fresh"
+        subprocess.run(["git", "init", "-q", str(tree)], check=True)
+        self.assertEqual(checkout.resolve_checkout(tree, None),
+                         checkout.Checkout(tree.resolve(), "fresh", "-", "-", True, None))
+
+    def test_resolve_checkout_refuses_a_path_with_a_newline(self):
+        tree = make_checkout(self.tmp, "two\nlines")
+        with self.assertRaisesRegex(errors.RigError, "unexpected paths"):
+            checkout.resolve_checkout(tree, None)
+
     def test_launch_plan_lines_match_dry_run(self):
         tree = self.run_checkout()
         r = run_rig("up", "--dry-run", "--json", "--run", "r1", cwd=tree, env=self.env)
