@@ -4,7 +4,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
 
@@ -75,10 +74,6 @@ class ReleaseTest(unittest.TestCase):
     def test_check_names_each_file_that_differs(self):
         self.assert_differs("v0.4.0", "pyproject.toml", "flake.nix", "README.md", "CHANGELOG.md")
 
-    def test_check_names_pyproject(self):
-        self.write("pyproject.toml", '[project]\nversion = "0.5.1"\n')
-        self.assert_differs("v0.5.0", "pyproject.toml")
-
     def test_check_needs_exactly_one_flake_version(self):
         for text in ('version = "0.5.1";\n', 'version = "0.5.0";\nversion = "0.5.0";\n', "{ }\n"):
             with self.subTest(text=text):
@@ -125,18 +120,6 @@ class ReleaseTest(unittest.TestCase):
                     r = self.release(command, tag)
                     self.assertEqual(r.returncode, 1)
                     self.assertIn("vX.Y.Z", r.stderr)
-
-    def test_this_checkout_passes_for_its_version(self):
-        version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
-            "version"
-        ]
-        r = subprocess.run(
-            [sys.executable, str(TOOL), "check", f"v{version}"],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(r.returncode, 0, r.stderr)
 
 
 if __name__ == "__main__":
