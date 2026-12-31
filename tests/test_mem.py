@@ -529,19 +529,9 @@ class SearchTest(MemCase):
     def test_excluded_folder_is_never_read(self):
         self.memory("old.md", "A zebra fact.", "Developer/dead")
         self.write("thoughts/repos/dead/page.md", "A zebra plan.")
-        self.folder_list(
-            FOLDERS + f"exclude ~/.claude/projects/{self.project('Developer/dead')}\n"
-            "exclude ~/thoughts/repos/dead\n"
-        )
-        for cwd in (self.home, self.home / ".t3/scratch/x", self.cwd):
-            with self.subTest(cwd=cwd):
-                r = self.mem("search", "zebra", cwd=cwd)
-                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-
-    def test_a_link_in_an_excluded_folder_is_never_read(self):
         text = self.write("journal/doc.md", "A zebra fact.")
         self.link(f".claude/projects/{self.project('Developer/dead')}/memory/note.md", text)
-        self.link("thoughts/repos/dead/page.md", text)
+        self.link("thoughts/repos/dead/link.md", text)
         self.folder_list(
             FOLDERS + f"exclude ~/.claude/projects/{self.project('Developer/dead')}\n"
             "exclude ~/thoughts/repos/dead\n"
