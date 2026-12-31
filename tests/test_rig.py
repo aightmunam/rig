@@ -1016,6 +1016,12 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                 ):
                     self.assertEqual(root(), expected)
 
+    def test_load_config_names_a_file_that_is_not_utf8(self):
+        (self.tmp / "rig.toml").write_bytes(b'venv = "\xff"\n')
+        with self.assertRaises(errors.ConfigError) as caught:
+            config.load_config(self.tmp)
+        self.assertIn(f"{self.tmp / 'rig.toml'}: 'utf-8' codec", caught.exception.msg)
+
     def test_expand_unknown_name_raises_config_error(self):
         self.assertEqual(config.expand("{port.app}/x", {"port.app": "18999"}), "18999/x")
         with self.assertRaises(errors.ConfigError):

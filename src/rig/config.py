@@ -298,6 +298,8 @@ def load_config(skill_dir: Path) -> Config:
         return _config(skill_dir, tomllib.loads(path.read_text(encoding="utf-8")))
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}: {e}", "fix the TOML syntax") from e
+    except UnicodeDecodeError as e:
+        raise ConfigError(f"{path}: {e}", "save the file as UTF-8") from e
 
 
 PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
