@@ -290,6 +290,11 @@ def out(r: subprocess.CompletedProcess[bytes]) -> str:
     return r.stdout.decode().strip()
 
 
+def z_names(repo: Path, *args: str, step: Step) -> list[str]:
+    names = git(repo, *args, "-z", step=step).stdout.decode().split("\0")
+    return [name for name in names if name]
+
+
 def resolve_conflict(repo: Path, path: str, code: str, host: str, sha: str) -> str | None:
     def run(*args: str) -> None:
         # A note name can hold glob characters, and must not match the other conflicts.
@@ -320,11 +325,7 @@ def resolve_conflict(repo: Path, path: str, code: str, host: str, sha: str) -> s
 
 
 def unmerged(repo: Path) -> list[tuple[str, str]]:
-    entries = (
-        git(repo, "status", "--porcelain=v1", "--no-renames", "-z", step=Step.MERGE)
-        .stdout.decode()
-        .split("\0")
-    )
+    entries = z_names(repo, "status", "--porcelain=v1", "--no-renames", step=Step.MERGE)
     return [(e[:2], e[3:]) for e in entries if e[:2] in RESOLUTIONS or "U" in e[:2]]
 
 
@@ -504,12 +505,7 @@ def recover_interrupted(s: Settings, conflicts: list[str]) -> None:
 
 def commit_all(s: Settings, message: str | None) -> bool:
     git(s.repo, "add", "-A", step=Step.COMMIT)
-    names = (
-        git(s.repo, "diff", "--cached", "--name-only", "-z", step=Step.COMMIT)
-        .stdout.decode()
-        .split("\0")
-    )
-    staged = [p for p in names if p]
+    staged = z_names(s.repo, "diff", "--cached", "--name-only", step=Step.COMMIT)
     if staged:
         git(s.repo, "commit", "-q", "-m", message or default_message(staged), step=Step.COMMIT)
     return bool(staged)
@@ -555,14 +551,10 @@ def failed(
 
 
 def save_changes(s: Settings) -> list[str]:
-    names = (
-        git(s.repo, "diff", "--name-only", "-z", "HEAD", step=Step.RECOVER)
-        .stdout.decode()
-        .split("\0")
-    )
+    names = z_names(s.repo, "diff", "--name-only", "HEAD", step=Step.RECOVER)
     refs = ("HEAD", "MERGE_HEAD") if (s.repo / ".git" / "MERGE_HEAD").exists() else ("HEAD",)
     copies = []
-    for name in dict.fromkeys(n for n in names if n):
+    for name in dict.fromkeys(names):
         path = s.repo / name
         if path.is_symlink() or not path.is_file():
             continue
