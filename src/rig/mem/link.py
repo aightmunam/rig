@@ -193,7 +193,7 @@ def link_folder(
     if went:
         dropped.went.setdefault(target, []).extend(went)
     for project in (move.folder, target):
-        drop_notes(leaving, project, dropped, target, move.side, home, folders)
+        drop_notes(leaving, project, dropped, target, (Scope.SHARED,), home, folders)
     kept = move_files(apart) or ([] if fresh else move_files(rest))
     if kept:
         return kept

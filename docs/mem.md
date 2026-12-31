@@ -59,12 +59,12 @@ The link in the line is the path from the folder of that `MEMORY.md`, for exampl
 ## Index lines
 
 When `scope` or `link` moves a note to the other side, it takes the note out of each `MEMORY.md` that the note leaves.
-A `MEMORY.md` with another scope than the note had stays as it is, with no message. Examples are a `MEMORY.md` below a `private` or `exclude` path, and a link to a private file.
+These stay as they are, with no message: a `MEMORY.md` below an `exclude` path, a `MEMORY.md` that is a link to a private file, and a private `MEMORY.md` when you run `link`, or `scope` in a folder that does not see private notes.
 A line that links only this note goes.
 A line that also links other notes, such as `- Trees: [oak](oak.md) needs sun; [elm](elm.md)`, keeps them when all of these are true:
 
 - `; ` splits the line into parts, and each part links exactly one note.
-- The link of each part that stays is the path of a file below the folder of the `MEMORY.md`, spelled as on the disk. An encoded path (`my%20elm.md`), an absolute path, a path with `~` or `..` and the path of a missing file do not count.
+- The link of each part that stays is the path of a file below the folder of the `MEMORY.md`, spelled as on the disk. A file that the run may not see counts as missing. An encoded path (`my%20elm.md`), an absolute path, a path with `~` or `..` and the path of a missing file do not count.
 - Each part after the first starts with the link of its note.
 - The parts that stay do not have the name of a file that leaves, without its extension, as a word. `rig mem` also looks in the text without percent codes.
 
@@ -91,7 +91,7 @@ A line is named when one of these is true:
 - It is indented deeper than a line from which this run took the link of the note, with no line of the same or a smaller indent between them. Blank lines do not count.
 
 `rig mem` changes none of these lines, so read and correct them. It prints no text of a line and no name of a note.
-`scope` and `link` do not look in a `MEMORY.md` that is not shared, and do not name it.
+These messages do not look in a `MEMORY.md` that is not shared, and do not name it.
 The link of a session start names no line.
 
 A link whose path has a `)` is not seen as a link to another note, so that note can lose its line with no message.

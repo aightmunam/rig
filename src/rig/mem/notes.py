@@ -15,7 +15,7 @@ from rig.domain.notes import INDEX_NAMES, Note, Scope, claude_name, note_from, p
 from rig.errors import RigError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Collection, Iterable, Iterator
 
     from rig.domain.access import Folders
 
@@ -224,9 +224,8 @@ def move_note(
         given = parse(read_text(source) or "")[0].get("name")
         names = filter(None, (source.stem, given))
         dropped.went[project] = [(target, name) for name in names]
-    leaves = Scope(parts[0])
     drop_notes(
-        [Path(*parts[3:])], Path(memory, *parts[:3]), dropped, project, leaves, home, folders
+        [Path(*parts[3:])], Path(memory, *parts[:3]), dropped, project, visible, home, folders
     )
     os.rename(source, target)
     return True
@@ -275,12 +274,14 @@ def holds(text: bytes, names: list[str]) -> bool:
     )
 
 
-def without_notes(line: bytes, own: list[str], names: list[str], folder: Path) -> bytes | None:
+def without_notes(
+    line: bytes, own: list[str], names: list[str], there: Collection[str]
+) -> bytes | None:
     """The line without the parts that leave, or None when rig is not sure which text is about
     which note.
 
-    own has the paths of the notes that leave. A part that stays links a file of the folder and
-    holds none of the names.
+    own has the paths of the notes that leave. A part that stays links a file of there and holds
+    none of the names.
     """
     from rig.domain.index import split_line
 
@@ -288,10 +289,18 @@ def without_notes(line: bytes, own: list[str], names: list[str], folder: Path) -
     if parted is None:
         return None
     stay = parted.without([os.fsencode(path) for path in own])
-    there = {str(path.relative_to(folder)) for path in folder.rglob("*.md") if path.is_file()}
     if holds(stay.body, names) or any(os.fsdecode(p.target) not in there for p in stay.parts):
         return None
     return stay.text
+
+
+def may_change(index: Path, visible: tuple[Scope, ...], home: Path, folders: Folders) -> bool:
+    """Whether a run that sees these scopes may read an index and write it again.
+
+    A new index takes the place of a link, so the text of a private file would become shared.
+    """
+    scope = scope_of(index, home, folders)
+    return scope in visible and (scope is Scope.SHARED or not index.is_symlink())
 
 
 def drop_notes(
@@ -299,17 +308,17 @@ def drop_notes(
     project: Path,
     dropped: Dropped,
     place: Path,
-    side: Scope,
+    visible: tuple[Scope, ...],
     home: Path,
     folders: Folders,
 ) -> None:
     """Take notes out of each MEMORY.md of their folders and the folders above, up to project.
 
-    leaving has the paths of the notes from project. An index that is not on the side that they
-    leave stays as it is: a shared folder can have a private index, or a link to one.
+    leaving has the paths of the notes from project. An index that may_change refuses stays as it
+    is, and no message can depend on it.
     A line that also links another note keeps that one, or goes as a whole. For a line that goes,
     dropped.lost gets the other notes that no line links now, by the path of the index below place,
-    but no name of a note that leaves, and nothing for an index on another side.
+    but no name of a note that leaves.
     """
     from rig.domain.index import indented_below, link_to
 
@@ -317,7 +326,7 @@ def drop_notes(
     notes = [p for p in leaving if p.suffix == ".md" and p.name not in INDEX_NAMES]
     for folder in dict.fromkeys(parent for path in leaving for parent in path.parents):
         index = project / folder / "MEMORY.md"
-        if not index.is_file() or scope_of(index, home, folders) is not side:
+        if not index.is_file() or not may_change(index, visible, home, folders):
             continue
         own = [str(path.relative_to(folder)) for path in leaving if path.is_relative_to(folder)]
         link = link_to(map(os.fsencode, own))
@@ -329,13 +338,18 @@ def drop_notes(
             to_note = link_to(map(os.fsencode, of_notes))
             taken = {n for n, line in enumerate(lines) if to_note.search(with_decoded(line))}
             under.update(indented_below(lines, taken))
+        there = {
+            str(path.relative_to(project / folder))
+            for path in (project / folder).rglob("*.md")
+            if path.is_file() and scope_of(path, home, folders) in visible
+        }
         kept, gone = [], []
         for line in lines:
             if not link.search(with_decoded(line)):
                 kept.append(line)
                 continue
             others = [name for name in note_links(line) if not holds(os.fsencode(name), names)]
-            rest = without_notes(line, own, names, project / folder) if others else b""
+            rest = without_notes(line, own, names, there) if others else b""
             if rest is None:
                 gone += others
             elif rest:
@@ -344,7 +358,7 @@ def drop_notes(
                     under.add(rest.rstrip(b"\r\n"))
         if kept != lines:
             write_index(index, kept)
-        if scope_of(named_index, home, folders) is side and (gone := unlisted(index, gone)):
+        if may_change(named_index, visible, home, folders) and (gone := unlisted(index, gone)):
             dropped.lost.setdefault(named_index, {}).update(dict.fromkeys(gone))
 
 

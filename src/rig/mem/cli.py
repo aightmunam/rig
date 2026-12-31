@@ -144,7 +144,7 @@ def check(args: argparse.Namespace) -> int:
     from pathlib import Path
 
     from rig.domain.notes import Scope
-    from rig.mem.notes import index_links, load_notes, location, read_text
+    from rig.mem.notes import index_links, load_notes, location, read_text, scope_of
 
     home, folders, access = session()
     for note in sorted(load_notes(home, folders), key=lambda n: n.path):
@@ -162,6 +162,7 @@ def check(args: argparse.Namespace) -> int:
         if note.repo and not any(
             link in (read_text(index) or "")
             for index, link in index_links(Path(location(note.path)), home)
+            if scope_of(index, home, folders) in access.search
         ):
             print(f"{name}: not in MEMORY.md")
 

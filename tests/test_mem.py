@@ -1168,6 +1168,49 @@ class TellingLineTest(MemCase):
             + telling("2", "other/MEMORY.md"),
         )
 
+    def test_a_folder_that_sees_private_notes_changes_a_private_index(self):
+        text = "- [oak](oak.md), [elm](elm.md) hush\nmum\n"
+        for listed in (self.PROJECT, f"{self.PROJECT}/MEMORY.md"):
+            with self.subTest(listed):
+                shutil.rmtree(self.home / "memory/private/projects", ignore_errors=True)
+                self.folder_list(f"{FOLDERS}private ~/{listed}\n")
+                self.write(f"{self.PROJECT}/oak.md", "x\n")
+                index = self.write(f"{self.PROJECT}/MEMORY.md", text)
+                r = self.mem("scope", f"~/{self.PROJECT}/oak.md", "private", cwd=self.home)
+                self.assertEqual(
+                    (r.returncode, r.stdout), (0, "moved to private\n" + lost("elm.md")), r.stderr
+                )
+                self.assertEqual(index.read_text(), "mum\n")
+
+    def test_no_folder_changes_a_link_to_a_private_index(self):
+        text = "- [oak](oak.md) hush\nmum\n"
+        self.folder_list(f"{FOLDERS}private ~/journal\nprivate ~/{self.PROJECT}/oak.md\n")
+        self.write(f"{self.PROJECT}/oak.md", "x\n")
+        index = self.home / self.PROJECT / "MEMORY.md"
+        index.symlink_to(self.write("journal/index.md", text))
+        r = self.mem("scope", f"~/{self.PROJECT}/oak.md", "private", cwd=self.home)
+        self.assertEqual((r.returncode, r.stdout), (0, "moved to private\n"), r.stderr)
+        self.assertEqual((index.read_text(), index.is_symlink()), (text, True))
+
+    def test_no_message_depends_on_a_private_file_that_a_line_links(self):
+        self.folder_list(f"{FOLDERS}private ~/{self.PROJECT}/sub\n")
+        self.write(f"{self.PROJECT}/sub/elm.md", "x\n")
+        self.write(f"{self.PROJECT}/oak.md", "x\n")
+        index = self.write(f"{self.PROJECT}/MEMORY.md", "- [o](oak.md); [e](sub/elm.md)\n")
+        r = self.mem("scope", f"~/{self.PROJECT}/oak.md", "private")
+        self.assertEqual(
+            (r.stdout, index.read_text()), ("moved to private\n" + lost("sub/elm.md"), "")
+        )
+
+    def test_check_does_not_depend_on_an_index_that_is_not_shared(self):
+        self.write(f"{self.PROJECT}/oak.md", "x\n")
+        for word in ("private", "exclude"):
+            self.folder_list(f"{FOLDERS}{word} ~/{self.PROJECT}/MEMORY.md\n")
+            for text in ("mum\n", "- [oak](oak.md)\n"):
+                with self.subTest(word, text=text):
+                    self.write(f"{self.PROJECT}/MEMORY.md", text)
+                    self.assertIn("oak.md: not in MEMORY.md\n", self.mem("check").stdout)
+
     def test_an_index_that_links_a_shared_file_is_named(self):
         self.write(f"{self.PROJECT}/oak.md", "x\n")
         self.write(f"{self.PROJECT}/list.md", "- [[oak]]\n")
