@@ -52,6 +52,10 @@ from rig.domain import app as app_domain
 from rig.domain import run as run_domain
 from rig.domain import slots as slots_domain
 
+# A git hook exports GIT_DIR. With it, the git calls of the tests change the repo of the hook.
+for name in [name for name in os.environ if name.startswith("GIT_")]:
+    del os.environ[name]
+
 
 class QuickHTTPServer(http.server.HTTPServer):
     """HTTPServer without the reverse DNS lookup that takes 35 s on macOS CI runners."""
@@ -160,9 +164,7 @@ class RigTest(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
         (self.tmp / "verify").mkdir()
-        self.env = {
-            k: v for k, v in os.environ.items() if k != "RIG_REPO" and not k.startswith("GIT_")
-        }
+        self.env = {k: v for k, v in os.environ.items() if k != "RIG_REPO"}
         self.env.update(
             RIG_VERIFY_DIR=str(self.tmp / "verify"),
             RIG_CACHE_DIR=str(self.tmp / "cache"),
