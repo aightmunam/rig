@@ -22,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -50,6 +51,10 @@ from rig.cli import COMMANDS, build_parser, main
 from rig.domain import app as app_domain
 from rig.domain import run as run_domain
 from rig.domain import slots as slots_domain
+
+# A git hook exports GIT_DIR. With it, the git calls of the tests change the repo of the hook.
+for name in [name for name in os.environ if name.startswith("GIT_")]:
+    del os.environ[name]
 
 
 class QuickHTTPServer(http.server.HTTPServer):
@@ -159,9 +164,7 @@ class RigTest(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.addCleanup(self._tmp.cleanup)
         (self.tmp / "verify").mkdir()
-        self.env = {
-            k: v for k, v in os.environ.items() if k != "RIG_REPO" and not k.startswith("GIT_")
-        }
+        self.env = {k: v for k, v in os.environ.items() if k != "RIG_REPO"}
         self.env.update(
             RIG_VERIFY_DIR=str(self.tmp / "verify"),
             RIG_CACHE_DIR=str(self.tmp / "cache"),
@@ -255,13 +258,14 @@ class RigTest(unittest.TestCase):
             time.sleep(0.05)
 
     def test_worker_run_from_up_to_cleanup(self):
-        tree = self.worker_checkout()
+        tree = self.worker_checkout(self.WORKER.replace("time;", "time; time.sleep(1);"))
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(r.stdout.startswith("ready pid="), r.stdout)
         self.assertNotIn("base=", r.stdout)
         pid = int(r.stdout.split()[1].removeprefix("pid="))
         self.addCleanup(kill_quietly, pid)
+        self.assertIn("worker ready", (self.state_file.parent / "app.log").read_text())
 
         r = run_rig("doctor", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -613,6 +617,9 @@ class RigTest(unittest.TestCase):
             "time.sleep(60)"
         )
         argv = ["run", "t", "--cwd", "{run}", "--", "sh", "-c", f"python3 -c '{escape}' & sleep 60"]
+        # A shell starts a background job with SIGINT ignored, and rig would inherit that.
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
         rig = subprocess.Popen(
             [*rig_cmd(), *argv],
             cwd=tree,
@@ -877,7 +884,12 @@ class RigTest(unittest.TestCase):
         hosts = "postgresql://u@127.0.0.1,localhost:5432/x?host=/tmp"
         slash = 'base_url = "http://127.0.0.1:{port.app}/"\nopenapi = "openapi.json"\n'
         self.assertEqual(self.check_problems(demo + slash), [])
-        self.assertEqual(self.check_problems(self.full()), [])
+        every_key = (
+            'max_runs = 2\napp = { name = "a", cmd = ["true"] }\n'
+            'deps = { check = ["true"], sync = ["true"] }\n' + self.full()
+        )
+        self.assertEqual(set(tomllib.loads(every_key)), config.TOP_KEYS)
+        self.assertEqual(self.check_problems(every_key), [])
         for url in (
             hosts,
             "postgresql+psycopg://u:p@127.0.0.1/x?host=127.0.0.1:5432",
@@ -1002,8 +1014,8 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         env = self.fake_poetry("echo 'no env' >&2; exit 1")
         r = run_rig("check", cwd=tree, env=env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("venv", r.stderr)
-        self.assertIn("poetry", r.stderr)
+        self.assertIn("found no venv: no env", r.stderr)
+        self.assertIn("run 'poetry sync'", r.stderr)
 
     def test_check_names_missing_poetry_venv_dir(self):
         tree = self.full_checkout(replace={'venv = "venv"': 'venv = "poetry"'})
@@ -1850,21 +1862,19 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(len(kept), 1, kept)
 
     def test_max_runs_lists_only_live_lanes(self):
-        lane_a, lane_b = self.two_lanes("max_runs = 2\n")
+        lane_a, lane_b = self.two_lanes("max_runs = 1\n")
         self.up_ok(lane_a)
         self.write_lane_state("lane-c", "UP", 99999, 1)
-        self.up_ok(lane_b)
-        r = run_rig("info", "slot", cwd=lane_b, env=self.env)
-        self.assertEqual(r.stdout.strip(), "1", r.stderr)
-        r = run_rig("cleanup", cwd=lane_b, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
-        rig_toml.write_text(
-            rig_toml.read_text().replace("max_runs = 2", "max_runs = 1"), encoding="utf-8"
-        )
         r = run_rig("up", cwd=lane_b, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("max_runs 1 reached for demo (up lanes: lane-a)", r.stderr)
+        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
+        rig_toml.write_text(
+            rig_toml.read_text().replace("max_runs = 1", "max_runs = 2"), encoding="utf-8"
+        )
+        self.up_ok(lane_b)
+        r = run_rig("info", "slot", cwd=lane_b, env=self.env)
+        self.assertEqual(r.stdout.strip(), "1", r.stderr)
 
     def test_run_from_up_to_cleanup(self):
         tree = self.run_checkout()
@@ -2134,15 +2144,14 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     def test_failed_dependency_sync_is_the_cause_doctor_reports(self):
         tree = self.run_checkout(
             'deps = { check = ["false"], '
-            'sync = ["sh", "-c", "echo no matching distribution for nopkg; exit 2"] }\n'
+            'sync = ["sh", "-c", "echo no match for $((6 * 7)); exit 2"] }\n'
         )
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         r = run_rig("doctor", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("deps.sync", r.stderr)
-        self.assertIn("exit 2", r.stderr)
-        self.assertIn("no matching distribution for nopkg", r.stderr)
+        self.assertIn("FAILED at step deps.sync (exit 2):", r.stderr)
+        self.assertRegex(r.stderr, r"last lines of .+:\nno match for 42\n")
 
     def test_check_reports_failing_dependencies_and_never_syncs(self):
         tree = self.run_checkout(
@@ -2416,6 +2425,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             )
             with (
                 mock.patch.object(os, "kill", side_effect=PermissionError),
+                mock.patch.object(os, "killpg", side_effect=PermissionError),
                 self.assertRaises(errors.RigError) as raised,
             ):
                 run_commands.cleanup(ctx)
@@ -2459,7 +2469,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             with self.subTest(item=item):
                 r = run_rig("routes", cwd=tree, env=self.env)
                 self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
-                self.assertRegex(r.stderr, r"\Aerror: .+\nfix: .+")
+                self.assertIn("answered 200 with invalid OpenAPI paths", r.stderr)
 
     def test_routes_refused_connection_names_fix(self):
         with socket.socket() as sock:
@@ -2486,10 +2496,11 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         tree = self.db_checkout()
         r = run_rig("db", "select 1", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        lines = self.docker_lines()
-        self.assertEqual(len(lines), 1, lines)
-        self.assertTrue(lines[0].startswith("compose -p demo-verify -f"), lines[0])
-        self.assertIn("exec -T", lines[0])
+        compose = self.tmp / "verify" / "demo" / "compose.yaml"
+        self.assertEqual(
+            self.docker_lines(),
+            [f"compose -p demo-verify -f {compose} exec -T db psql -At -c select 1"],
+        )
 
     def test_db_and_publish_replace_invalid_utf8(self):
         tree = self.db_checkout()
@@ -2861,7 +2872,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         tree = self.run_checkout()
         r = run_rig("call", "list", "GET", "@example.com/x", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-        self.assertIn("path", r.stderr)
+        self.assertIn("'@example.com/x' must start with /", r.stderr)
 
     def test_call_rejects_malformed_header(self):
         tree = self.demo_checkout()
@@ -2869,7 +2880,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             with self.subTest(header=header):
                 r = run_rig("call", "list", "GET", "/", "-H", header, cwd=tree, env=self.env)
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
-                self.assertIn("-H", r.stderr)
+                self.assertIn("a header must have the shape 'Name: value'", r.stderr)
                 self.assertNotIn("Traceback", r.stderr)
 
     def test_missing_program_other_than_docker_gets_its_own_fix(self):
@@ -2933,7 +2944,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(proof.read_text(), "keep this evidence")
 
-    def test_setup_sees_the_caller_environment(self):
+    def test_setup_gets_the_callers_path(self):
         tree = self.run_checkout(
             'setup = [ { name = "env", cmd = ["/bin/sh", "{tree}/record-env.sh"] } ]\n'
         )
@@ -3198,7 +3209,9 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         self.env["RIG_DOCKER"] = str(self.tmp / "missing-docker")
         r = run_rig("db", "select 1", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1)
-        self.assertRegex(r.stderr, r"\Aerror: db.+\nfix: .+")
+        self.assertRegex(
+            r.stderr, r"\Aerror: db step psql could not start: .+\nfix: check db.cwd in rig.toml"
+        )
 
     def test_call_preserves_repeated_response_headers_in_proof(self):
         answer = [
@@ -3228,8 +3241,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
     def test_run_checked_raises_with_output_tail(self):
         with self.assertRaises(errors.RigError) as caught:
             process.run_checked(["sh", "-c", "printf '%3000s' x; exit 3"], "demo step", "fix it")
-        self.assertIn("demo step exited 3", caught.exception.msg)
-        self.assertLessEqual(len(caught.exception.msg.split(":\n", 1)[1]), 2000)
+        self.assertEqual(caught.exception.msg, "demo step exited 3:\n" + " " * 1999 + "x")
 
     def test_templates_reaches_every_template_field(self):
         self.full_checkout()
@@ -3448,18 +3460,18 @@ env = { ACTIVE_MODE = "{mode}", REMOVED = false }
         payload = tree / "event.json"
         payload.write_text("{}")
         cases = (
-            ("file", ["python3", "-c", "print(1)"], tree / "missing.json"),
-            ("executable", [str(self.tmp / "missing-helper")], payload),
-            ("exit", ["python3", "-c", "import sys; sys.exit(3)"], payload),
-            ("config", None, payload),
+            ("file", ["python3", "-c", "print(1)"], tree / "missing.json", "cannot read"),
+            ("executable", [str(self.tmp / "missing-helper")], payload, "could not start"),
+            ("exit", ["python3", "-c", "import sys; sys.exit(3)"], payload, "exited 3"),
+            ("config", None, payload, "has no publish step"),
         )
-        for name, cmd, file in cases:
+        for name, cmd, file, error in cases:
             step = 'publish = { name = "broker", cmd = ' + json.dumps(cmd) + " }\n" if cmd else ""
             config.write_text(original + step)
             with self.subTest(case=name):
                 r = run_rig("publish", str(file), cwd=tree, env=self.env)
                 self.assertEqual(r.returncode, 1)
-                self.assertRegex(r.stderr, r"\Aerror: publish.+\n+fix: .+")
+                self.assertRegex(r.stderr, rf"\Aerror: publish.+{error}.*\n+fix: .+")
 
     def test_queues_without_config_names_the_key(self):
         tree = self.demo_checkout()
@@ -3534,14 +3546,19 @@ settle_timeout = 1
             (compose_env.get("VERIFY_APP_PORT"), compose_env.get("DOCKER_HOST")),
             (str(DB_PORT), "tcp://x"),
         )
-        for rows, code in (("bad row\n", 0), ("q\tno\t0\t1\n", 0), ("broker down\n", 3), ("", 0)):
+        for rows, code, error in (
+            ("bad row\n", 0, "invalid row"),
+            ("q\tno\t0\t1\n", 0, "invalid row"),
+            ("broker down\n", 3, "exited 3"),
+            ("", 0, "could not start"),
+        ):
             self.write_queue_output(rows, code)
             if not rows:
                 self.env["RIG_DOCKER"] = str(self.tmp / "missing-docker")
             with self.subTest(rows=rows):
                 r = run_rig("queues", "--lane", "main", cwd=tree, env=self.env)
                 self.assertEqual(r.returncode, 1)
-                self.assertRegex(r.stderr, r"\Aerror: .*queues(.|\n)*\nfix: .+")
+                self.assertRegex(r.stderr, rf"\Aerror: queues.+{error}(.|\n)*\nfix: .+")
 
     def assert_did_not_settle(self, r: subprocess.CompletedProcess[str]) -> None:
         self.assertEqual((r.returncode, r.stdout), (1, ""), r.stderr)
@@ -3747,8 +3764,8 @@ settle_timeout = 1
 
     def test_tracked_files_hold_no_host_name(self):
         host = socket.gethostname().split(".")[0]
-        if len(host) < 4:
-            self.skipTest("host name too short to scan for")
+        if len(host) < 4 or host in ("localhost", "runner", "ubuntu"):
+            self.skipTest("host name too short or too common to scan for")
         for path in tracked_files():
             with self.subTest(path=str(path.relative_to(ROOT))):
                 lines = path.read_text(encoding="utf-8").splitlines()
