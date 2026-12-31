@@ -5,9 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, fields
 from enum import Enum
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from rig.domain.notes import Scope
 from rig.errors import ConfigError
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 
 @dataclass(frozen=True)
@@ -48,6 +52,24 @@ def parse_folders(data: bytes, path: Path, home: Path) -> Folders:
 
 def private_roots(home: Path, folders: Folders) -> tuple[Path, ...]:
     return (home / "memory" / "private", *folders.private)
+
+
+def parts_below(place: str, root: str) -> list[str] | None:
+    """The names from a real root down to a place, or None when the place is not below it."""
+    if place.startswith("/") != root.startswith("/"):
+        raise ValueError("cannot compare an absolute and a relative path")
+    names, top = ([n for n in path.split("/") if n not in ("", ".")] for path in (place, root))
+    return names[len(top) :] if names[: len(top)] == top else None
+
+
+def project_below(project: str, names: Iterable[str]) -> bool:
+    """Whether a project is one of the names, or a folder below one of them."""
+    return any(project == name or project.startswith(name + "-") for name in names)
+
+
+def strictest(sides: Iterable[Scope]) -> Scope:
+    """The side of a path from the sides of its places. It asks for none after a private one."""
+    return Scope.PRIVATE if Scope.PRIVATE in sides else Scope.SHARED
 
 
 class Folder(Enum):

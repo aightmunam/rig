@@ -359,6 +359,41 @@ class DomainTest(unittest.TestCase):
                 parse_folders(data, path, home)
             self.assertEqual(caught.exception.msg, f"/list.txt:{problem}")
 
+    def test_place_table(self):
+        from rig.domain.access import parts_below
+
+        for place, root, expected in (
+            ("/a/b", "/a/b", []),
+            ("/a/b/c/d.md", "/a/b", ["c", "d.md"]),
+            ("//a/b/", "/a", ["b"]),
+            ("/a", "/", ["a"]),
+            ("/a/bc", "/a/b", None),
+            ("/a", "/a/b", None),
+        ):
+            with self.subTest(place=place, root=root):
+                self.assertEqual(parts_below(place, root), expected)
+                self.assertEqual(os.path.commonpath((place, root)) == root, expected is not None)
+        with self.assertRaises(ValueError):
+            parts_below("a/b", "/a")
+
+    def test_strictest_side_table(self):
+        from rig.domain.access import project_below, strictest
+        from rig.domain.notes import Scope
+
+        for sides, expected in {
+            (Scope.SHARED, Scope.SHARED): Scope.SHARED,
+            (Scope.SHARED, Scope.PRIVATE): Scope.PRIVATE,
+            (Scope.PRIVATE, Scope.SHARED): Scope.PRIVATE,
+        }.items():
+            with self.subTest(sides):
+                self.assertIs(strictest(sides), expected)
+        places = iter((Scope.PRIVATE, Scope.SHARED))
+        strictest(places)
+        self.assertEqual(list(places), [Scope.SHARED])
+        for project, expected in {"-h-app": True, "-h-app-sub": True, "-h-apple": False}.items():
+            with self.subTest(project):
+                self.assertIs(project_below(project, ("-h-x", "-h-app")), expected)
+
 
 class SearchTest(MemCase):
     def plant_private(self):

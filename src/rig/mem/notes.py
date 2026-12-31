@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from rig.domain.access import private_roots
+from rig.domain.access import parts_below, private_roots, project_below, strictest
 from rig.domain.notes import INDEX_NAMES, Note, Scope, claude_name, note_from
 from rig.errors import RigError
 
@@ -32,12 +32,11 @@ class NoSuchNote(RigError):
 
 
 def below(real: str, roots: Iterable[Path | str]) -> bool:
-    return any(os.path.commonpath((real, root)) == root for root in map(os.path.realpath, roots))
+    return any(parts_below(real, root) is not None for root in map(os.path.realpath, roots))
 
 
 def named(project: str, roots: Iterable[Path]) -> bool:
-    names = (claude_name(os.path.realpath(root)) for root in roots)
-    return any(project == name or project.startswith(name + "-") for name in names)
+    return project_below(project, (claude_name(os.path.realpath(root)) for root in roots))
 
 
 def claude_project(real: str, home: Path) -> str:
@@ -66,7 +65,7 @@ def shared_note(place: str, home: Path, folders: Folders) -> bool:
     return bool(project) and shared_project(project, folders)
 
 
-def strictest(
+def scope_by(
     path: Path,
     home: Path,
     folders: Folders,
@@ -75,17 +74,17 @@ def strictest(
     places = (location(path), os.path.realpath(path))
     if any(below(place, folders.exclude) for place in places):
         return None
-    if any(
-        below(place, private_roots(home, folders)) or not is_shared(place, home, folders)
+    return strictest(
+        Scope.PRIVATE
+        if below(place, private_roots(home, folders)) or not is_shared(place, home, folders)
+        else Scope.SHARED
         for place in places
-    ):
-        return Scope.PRIVATE
-    return Scope.SHARED
+    )
 
 
 def scope_of(path: Path, home: Path, folders: Folders) -> Scope | None:
     """The scope of a note, or None for a note that is never read."""
-    return strictest(path, home, folders, shared_note)
+    return scope_by(path, home, folders, shared_note)
 
 
 def shared_page(place: str, home: Path, folders: Folders) -> bool:
@@ -98,7 +97,7 @@ def shared_page(place: str, home: Path, folders: Folders) -> bool:
 
 def page_scope(path: Path, home: Path, folders: Folders) -> Scope | None:
     """The scope of any other path, or None below an exclude path."""
-    return strictest(path, home, folders, shared_page)
+    return scope_by(path, home, folders, shared_page)
 
 
 def repo_of(real: str, home: Path) -> str:
