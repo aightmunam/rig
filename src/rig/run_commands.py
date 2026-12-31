@@ -117,7 +117,8 @@ def up(ctx: Ctx) -> Result:
         state = starting_state(
             cfg, checkout, lane, Lease(lane.name, 0, True, ""), mode.name, evidence, ""
         )
-        return up_dry_run(cfg, launch(cfg, checkout, lane, state, prepared=False))
+        lines = launch(cfg, checkout, lane, state, prepared=False).lines()
+        return Result(0, {"commands": lines}, "\n".join(lines))
 
     root = cache_root() / cfg.repo
     root.mkdir(parents=True, exist_ok=True)
@@ -253,15 +254,20 @@ ResolvedStep = tuple[Step, list[str], str]
 class LaunchPlan:
     subs: dict[str, str]
     env: dict[str, str]
+    deps: list[ResolvedStep]
     compose_up: list[str] | None
     setup: list[ResolvedStep]
     app: ResolvedStep | None
 
     def lines(self) -> list[str]:
-        return ([f"compose: {shlex.join(self.compose_up)}"] if self.compose_up else []) + [
-            f"{s.name}: cd {shlex.quote(cwd)} && {shlex.join(argv)}"
-            for s, argv, cwd in (*self.setup, *([self.app] if self.app else []))
-        ]
+        def text(steps: Iterable[ResolvedStep]) -> list[str]:
+            return [
+                f"{s.name}: cd {shlex.quote(cwd)} && {shlex.join(argv)}" for s, argv, cwd in steps
+            ]
+
+        compose = [f"compose: {shlex.join(self.compose_up)}"] if self.compose_up else []
+        app = [self.app] if self.app else []
+        return [*text(self.deps), *compose, *text([*self.setup, *app])]
 
 
 def launch(
@@ -298,19 +304,11 @@ def launch(
     return LaunchPlan(
         subs,
         app_env(cfg, mode, subs),
+        [resolved(s) for s in ((cfg.deps.check, cfg.deps.sync) if cfg.deps else ())],
         compose_up,
         [resolved(s) for s in cfg.setup],
         resolved(app) if app else None,
     )
-
-
-def up_dry_run(cfg: Config, plan: LaunchPlan) -> Result:
-    lines = [
-        f"{s.name}: cd {shlex.quote(expand(s.cwd, plan.subs))} && "
-        f"{shlex.join(expand(t, plan.subs) for t in s.cmd)}"
-        for s in ((cfg.deps.check, cfg.deps.sync) if cfg.deps else ())
-    ] + plan.lines()
-    return Result(0, {"commands": lines}, "\n".join(lines))
 
 
 def run_dep(step: Step, ctx: dict[str, str]) -> tuple[int, Path, list[str], str]:
