@@ -56,6 +56,7 @@ class ReleaseTest(unittest.TestCase):
     def release(self, command: str, tag: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             [sys.executable, str(self.root / "tools" / "release.py"), command, tag],
+            check=False,
             cwd=tempfile.gettempdir(),
             capture_output=True,
             text=True,
@@ -130,7 +131,10 @@ class ReleaseTest(unittest.TestCase):
             "version"
         ]
         r = subprocess.run(
-            [sys.executable, str(TOOL), "check", f"v{version}"], capture_output=True, text=True
+            [sys.executable, str(TOOL), "check", f"v{version}"],
+            check=False,
+            capture_output=True,
+            text=True,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
 

@@ -467,7 +467,7 @@ class SyncTest(SyncCase):
         note.unlink()
         self.refused(bare, "secretname")
         self.refused(bare, "secretname")
-        alerts = re.findall(r"^sync failed at .*", self.notified.read_text(), re.M)
+        alerts = re.findall(r"^sync failed at .*", self.notified.read_text(), re.MULTILINE)
         self.assertEqual(
             [alert.partition(":")[0] for alert in alerts],
             ["sync failed at fetch", "sync failed at commit"],
@@ -490,7 +490,9 @@ class SyncTest(SyncCase):
         with mock.patch.object(thoughts, "push", push), mock.patch("sys.stderr"):
             self.assertEqual(sync.sync_shared(self.home, None), 2)
         self.refused(bare, "secretname")
-        self.assertEqual(len(re.findall("^sync failed at ", self.notified.read_text(), re.M)), 1)
+        self.assertEqual(
+            len(re.findall("^sync failed at ", self.notified.read_text(), re.MULTILINE)), 1
+        )
 
     def test_sync_without_a_remote_does_nothing(self):
         git(self.memory_repo, "init", "-q", "-b", "master")

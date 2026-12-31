@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import os
-from collections import namedtuple
 from enum import Enum
 from pathlib import Path
+from typing import NamedTuple
 
 from rig.errors import ConfigError
 from rig.mem.notes import Scope, below
 
-Folders = namedtuple("Folders", "shared private scratch exclude", defaults=((), (), (), ()))
+
+class Folders(NamedTuple):
+    shared: tuple[Path, ...] = ()
+    private: tuple[Path, ...] = ()
+    scratch: tuple[Path, ...] = ()
+    exclude: tuple[Path, ...] = ()
 
 
 def read_folders(home: Path) -> Folders:
@@ -22,7 +27,7 @@ def read_folders(home: Path) -> Folders:
         return Folders()
     except OSError as e:
         raise ConfigError(f"cannot read {path}: {e.strerror}", fix) from None
-    paths = {word: [] for word in Folders._fields}
+    paths: dict[str, list[Path]] = {word: [] for word in Folders._fields}
     for number, raw in enumerate(data.split(b"\n"), 1):
         try:
             entry = raw.decode().split("#", 1)[0].split(maxsplit=1)
@@ -49,7 +54,11 @@ class Folder(Enum):
     WORK = "work"
 
 
-Access = namedtuple("Access", "recall search guard")
+class Access(NamedTuple):
+    recall: tuple[Scope, ...]
+    search: tuple[Scope, ...]
+    guard: bool
+
 
 ACCESS = {
     Folder.PRIVATE: Access((Scope.SHARED, Scope.PRIVATE), (Scope.SHARED, Scope.PRIVATE), False),

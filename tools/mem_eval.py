@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Measure the recall of rig mem on real past prompts. It prints counts and scores, never a prompt or a note."""
+"""Measure the recall of rig mem on real past prompts. \
+It prints counts and scores, never a prompt or a note."""
 
 from __future__ import annotations
 
@@ -49,7 +50,10 @@ def share(part: float, whole: float) -> float:
 
 
 def score(rows: list) -> dict:
-    """Score one row for each prompt: whether it needs a note, and for each returned note whether it is useful."""
+    """Score one row for each prompt.
+
+    A row says whether the prompt needs a note, and for each returned note whether it is useful.
+    """
     returned = [useful for row in rows for useful in row["useful"]]
     no_need = [row for row in rows if not row["need"]]
     useful = share(sum(returned), len(returned))
@@ -116,7 +120,10 @@ def session_lines(path: Path):
 
 
 def typed_text(line: dict) -> str:
-    """The prompt that the user typed on a line, else an empty string. The format is not ours, so a field can be odd."""
+    """The prompt that the user typed on a line, else an empty string.
+
+    The format is not ours, so a field can be odd.
+    """
     typed = TYPED_SOURCES.get(str(line.get("entrypoint")), ())
     if (
         line.get("type") != "user"
@@ -137,7 +144,10 @@ def typed_text(line: dict) -> str:
 
 
 def throwaway(cwd: Path) -> bool:
-    """A test tool runs its prompts in a new hidden folder and removes it. The user typed none of them."""
+    """A test tool runs its prompts in a new hidden folder and removes it.
+
+    The user typed none of them.
+    """
     return cwd.name.startswith(".") and not cwd.is_dir()
 
 
@@ -150,12 +160,15 @@ def shared_cwd(cwd: str, home: Path, folders) -> bool:
 
 
 def hook_repo(repo: str) -> str:
-    """The repo as a hook gives it, also when the home of the evaluation is not the home of the user."""
+    """The repo as a hook gives it, also when the evaluation has another home than the user."""
     return repo.removeprefix(claude_name(os.path.realpath(Path.home())) + "-")
 
 
 def prompt_repo(cwd: Path, home: Path, folders) -> str:
-    """The repo of a session folder. A deleted worktree gets the checkout that one of its parent folders names."""
+    """The repo of a session folder.
+
+    A deleted worktree gets the checkout that one of its parent folders names.
+    """
     name = repo_name(cwd, home)
     if not name and not cwd.is_dir():
         named = (
@@ -171,7 +184,10 @@ def prompt_repo(cwd: Path, home: Path, folders) -> str:
 
 
 def candidates(home: Path, seed: int) -> list:
-    """Each typed prompt of a shared folder once, with its earliest time, in the sample order of the seed."""
+    """Each typed prompt of a shared folder once, with its earliest time.
+
+    They are in the sample order of the seed.
+    """
     folders = read_folders(home)
     found = {}
     for path in sorted(home.glob(".claude/projects/*/*.jsonl")):
@@ -239,7 +255,10 @@ def file_hash(path: Path) -> str:
 
 
 def note_times(path: Path) -> tuple:
-    """When a note was made and last edited. Made is the birth time where the system has it, else the last edit."""
+    """When a note was made and last edited.
+
+    Made is the birth time where the system has it, else the last edit.
+    """
     found = path.stat()
     return tuple(
         datetime.fromtimestamp(seconds, UTC)
@@ -344,7 +363,10 @@ def labelled_prompts(name: str) -> tuple:
 
 
 def sample_set(name: str, count: int) -> None:
-    """Add prompts to a set. The note list of the first sample stays, because labels can depend on it."""
+    """Add prompts to a set.
+
+    The note list of the first sample stays, because labels can depend on it.
+    """
     own, other = (
         [row for _, row in read_rows(s, SET_FIELDS)] if rows_path(s).exists() else []
         for s in (name, *(s for s in SETS if s != name))
@@ -364,14 +386,14 @@ def sample_set(name: str, count: int) -> None:
 
 
 def run_set(name: str) -> None:
-    """Write for each prompt the notes that the prompt hook would show if the prompt were the first of its session.
+    """Write for each prompt the notes that the prompt hook would show.
 
-    The hook leaves out the notes that the session saw before, and shows the next ones that fit. run does not.
+    It takes each prompt as the first of its session. The hook leaves out the notes that the session
+    saw before, and shows the next ones that fit. run does not.
     """
     target = rows_path(f"{name}-run")
-    if name == "final":
-        if target.exists():
-            raise SetupError(f"{target} exists. final runs one time only, it is not for tuning")
+    if name == "final" and target.exists():
+        raise SetupError(f"{target} exists. final runs one time only, it is not for tuning")
     labelled_prompts(name)
     hashes = {"ranking": file_hash(RANKING), "labels": file_hash(rows_path(f"{name}-labels"))}
     home = mem_home()
@@ -381,7 +403,8 @@ def run_set(name: str) -> None:
     ]
     if gone := len(listed - {str(n.path) for n in notes}):
         raise SetupError(
-            f"{rows_path('notes')}: {gone} of {len(listed)} notes are not among the shared notes now"
+            f"{rows_path('notes')}: {gone} of {len(listed)} notes are not among "
+            "the shared notes now"
         )
     rows = []
     for _, row in filled_rows(name, SET_FIELDS):
@@ -441,7 +464,7 @@ def current_run(name: str, ids) -> dict:
 
 
 def scored_rows(name: str, prompts: list, labels: dict) -> list:
-    """The run row of each prompt, with its session, its time, its need and the marks of its notes."""
+    """The run row of each prompt: its session, its time, its need and the marks of its notes."""
     ids = labels.keys()
     run = current_run(name, ids)
     if name == "final":
@@ -474,21 +497,25 @@ def scored_rows(name: str, prompts: list, labels: dict) -> list:
 
 
 def final_facts(scored: list, labels: dict) -> list:
-    """How the result of final changes at the real mix of prompts, and without the sessions of tune."""
+    """The result of final at the real mix of prompts, and without the sessions of tune."""
     needs = [bool(label["notes"]) for label in labels.values() if not label.get("skip")]
     tuned = {row["session"] for _, row in filled_rows("tune", SET_FIELDS)}
     fresh = [row for row in scored if row["session"] not in tuned]
     facts = [
-        f"useful {real_mix_useful(scored, share(sum(needs), len(needs))):.2f} at the real mix, "
-        f"{sum(needs)} of {len(needs)} prompts need a note"
+        (
+            f"useful {real_mix_useful(scored, share(sum(needs), len(needs))):.2f} at the real mix, "
+            f"{sum(needs)} of {len(needs)} prompts need a note"
+        )
     ]
     if not fresh:
         return [*facts, "0 prompts are from no session of tune"]
     result = score(fresh)
     return [
         *facts,
-        f"{len(fresh)} prompts ({sum(row['need'] for row in fresh)} need a note) are from no session of "
-        f"tune: useful {result['useful']:.2f}, quiet {result['quiet']:.2f}",
+        (
+            f"{len(fresh)} prompts ({sum(row['need'] for row in fresh)} need a note) are from no "
+            f"session of tune: useful {result['useful']:.2f}, quiet {result['quiet']:.2f}"
+        ),
     ]
 
 
@@ -499,15 +526,24 @@ def score_set(name: str) -> int:
     need = [row for row in scored if row["need"]]
     useful = sum(sum(row["useful"]) for row in scored)
     facts = [
-        f"useful {result['useful']:.2f} (bar {MIN_USEFUL:.2f}), quiet {result['quiet']:.2f} "
-        f"(bar {MIN_QUIET:.2f}): {'pass' if result['pass'] else 'FAIL'}",
+        (
+            f"useful {result['useful']:.2f} (bar {MIN_USEFUL:.2f}), quiet {result['quiet']:.2f} "
+            f"(bar {MIN_QUIET:.2f}): {'pass' if result['pass'] else 'FAIL'}"
+        ),
         *(final_facts(scored, labels) if name == "final" else []),
-        f"{sum(len(row['useful']) for row in scored)} notes returned, "
-        f"{sum(any(row['useful']) for row in need)} of {len(need)} prompts that need a note got a useful one",
-        f"{repeats(scored)} of {useful} useful notes are repeats in their session, "
-        "which the prompt hook does not show",
-        f"{useful_among(scored, 'newer')} of {useful} useful notes are newer than their prompt, "
-        "so they can come from its session",
+        (
+            f"{sum(len(row['useful']) for row in scored)} notes returned, "
+            f"{sum(any(row['useful']) for row in need)} of {len(need)} prompts that need a note "
+            "got a useful one"
+        ),
+        (
+            f"{repeats(scored)} of {useful} useful notes are repeats in their session, "
+            "which the prompt hook does not show"
+        ),
+        (
+            f"{useful_among(scored, 'newer')} of {useful} useful notes are newer than their "
+            "prompt, so they can come from its session"
+        ),
         f"{useful_among(scored, 'edited')} of {useful} useful notes were edited after their prompt",
         f"skipped prompts: {sum(label.get('skip', False) for label in labels.values())}",
     ]
@@ -517,7 +553,10 @@ def score_set(name: str) -> int:
 
 
 def main(argv: list | None = None) -> int:
-    """Exit 0 when both bars pass, 1 when a score is below a bar, 2 for each error. An error never shows a text."""
+    """Exit 0 when both bars pass, 1 when a score is below a bar, 2 for each error.
+
+    An error never shows a text.
+    """
     parser = argparse.ArgumentParser(prog="mem_eval.py", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     for command in ("sample", "run", "score"):
@@ -536,7 +575,7 @@ def main(argv: list | None = None) -> int:
             f"error: {e}" + (f"\nfix: {e.fix}" if isinstance(e, RigError) else ""), file=sys.stderr
         )
         return 2
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - exit 1 means a low score
         place = traceback.extract_tb(e.__traceback__)[-1]
         print(
             f"error: unexpected {type(e).__name__} at {place.filename}:{place.lineno}",

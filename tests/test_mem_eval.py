@@ -243,7 +243,7 @@ class CommandTest(EvalCase):
         )
 
     def put(self, name, *rows):
-        """Write a file of the evaluation. The rows of a run get the hash of the labels that are there."""
+        """Write a file of the evaluation. The rows of a run get the hash of the present labels."""
         self.eval.mkdir(exist_ok=True)
         labels = self.eval / f"{name.removesuffix('-run')}-labels.jsonl"
         if name.endswith("-run") and labels.exists():
@@ -287,7 +287,8 @@ class CommandTest(EvalCase):
     def scored(self, name, *prompts, newer=(), edited=(), asked_in=None):
         """Write the files of a set from one (label, returned notes) pair for each prompt.
 
-        asked_in gives the session and the hour of a prompt by its number. The others are from a session of tune.
+        asked_in gives the session and the hour of a prompt by its number.
+        The others are from a session of tune.
         """
         ids = [f"p{number}" for number in range(len(prompts))]
         self.put("notes", *listed("a.md", "b.md", "c.md"))
@@ -510,8 +511,14 @@ class CommandTest(EvalCase):
             output.split("\n")[1:],
             [
                 "tune: 5 notes returned, 1 of 3 prompts that need a note got a useful one",
-                "tune: 0 of 2 useful notes are repeats in their session, which the prompt hook does not show",
-                "tune: 1 of 2 useful notes are newer than their prompt, so they can come from its session",
+                (
+                    "tune: 0 of 2 useful notes are repeats in their session, "
+                    "which the prompt hook does not show"
+                ),
+                (
+                    "tune: 1 of 2 useful notes are newer than their prompt, "
+                    "so they can come from its session"
+                ),
                 "tune: 2 of 2 useful notes were edited after their prompt",
                 "tune: skipped prompts: 1",
                 "",
@@ -668,7 +675,7 @@ class CommandTest(EvalCase):
                 self.session("a", line, "Which port is free?")
                 try:
                     found = self.prompts()
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 - each error is a finding of the test
                     found = type(e).__name__
                 self.assertEqual(found, ["Which port is free?"])
 
@@ -806,7 +813,8 @@ class CommandTest(EvalCase):
         )
         self.put("final-marks", *marks)
         self.assertIn(
-            "\nfinal: 5 prompts (3 need a note) are from no session of tune: useful 0.50, quiet 0.50\n",
+            "\nfinal: 5 prompts (3 need a note) are from no session of tune: "
+            "useful 0.50, quiet 0.50\n",
             self.run_eval("score", "final")[1],
         )
         self.scored("final", *prompts)
@@ -853,7 +861,10 @@ class ImportTest(MemCase):
         self.write("src/rig/__init__.py", "")
         self.write("src/rig/errors.py", "def broken(\n")
         result = subprocess.run(
-            [sys.executable, str(tool), "score", "tune"], capture_output=True, text=True
+            [sys.executable, str(tool), "score", "tune"],
+            check=False,
+            capture_output=True,
+            text=True,
         )
         self.assertEqual(result.returncode, 2)
         self.assertIn("SyntaxError", result.stderr)

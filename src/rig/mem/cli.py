@@ -4,9 +4,19 @@ from __future__ import annotations
 
 import os
 import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import argparse
+    from collections.abc import Iterator
+    from pathlib import Path
+
+    from rig.errors import RigError
+    from rig.mem.access import Access, Folders
+    from rig.mem.notes import Scope
 
 
-def session():
+def session() -> tuple[Path, Folders, Access]:
     """The home, the folder list and the access of the current folder."""
     from pathlib import Path
 
@@ -21,15 +31,15 @@ def session():
     return home, folders, ACCESS[kind]
 
 
-def shown(path, home) -> str:
+def shown(path: Path | str, home: Path | str) -> str:
     return str(path).replace(str(home), "~", 1)
 
 
-def label(scope, access) -> str:
+def label(scope: Scope, access: Access) -> str:
     return "" if scope in access.recall else f" [{scope.value}]"
 
 
-def thought_pages(home, folders):
+def thought_pages(home: Path, folders: Folders) -> Iterator[tuple[Path, Scope]]:
     """Yield (path, scope) of each page of ~/thoughts."""
     from rig.mem.notes import page_scope
 
@@ -39,31 +49,33 @@ def thought_pages(home, folders):
             yield path, scope
 
 
-def hidden(path, home, folders, allowed) -> bool:
+def hidden(path: Path, home: Path, folders: Folders, allowed: tuple[Scope, ...]) -> bool:
     """Whether the path, or a folder on the way to it, has a scope that is not allowed."""
     from rig.mem.notes import page_scope
 
     return any(page_scope(place, home, folders) not in allowed for place in (path, *path.parents))
 
 
-def rank(docs, query: str, limit: int) -> list:
+def rank(docs: list[tuple[str, str, str]], query: str, limit: int) -> list[tuple[str, str]]:
     """Return (path, snippet) of the best matches in docs, best first."""
     import re
     import sqlite3
 
     db = sqlite3.connect(":memory:")
     db.execute(
-        "CREATE VIRTUAL TABLE docs USING fts5(path UNINDEXED, name, body, tokenize='porter unicode61')"
+        "CREATE VIRTUAL TABLE docs "
+        "USING fts5(path UNINDEXED, name, body, tokenize='porter unicode61')"
     )
     db.executemany("INSERT INTO docs VALUES (?, ?, ?)", docs)
     match = " OR ".join(f'"{word}"' for word in re.findall(r"\w+", query))
     return db.execute(
-        "SELECT path, snippet(docs, 2, '', '', '...', 24) FROM docs WHERE docs MATCH ? ORDER BY rank LIMIT ?",
+        "SELECT path, snippet(docs, 2, '', '', '...', 24) FROM docs "
+        "WHERE docs MATCH ? ORDER BY rank LIMIT ?",
         (match, limit),
     ).fetchall()
 
 
-def search(args) -> int:
+def search(args: argparse.Namespace) -> int:
     import re
 
     from rig.errors import RigError
@@ -94,42 +106,43 @@ def search(args) -> int:
     log_event(home, "search", {"event": "search"})
     found = False
     for title, items in sources:
-        docs, labels = [], {}
+        docs: list[tuple[str, str, str]] = []
+        labels: dict[str, str] = {}
         for path, name, text, scope in items:
             if scope not in access.search:
                 continue
             docs.append((str(path), name.replace("_", " "), text))
             labels[str(path)] = label(scope, access)
         print(f"## {title}")
-        for path, text in rank(docs, query, args.n):
+        for file, text in rank(docs, query, args.n):
             found = True
-            print(shown(path, home) + labels[path])
+            print(shown(file, home) + labels[file])
             print("    " + " ".join(text.split()))
     return 0 if found else 1
 
 
-def last_edit(home, link: str):
+def last_edit(home: Path, link: str) -> str | None:
     """Return the date of the last edit of a Confluence page, or None."""
     import re
     import subprocess
 
     try:
         run = subprocess.run(
-            [home / ".agents/bin/atl", "page", link], capture_output=True, text=True
+            [home / ".agents/bin/atl", "page", link], check=False, capture_output=True, text=True
         )
     except OSError:
         return None
-    found = re.search(r"^Last edit: (\S+)", run.stdout, re.M)
-    return found and found[1]
+    found = re.search(r"^Last edit: (\S+)", run.stdout, re.MULTILINE)
+    return found[1] if found else None
 
 
-def check(args) -> int:
+def check(args: argparse.Namespace) -> int:
     """Print each note that needs a second look. Return the exit code."""
     import re
     from concurrent.futures import ThreadPoolExecutor
     from pathlib import Path
 
-    from rig.mem.notes import Scope, index_links, load_notes, location, page_scope, read_text
+    from rig.mem.notes import Scope, index_links, load_notes, location, read_text
 
     home, folders, access = session()
     for note in sorted(load_notes(home, folders), key=lambda n: n.path):
@@ -170,7 +183,7 @@ def check(args) -> int:
     return 2 if None in edits else 0
 
 
-def scope(args) -> int:
+def scope(args: argparse.Namespace) -> int:
     from rig.errors import RigError
     from rig.mem.access import expand
     from rig.mem.link import busy, locked
@@ -185,7 +198,7 @@ def scope(args) -> int:
             raise NoSuchNote()
     except OSError:
         raise NoSuchNote() from None
-    lost = {}
+    lost: dict[Path, dict[str, None]] = {}
     try:
         with locked(home) as mine:
             if not mine:
@@ -205,28 +218,28 @@ def scope(args) -> int:
     return 0
 
 
-def link(args) -> int:
+def link(args: argparse.Namespace) -> int:
     from rig.mem.link import link
 
     home, folders, _ = session()
     return link(home, folders, args.dry_run)
 
 
-def unlink(args) -> int:
+def unlink(args: argparse.Namespace) -> int:
     from rig.mem.link import unlink
 
     home, folders, _ = session()
     return unlink(home, folders)
 
 
-def sync(args) -> int:
+def sync(args: argparse.Namespace) -> int:
     from rig.mem.access import mem_home
     from rig.mem.sync import sync_shared
 
     return sync_shared(mem_home(), args.message)
 
 
-def status(args) -> int:
+def status(args: argparse.Namespace) -> int:
     from rig.errors import ConfigError
     from rig.mem.access import mem_home, read_folders
     from rig.mem.install import state_of
@@ -236,6 +249,7 @@ def status(args) -> int:
 
     home = mem_home()
     status(home)
+    outside: int | str
     try:
         outside = loose_notes(home, read_folders(home))
     except ConfigError:
@@ -247,13 +261,13 @@ def status(args) -> int:
     return 0
 
 
-def report(errors: list) -> int:
+def report(errors: list[RigError]) -> int:
     for e in errors:
         print(f"error: {e.msg}\nfix: {e.fix}", file=sys.stderr)
     return 2 if errors else 0
 
 
-def install(args) -> int:
+def install(args: argparse.Namespace) -> int:
     from rig.mem.access import mem_home
     from rig.mem.install import check_binary, chosen, each, install_one, problems
 
@@ -261,7 +275,7 @@ def install(args) -> int:
     if not args.check:
         check_binary()
         return report(each(home, clis, install_one))
-    lines = []
+    lines: list[str] = []
     errors = each(
         home,
         clis,
@@ -271,14 +285,14 @@ def install(args) -> int:
     return report(errors) or (1 if lines else 0)
 
 
-def uninstall(args) -> int:
+def uninstall(args: argparse.Namespace) -> int:
     from rig.mem.access import mem_home
     from rig.mem.install import chosen, each, uninstall_one
 
     return report(each(mem_home(), chosen([]), uninstall_one))
 
 
-def build_parser():
+def build_parser() -> argparse.ArgumentParser:
     import argparse
 
     parser = argparse.ArgumentParser(prog="rig mem", description=__doc__)
@@ -328,7 +342,7 @@ def build_parser():
     return parser
 
 
-def main(argv: list) -> int:
+def main(argv: list[str]) -> int:
     if argv[:1] == ["hook"]:
         from rig.mem.hooks import hook
 
@@ -342,7 +356,8 @@ def main(argv: list) -> int:
     from rig.mem.notes import NoSuchNote
 
     try:
-        return args.run(args)
+        code: int = args.run(args)
+        return code
     except RigError as e:
         print(f"error: {e.msg}\nfix: {e.fix}", file=sys.stderr)
         return 1 if isinstance(e, NoSuchNote) else 2

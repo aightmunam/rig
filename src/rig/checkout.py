@@ -5,7 +5,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from rig.args import lane_name, run_name
+from rig.args import lane_name
 from rig.domain.lane import MAIN_LANE
 from rig.errors import RigError
 

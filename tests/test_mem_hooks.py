@@ -39,6 +39,7 @@ class HookCase(MemCase):
             base["PYTHONPATH"] = str(ROOT / "src")
         r = subprocess.run(
             [*cmd, "mem", *args],
+            check=False,
             cwd=cwd or self.home,
             env=base,
             input=stdin,
@@ -180,8 +181,9 @@ class RecallTest(HookCase):
             len(self.lines(self.prompt("don't deploy the billing dashboard build"))), 1
         )
         contractions = (
-            "ain't aren't couldn't didn't doesn't don't hadn't hasn't haven't isn't mightn't mustn't "
-            "needn't shan't shouldn't wasn't weren't wouldn't can't we've we'll we're I'm he'd it's"
+            "ain't aren't couldn't didn't doesn't don't hadn't hasn't haven't isn't mightn't "
+            "mustn't needn't shan't shouldn't wasn't weren't wouldn't "
+            "can't we've we'll we're I'm he'd it's"
         )
         self.note("invoices", f"Invoices of the billing dashboard build: {contractions}")
         prompt = f"{contractions} billing dashboard build zebra"

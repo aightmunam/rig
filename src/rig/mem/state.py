@@ -1,10 +1,17 @@
-"""What the hooks keep in ~/.local/state/rig/mem: the notes that a session saw, and one log line for each event."""
+"""What the hooks keep in ~/.local/state/rig/mem.
+
+The notes that a session saw, and one log line for each event.
+"""
 
 from __future__ import annotations
 
 import os
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from rig.mem.access import Folders
 
 CLIS = ("claude", "codex", "gemini")
 LOGS = (*CLIS, "search", "unknown")
@@ -28,7 +35,7 @@ def digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-def note_key(path) -> str:
+def note_key(path: Path) -> str:
     return digest(str(path))
 
 
@@ -36,7 +43,7 @@ def session_dir(home: Path, session: str) -> Path:
     return state_dir(home) / "sessions" / digest(session)
 
 
-def shown(home: Path, session: str) -> set:
+def shown(home: Path, session: str) -> set[str]:
     """The keys of the notes that the session saw."""
     try:
         return set(os.listdir(session_dir(home, session)))
@@ -44,7 +51,7 @@ def shown(home: Path, session: str) -> set:
         return set()
 
 
-def mark_shown(home: Path, session: str, paths: list) -> None:
+def mark_shown(home: Path, session: str, paths: list[Path]) -> None:
     folder = session_dir(home, session)
     try:
         folder.mkdir(parents=True, exist_ok=True)
@@ -76,7 +83,7 @@ def remove_old_sessions(home: Path) -> None:
             continue
 
 
-def log_event(home: Path, cli: str, event: dict) -> None:
+def log_event(home: Path, cli: str, event: dict[str, Any]) -> None:
     """Add one line to the log of a CLI. Notes that make the line too long are left out."""
     import json
 
@@ -97,7 +104,7 @@ def log_event(home: Path, cli: str, event: dict) -> None:
         pass
 
 
-def read_log(home: Path, cli: str) -> list:
+def read_log(home: Path, cli: str) -> list[dict[str, Any]]:
     import json
 
     try:
@@ -115,7 +122,7 @@ def read_log(home: Path, cli: str) -> list:
     return events
 
 
-def folder_list_state(home: Path) -> tuple:
+def folder_list_state(home: Path) -> tuple[str, Folders | None]:
     """The state of the folder list, and its folders when they can be read."""
     from rig.errors import ConfigError
     from rig.mem.access import read_folders
@@ -137,14 +144,14 @@ def profile_state(home: Path) -> str:
     return f"{'too long' if size > PROFILE_CHARS else 'present'} ({size} characters)"
 
 
-def use_counts(home: Path, folders, events: list) -> str:
+def use_counts(home: Path, folders: Folders, events: list[dict[str, Any]]) -> str:
     """How many shared notes the log shows as used. The log holds no path of a private note."""
     from rig.mem.access import expand
     from rig.mem.notes import Scope, load_notes
 
     notes = {os.path.realpath(n.path) for n in load_notes(home, folders) if n.scope is Scope.SHARED}
 
-    def logged(kind: str) -> set:
+    def logged(kind: str) -> set[str]:
         return {
             os.path.realpath(expand(path, home))
             for event in events
@@ -160,11 +167,11 @@ def use_counts(home: Path, folders, events: list) -> str:
     )
 
 
-def when(event: dict) -> str:
+def when(event: dict[str, Any]) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(event.get("time", 0)))
 
 
-def cli_line(cli: str, events: list) -> str:
+def cli_line(cli: str, events: list[dict[str, Any]]) -> str:
     recalls = [e for e in events if e.get("event") == "prompt" and "error" not in e]
     errors = [e for e in events if "error" in e]
     last = "never"

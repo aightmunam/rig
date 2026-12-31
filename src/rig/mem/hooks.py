@@ -6,9 +6,9 @@ import os
 import signal
 import sys
 import time
-from collections import namedtuple
 from contextlib import suppress
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from rig.mem.access import ACCESS, folder_of, mem_home, read_folders
 from rig.mem.cli import shown as short_path
@@ -27,9 +27,24 @@ from rig.mem.state import (
     shown,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from types import FrameType
+
+    from rig.mem.access import Folder, Folders
+
 TIME_LIMIT = 0.9
 
-Call = namedtuple("Call", "home folders kind cwd session payload log later")
+
+class Call(NamedTuple):
+    home: Path
+    folders: Folders
+    kind: Folder
+    cwd: Path
+    session: str
+    payload: dict[str, Any]
+    log: dict[str, Any]
+    later: list[Callable[[], None]]
 
 
 class HookTimeout(Exception):
@@ -111,20 +126,20 @@ def compact(call: Call) -> str:
     return ""
 
 
-def check_call(call: Call) -> dict:
+def check_call(call: Call) -> dict[str, str]:
     reason, opened = guard(call.payload, call.home, call.folders)
     if opened:
         call.log.update(event="opened", notes=opened)
     return {"permissionDecision": "deny", "permissionDecisionReason": reason} if reason else {}
 
 
-def link_new_notes(home: Path, folders) -> None:
+def link_new_notes(home: Path, folders: Folders) -> None:
     from rig.mem.link import link_all
 
     link_all(home, folders)
 
 
-def adds_context(handler):
+def adds_context(handler: Callable[[Call], str]) -> Callable[[Call], dict[str, str]]:
     return lambda call: {"additionalContext": text} if (text := handler(call)) else {}
 
 
@@ -136,7 +151,7 @@ HANDLERS = {
 }
 
 
-def run_hook(word: str, cli: str, stdin: str, later: list) -> str:
+def run_hook(word: str, cli: str, stdin: str, later: list[Callable[[], None]]) -> str:
     """The output of a hook. What must happen after the output is printed goes into later."""
     import json
 
@@ -154,7 +169,7 @@ def run_hook(word: str, cli: str, stdin: str, later: list) -> str:
     )
     folders = read_folders(home)
     kind = folder_of(cwd, home, folders)
-    log = {"event": word, "session": session[:80], "folder": kind.value}
+    log: dict[str, Any] = {"event": word, "session": session[:80], "folder": kind.value}
     answer = HANDLERS[word](Call(home, folders, kind, cwd, session, payload, log, later))
     log["ms"] = round((time.monotonic() - began) * 1000)
     if log["event"] != "guard":
@@ -164,12 +179,12 @@ def run_hook(word: str, cli: str, stdin: str, later: list) -> str:
     return json.dumps({"hookSpecificOutput": {"hookEventName": event, **answer}}) if answer else ""
 
 
-def time_out(signum, frame):
+def time_out(signum: int, frame: FrameType | None) -> None:
     raise HookTimeout
 
 
 def print_now(output: str) -> None:
-    """Print the output, or raise with nothing left in the buffer for the exit of Python to flush."""
+    """Print the output, or raise with nothing left in the buffer for the exit to flush."""
     try:
         print(output, flush=True)
     except OSError:
@@ -178,10 +193,10 @@ def print_now(output: str) -> None:
         raise
 
 
-def hook(argv: list) -> int:
+def hook(argv: list[str]) -> int:
     word = argv[0] if argv else ""
     cli = argv[2] if argv[1:2] == ["--cli"] and len(argv) == 3 else ""
-    later = []
+    later: list[Callable[[], None]] = []
     deadline = time.monotonic() + TIME_LIMIT
     try:
         signal.signal(signal.SIGALRM, time_out)
@@ -198,7 +213,7 @@ def hook(argv: list) -> int:
                 act()
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - a hook never fails, so it logs each error
         log_event(
             mem_home(),
             cli,

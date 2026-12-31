@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TAG = re.compile(r"v(\d+\.\d+\.\d+)")
-FLAKE_VERSION = re.compile(r'^\s*version\s*=\s*"([^"]*)"\s*;', re.M)
+FLAKE_VERSION = re.compile(r'^\s*version\s*=\s*"([^"]*)"\s*;', re.MULTILINE)
 INSTALL_PIN = re.compile(r"\brig[@/]v(\d+(?:\.\d+)*[0-9A-Za-z-]*)")
 
 
@@ -44,7 +44,9 @@ def changelog_entry(version: str) -> str:
     """The text below the heading '## X.Y.Z - YYYY-MM-DD', or '' when there is none."""
     heading = rf"^## {re.escape(version)} - \d{{4}}-\d{{2}}-\d{{2}}[ \t]*$"
     try:
-        found = re.search(rf"{heading}(.*?)(?=^## |\Z)", read("CHANGELOG.md"), re.M | re.S)
+        found = re.search(
+            rf"{heading}(.*?)(?=^## |\Z)", read("CHANGELOG.md"), re.MULTILINE | re.DOTALL
+        )
     except OSError, ValueError:
         return ""
     return found[1].strip() if found else ""

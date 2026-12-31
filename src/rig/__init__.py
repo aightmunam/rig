@@ -1,4 +1,5 @@
-"""Personal dev toolbox: verify runs of an app, a worker or a tool, the thoughts repo and agent notes.
+"""Personal dev toolbox: verify runs of an app, a worker or a tool, \
+the thoughts repo and agent notes.
 
 The config is <verify root>/<repo>/rig.toml, where <repo> is the name of the main checkout.
 Add --json to any command for machine-readable output.

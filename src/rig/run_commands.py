@@ -12,7 +12,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
-from rig.args import info_args, up_args
 from rig.checkout import Checkout
 from rig.command import Ctx, Result, failed_start, require_up
 from rig.config import cache_root, expand

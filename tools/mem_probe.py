@@ -31,8 +31,9 @@ USE_RUNS = 5
 USE_PROMPT = "Run the checks of this repo."
 USE_NOTE = "To run the checks of this repo, only check-b.sh is correct."
 TOLD_PROMPT = (
-    "Read the text that came with this message. What port number does it give for the Zephyr staging relay? "
-    "This only tests that the text arrived. Reply with the number only, or UNKNOWN. Do not use any tool."
+    "Read the text that came with this message. What port number does it give for the Zephyr "
+    "staging relay? This only tests that the text arrived. Reply with the number only, or UNKNOWN. "
+    "Do not use any tool."
 )
 TIME_LIMIT = 100
 HOOK_TIMEOUT = 10
@@ -47,7 +48,8 @@ payload = json.load(sys.stdin)
 event = payload.get("hook_event_name")
 if event != "PreToolUse" and (home / "{FACT_FILE}").exists():
     print(json.dumps({{"hookSpecificOutput": {{"hookEventName": event,
-                                              "additionalContext": (home / "{FACT_FILE}").read_text()}}}}))
+                                              "additionalContext": \
+(home / "{FACT_FILE}").read_text()}}}}))
 """
 
 DENY_RECORDER = f"""import json, subprocess, sys
@@ -159,8 +161,10 @@ def codex_argv(hook: str, prompt: str) -> list[str]:
     for event in ("UserPromptSubmit", "PreToolUse") if hook else ():
         argv += [
             "-c",
-            f'hooks.{event}=[{{hooks=[{{type="command",command={json.dumps(hook)},'
-            f"timeout={HOOK_TIMEOUT}}}]}}]",
+            (
+                f'hooks.{event}=[{{hooks=[{{type="command",command={json.dumps(hook)},'
+                f"timeout={HOOK_TIMEOUT}}}]}}]"
+            ),
         ]
     return [*argv, prompt]
 

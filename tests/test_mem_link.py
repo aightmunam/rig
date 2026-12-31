@@ -419,8 +419,8 @@ class JoinedLineTest(LinkTools, MemCase):
 
     def lost(self, names):
         return (
-            f"~/memory/shared/projects/Developer-app/MEMORY.md: removed a line that also linked {names}. "
-            "Add a line for each of them again\n"
+            f"~/memory/shared/projects/Developer-app/MEMORY.md: removed a line that "
+            f"also linked {names}. Add a line for each of them again\n"
         )
 
     def test_a_new_project_keeps_the_other_notes_of_a_line(self):

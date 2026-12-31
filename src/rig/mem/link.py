@@ -6,9 +6,9 @@ import errno
 import fcntl
 import os
 import sys
-from collections import namedtuple
 from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import TYPE_CHECKING, NamedTuple
 
 from rig.errors import RigError
 from rig.mem.notes import (
@@ -24,14 +24,25 @@ from rig.mem.notes import (
 )
 from rig.mem.state import state_dir
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from rig.mem.access import Folders
+
 HOME_PROJECT = "_home"
 
 RELINK = (
-    "if the folder list is wrong or missing, correct it. Else turn off each schedule of `rig mem sync`, and run "
-    "`rig mem unlink`, then `rig mem link`"
+    "if the folder list is wrong or missing, correct it. Else turn off each schedule of "
+    "`rig mem sync`, and run `rig mem unlink`, then `rig mem link`"
 )
 
-Move = namedtuple("Move", "folder project side files apart")
+
+class Move(NamedTuple):
+    folder: Path
+    project: str
+    side: Scope
+    files: list[Path]
+    apart: list[Path]
 
 
 def folder_list(home: Path) -> Path:
@@ -50,7 +61,7 @@ def project_name(claude: str, prefix: str) -> str:
     return claude if short in ("", ".", "..") else short
 
 
-def known_projects(home: Path) -> set:
+def known_projects(home: Path) -> set[str]:
     names = set()
     for side in Scope:
         with suppress(FileNotFoundError):
@@ -60,8 +71,8 @@ def known_projects(home: Path) -> set:
     return names
 
 
-def note_folders(home: Path, folders):
-    """Yield (folder, project) of each Claude note folder that has a file or whose project is in ~/memory.
+def note_folders(home: Path, folders: Folders) -> Iterator[tuple[Path, str]]:
+    """Yield (folder, project) of each Claude note folder with a file or with a project in ~/memory.
 
     The folder is no link and is not excluded. It can be missing when its project is in ~/memory.
     """
@@ -77,15 +88,15 @@ def note_folders(home: Path, folders):
             yield folder, project
 
 
-def files_in(folder: Path) -> list:
+def files_in(folder: Path) -> list[Path]:
     return [path for path in sorted(folder.rglob("*")) if path.is_symlink() or not path.is_dir()]
 
 
-def notes_in(files: list) -> list:
+def notes_in(files: list[Path]) -> list[Path]:
     return [path for path in files if path.suffix == ".md" and path.name not in INDEX_NAMES]
 
 
-def loose_notes(home: Path, folders) -> int:
+def loose_notes(home: Path, folders: Folders) -> int:
     """How many notes are outside ~/memory."""
     return sum(
         scope_of(note, home, folders) is not None
@@ -94,7 +105,7 @@ def loose_notes(home: Path, folders) -> int:
     )
 
 
-def plan(home: Path, folders) -> list:
+def plan(home: Path, folders: Folders) -> list[Move]:
     moves = []
     known = known_projects(home)
     for folder, project in note_folders(home, folders):
@@ -131,7 +142,7 @@ def taken(source: Path, target: Path) -> bool:
     return not next(parent for parent in target.parents if os.path.lexists(parent)).is_dir()
 
 
-def conflicts(pairs: list) -> list:
+def conflicts(pairs: list[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
     return [(source, target) for source, target in pairs if taken(source, target)]
 
 
@@ -144,7 +155,10 @@ def join_index(text: bytes, target: Path) -> None:
 
 
 def transfer(source: Path, target: Path) -> bool:
-    """Move a file, and never write over another one. Return False when the two files differ and both stay."""
+    """Move a file, and never write over another one.
+
+    Return False when the two files differ and both stay.
+    """
     if two_indexes(source, target):
         text = source.read_bytes()
         join_index(text, target)
@@ -162,7 +176,7 @@ def transfer(source: Path, target: Path) -> bool:
     return moved
 
 
-def move_files(pairs: list) -> list:
+def move_files(pairs: list[tuple[Path, Path]]) -> list[tuple[Path, Path]]:
     """Move each (source, target) pair. Return the pairs that stay."""
     return [(source, target) for source, target in pairs if not transfer(source, target)]
 
@@ -173,7 +187,9 @@ def remove_empty(folder: Path) -> None:
             os.rmdir(path)
 
 
-def link_folder(home: Path, move: Move, lost: dict) -> list:
+def link_folder(
+    home: Path, move: Move, lost: dict[Path, dict[str, None]]
+) -> list[tuple[Path, Path]]:
     """Link one note folder. Return the (source, target) pairs that stay where they are.
 
     lost takes the other notes of the index lines that go, as in drop_notes.
@@ -214,7 +230,7 @@ def link_folder(home: Path, move: Move, lost: dict) -> list:
 
 
 @contextmanager
-def locked(home: Path):
+def locked(home: Path) -> Iterator[bool]:
     """Yield False when another link, unlink or scope runs."""
     path = state_dir(home) / "link.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -227,8 +243,13 @@ def locked(home: Path):
             yield True
 
 
-def link_all(home: Path, folders, lost: dict | None = None) -> tuple | None:
-    """Link each note folder that has a note. Return (kept pairs, failures), or None when another link runs."""
+def link_all(
+    home: Path, folders: Folders, lost: dict[Path, dict[str, None]] | None = None
+) -> tuple[list[tuple[Path, Path]], list[tuple[Path, OSError]]] | None:
+    """Link each note folder that has a note.
+
+    Return (kept pairs, failures), or None when another link runs.
+    """
     lost = {} if lost is None else lost
     if not folder_list(home).is_file():
         return [], []
@@ -248,7 +269,7 @@ def busy() -> RigError:
     return RigError("another rig mem link, unlink or scope runs now", "wait, then run this again")
 
 
-def report(kept: list, failures: list) -> int:
+def report(kept: list[tuple[Path, Path]], failures: list[tuple[Path, OSError]]) -> int:
     for source, target in kept:
         print(
             f"error: two different files have one name: {source} and {target}\n"
@@ -264,8 +285,10 @@ def report(kept: list, failures: list) -> int:
     return 2 if kept or failures else 0
 
 
-def unshared_links(home: Path, folders) -> list:
-    """The Claude note folders that link to the shared side although the folder list does not share them."""
+def unshared_links(home: Path, folders: Folders) -> list[Path]:
+    """The Claude note folders that link to the shared side although the folder list does not
+    share them.
+    """
     return [
         folder
         for folder in sorted(home.glob(".claude/projects/*/memory"))
@@ -275,17 +298,18 @@ def unshared_links(home: Path, folders) -> list:
     ]
 
 
-def report_unshared(home: Path, folders) -> int:
+def report_unshared(home: Path, folders: Folders) -> int:
     links = unshared_links(home, folders)
     for folder in links:
         print(
-            f"error: {folder} links to the shared side, but the folder list does not share it\nfix: {RELINK}",
+            f"error: {folder} links to the shared side, but the folder list does not share it\n"
+            f"fix: {RELINK}",
             file=sys.stderr,
         )
     return 2 if links else 0
 
 
-def link(home: Path, folders, dry_run: bool) -> int:
+def link(home: Path, folders: Folders, dry_run: bool) -> int:
     if not folder_list(home).is_file():
         print("no folder list: nothing to link")
         return 0
@@ -295,7 +319,7 @@ def link(home: Path, folders, dry_run: bool) -> int:
             private = count if move.side is Scope.PRIVATE else len(notes_in(move.apart))
             print(f"{move.project}: {count - private} shared, {private} private")
         return report_unshared(home, folders)
-    lost = {}
+    lost: dict[Path, dict[str, None]] = {}
     result = link_all(home, folders, lost)
     if result is None:
         raise busy()
@@ -311,9 +335,13 @@ def linked_project(folder: Path, home: Path) -> str:
     return real.name if folder.is_symlink() and str(real.parent) in sides else ""
 
 
-def unlink_folder(home: Path, folders, folder: Path, project: str) -> tuple:
-    """Put the files of both sides in a real folder. Return the pairs that stay, and the count of private files that
-    stay because the rules would make them shared there.
+def unlink_folder(
+    home: Path, folders: Folders, folder: Path, project: str
+) -> tuple[list[tuple[Path, Path]], int]:
+    """Put the files of both sides in a real folder.
+
+    Return the pairs that stay, and the count of private files that stay because the rules would
+    make them shared there.
     """
     shared, private = (projects_dir(home, side) / project for side in (Scope.SHARED, Scope.PRIVATE))
     kept = conflicts([(path, private / path.relative_to(shared)) for path in files_in(shared)])
@@ -356,7 +384,7 @@ def has_remote(home: Path) -> bool:
         return True
 
 
-def unlink(home: Path, folders) -> int:
+def unlink(home: Path, folders: Folders) -> int:
     if not folder_list(home).is_file() and files_in(projects_dir(home, Scope.PRIVATE)):
         raise RigError(
             "no folder list, and ~/memory/private/projects has notes",
@@ -387,7 +415,7 @@ def unlink(home: Path, folders) -> int:
         print(f"notes that stay private: {stayed}, in ~/memory/private/projects")
     if has_remote(home):
         print(
-            "warning: the next rig mem sync deletes the shared notes that went back from the remote. "
-            "Turn off each schedule of rig mem sync first, or run rig mem link before it"
+            "warning: the next rig mem sync deletes the shared notes that went back from the "
+            "remote. Turn off each schedule of rig mem sync first, or run rig mem link before it"
         )
     return report(kept, failures)

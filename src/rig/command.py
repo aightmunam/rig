@@ -64,9 +64,10 @@ class Command(NamedTuple):
     owner_check: bool = True
 
 
-def load(target: str) -> Callable:
+def load(target: str) -> Callable[[Ctx], Result]:
     module, _, name = target.partition(":")
-    return getattr(importlib.import_module(module), name)
+    command: Callable[[Ctx], Result] = getattr(importlib.import_module(module), name)
+    return command
 
 
 def check_owner(checkout: Checkout, lane: Lane, command: str) -> None:

@@ -91,7 +91,8 @@ class AllowTest(GuardCase):
                 (
                     "apply_patch",
                     {
-                        "command": f"*** Begin Patch\n*** {change} File: ~/memory/private/a.md\n*** End Patch"
+                        "command": f"*** Begin Patch\n*** {change} File: "
+                        "~/memory/private/a.md\n*** End Patch"
                     },
                 )
                 for change in ("Add", "Update", "Delete")

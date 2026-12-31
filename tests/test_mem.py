@@ -67,6 +67,7 @@ class MemCase(unittest.TestCase):
             env["PYTHONPATH"] = str(ROOT / "src")
         return subprocess.run(
             [*cmd, "mem", *args],
+            check=False,
             cwd=cwd or self.cwd,
             env=env,
             capture_output=True,
@@ -460,7 +461,10 @@ class SearchTest(MemCase):
             (r.returncode, r.stdout),
             (
                 0,
-                "## Memories\n~/memory/shared/projects/app/second.md\n    A zebra fact.\n## Thoughts\n",
+                (
+                    "## Memories\n~/memory/shared/projects/app/second.md\n"
+                    "    A zebra fact.\n## Thoughts\n"
+                ),
             ),
             r.stderr,
         )
@@ -470,7 +474,8 @@ class SearchTest(MemCase):
         from rig.mem.notes import load_notes
 
         shapes = {
-            "quoted": '---\nname: a\ndescription: "Fact text"\nmetadata:\n  type: user\n---\nBody.\n',
+            "quoted": '---\nname: a\ndescription: "Fact text"\nmetadata:\n'
+            "  type: user\n---\nBody.\n",
             "plain": "---\nname: b\ndescription: Fact text\n---\nBody.\n",
             "none": "---\nname: c\nmetadata:\n  description: Nested\n---\n\nFact text\nMore.\n",
             "bare": "\nFact text\nMore.\n",
@@ -490,7 +495,8 @@ class SearchTest(MemCase):
         for name, style in styles.items():
             self.write(
                 f"memory/shared/{name}.md",
-                f"---\ndescription: {style}\n  Fact\n\n  text\nmetadata:\n  type: user\n---\nBody.\n",
+                f"---\ndescription: {style}\n  Fact\n\n  text\nmetadata:\n"
+                "  type: user\n---\nBody.\n",
             )
         notes = load_notes(self.home, read_folders(self.home))
         self.assertEqual(

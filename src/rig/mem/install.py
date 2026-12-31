@@ -8,15 +8,24 @@ import stat
 import subprocess
 import tempfile
 import time
-from collections import namedtuple
 from contextlib import suppress
 from copy import deepcopy
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from rig.errors import RigError
 from rig.mem.state import CLIS, state_dir
 
-Entry = namedtuple("Entry", "event matcher word timeout")
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+
+class Entry(NamedTuple):
+    event: str
+    matcher: str | None
+    word: str
+    timeout: int
+
 
 GUARDED = "Bash|Read|Edit|Write|NotebookEdit|Grep|Glob"
 FILES = {
@@ -45,10 +54,15 @@ DEFAULT_BIN = "$HOME/.nix-profile/bin/rig"
 NO_OP = {"type": "command", "command": "true"}
 CHECK_TIMEOUT = 10
 
-Wanted = namedtuple("Wanted", "event key matcher hook")
+
+class Wanted(NamedTuple):
+    event: str
+    key: str
+    matcher: str | None
+    hook: dict[str, str | int]
 
 
-def entries(cli: str) -> list:
+def entries(cli: str) -> list[Wanted]:
     binary = os.environ.get("RIG_MEM_BIN") or DEFAULT_BIN
     return [
         Wanted(
@@ -76,6 +90,7 @@ def check_binary() -> None:
         found = (
             subprocess.run(
                 [binary, "mem", "--help"],
+                check=False,
                 capture_output=True,
                 stdin=subprocess.DEVNULL,
                 timeout=CHECK_TIMEOUT,
@@ -88,7 +103,7 @@ def check_binary() -> None:
         raise RigError(f"{binary} is missing or has no mem command", fix)
 
 
-def ours(groups: list, key: str):
+def ours(groups: list[Any], key: str) -> Iterator[tuple[int, int]]:
     """Yield (group index, hook index) of each hook that has the key."""
     for g, group in enumerate(groups):
         hooks = group.get("hooks") if isinstance(group, dict) else None
@@ -98,7 +113,7 @@ def ours(groups: list, key: str):
                 yield g, h
 
 
-def merge(config: dict, entries: list) -> dict:
+def merge(config: dict[str, Any], entries: list[Wanted]) -> dict[str, Any]:
     """The config with each entry: replaced where it is, else added as the last group."""
     new = deepcopy(config)
     hooks = new.setdefault("hooks", {})
@@ -117,7 +132,7 @@ def merge(config: dict, entries: list) -> dict:
     return new
 
 
-def remove(config: dict, entries: list, created: set) -> dict:
+def remove(config: dict[str, Any], entries: list[Wanted], created: set[str]) -> dict[str, Any]:
     """The config without the entries. The position of each other group and hook stays.
 
     created names the event lists, and "hooks", that the config did not have before the entries.
@@ -143,7 +158,7 @@ def remove(config: dict, entries: list, created: set) -> dict:
     return new
 
 
-def parse(data: bytes | None, path: Path, entries: list) -> dict:
+def parse(data: bytes | None, path: Path, entries: list[Wanted]) -> dict[str, Any]:
     fix = f"correct {path}, then run this again"
     try:
         config = {} if data is None else json.loads(data)
@@ -179,7 +194,13 @@ def backup(path: Path, data: bytes, mode: int) -> None:
         out.write(data)
 
 
-def rewrite(path: Path, entries: list, change, tries: int = 3, drop_empty: bool = False) -> bool:
+def rewrite(
+    path: Path,
+    entries: list[Wanted],
+    change: Callable[[dict[str, Any]], dict[str, Any]],
+    tries: int = 3,
+    drop_empty: bool = False,
+) -> bool:
     """Replace the config at path with change(config). Return False when nothing changes."""
     target = Path(os.path.realpath(path))
     for _ in range(tries):
@@ -218,7 +239,7 @@ def rewrite(path: Path, entries: list, change, tries: int = 3, drop_empty: bool 
     )
 
 
-def write_config(path: Path, entries: list, tries: int = 3) -> bool:
+def write_config(path: Path, entries: list[Wanted], tries: int = 3) -> bool:
     return rewrite(path, entries, lambda config: merge(config, entries), tries)
 
 
@@ -226,7 +247,7 @@ def record_path(home: Path, cli: str) -> Path:
     return state_dir(home) / "install" / f"{cli}.json"
 
 
-def created_by_install(home: Path, cli: str) -> set:
+def created_by_install(home: Path, cli: str) -> set[str]:
     try:
         return set(json.loads(record_path(home, cli).read_bytes()))
     except OSError, ValueError, TypeError:
@@ -262,7 +283,7 @@ def uninstall_one(home: Path, cli: str) -> None:
     record_path(home, cli).unlink(missing_ok=True)
 
 
-def each(home: Path, clis: list, act) -> list:
+def each(home: Path, clis: list[str], act: Callable[[Path, str], None]) -> list[RigError]:
     """Run act for each CLI, and return the error of each one that failed."""
     errors = []
     for cli in clis:
@@ -280,7 +301,7 @@ def each(home: Path, clis: list, act) -> list:
     return errors
 
 
-def untrusted(home: Path, config: dict, wanted: list) -> list:
+def untrusted(home: Path, config: dict[str, Any], wanted: list[Wanted]) -> list[str]:
     """The events whose hook Codex has no trust entry for."""
     import re
     import tomllib
@@ -302,7 +323,7 @@ def untrusted(home: Path, config: dict, wanted: list) -> list:
     return found
 
 
-def problems(home: Path, cli: str) -> list:
+def problems(home: Path, cli: str) -> list[tuple[str, str]]:
     """(event, state) of each entry of a CLI that is not in order."""
     wanted = entries(cli)
     config = parse(read_bytes(home / FILES[cli]), home / FILES[cli], wanted)
@@ -340,7 +361,7 @@ def state_of(home: Path, cli: str) -> str:
         return "cannot be read"
 
 
-def chosen(names: list) -> list:
+def chosen(names: list[str]) -> list[str]:
     unknown = [name for name in names if name not in CLIS]
     if unknown:
         raise RigError(

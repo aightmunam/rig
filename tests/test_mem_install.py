@@ -3,8 +3,8 @@
 import importlib
 import json
 import os
-import stat
 import shlex
+import stat
 import subprocess
 import sys
 import unittest
@@ -63,7 +63,12 @@ class InstallCase(MemCase):
             cmd = [sys.executable, "-m", "rig"]
             base["PYTHONPATH"] = str(ROOT / "src")
         r = subprocess.run(
-            [*cmd, "mem", *args], cwd=self.cwd, env=base, capture_output=True, text=True
+            [*cmd, "mem", *args],
+            check=False,
+            cwd=self.cwd,
+            env=base,
+            capture_output=True,
+            text=True,
         )
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
         return r
@@ -400,6 +405,7 @@ class CommandTest(InstallCase):
                         )
                         r = subprocess.run(
                             ["sh", "-c", groups[-1]["hooks"][0]["command"]],
+                            check=False,
                             capture_output=True,
                             text=True,
                             env={**os.environ, "HOME": str(self.home)},

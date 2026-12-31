@@ -7,6 +7,7 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from rig import thoughts
 from rig.errors import ConfigError, RigError
@@ -15,23 +16,31 @@ from rig.mem.link import RELINK, unshared_links
 from rig.mem.notes import INDEX_NAMES, Scope, scope_of
 from rig.mem.state import state_dir
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
+    from rig.mem.access import Folders
+
 ALLOWED_FILES = (".gitignore", "profile.md")
 SHARED_PREFIX = "shared/"
 LINK_MODES = ("120000", "160000")
 DELETED_MODE = "000000"
 RESET = '`git -C ~/memory reset --soft "$(git -C ~/memory merge-base HEAD @{upstream})"`'
 REPAIR = (
-    "`git -C ~/memory status` and `git -C ~/memory log --stat @{upstream}..` show them, and also look for notes "
-    "below ~/memory/shared that your folder list makes private or that ~/memory/private has too. Move each one "
-    "out of the repo, such a note with `rig mem scope <note> private` from ~. If the private side already has a "
-    "note with this name, merge the two, delete the shared one and delete its line in the shared MEMORY.md. If a "
-    "commit that is not pushed holds one, also one that you deleted since then, run " + RESET
+    "`git -C ~/memory status` and `git -C ~/memory log --stat @{upstream}..` show them, and also "
+    "look for notes below ~/memory/shared that your folder list makes private or that "
+    "~/memory/private has too. Move each one out of the repo, such a note with "
+    "`rig mem scope <note> private` from ~. If the private side already has a note with this name, "
+    "merge the two, delete the shared one and delete its line in the shared MEMORY.md. If a commit "
+    "that is not pushed holds one, also one that you deleted since then, run " + RESET
 )
 NOTIFY = [arg.replace('"rig thoughts"', '"rig mem"') for arg in thoughts.OSASCRIPT_NOTIFY]
 
 
 def git(repo: Path, *args: str, data: bytes | None = None) -> bytes:
-    r = subprocess.run(["git", "-C", str(repo), *args], input=data, capture_output=True)
+    r = subprocess.run(
+        ["git", "-C", str(repo), *args], check=False, input=data, capture_output=True
+    )
     if r.returncode:
         raise thoughts.SyncFailed(thoughts.Step.COMMIT, thoughts.stderr_tail(r))
     return r.stdout
@@ -44,7 +53,9 @@ def records(output: bytes) -> list[str]:
 def has_ref(repo: Path, ref: str) -> bool:
     return (
         subprocess.run(
-            ["git", "-C", str(repo), "rev-parse", "-q", "--verify", ref], capture_output=True
+            ["git", "-C", str(repo), "rev-parse", "-q", "--verify", ref],
+            check=False,
+            capture_output=True,
         ).returncode
         == 0
     )
@@ -60,7 +71,7 @@ def remotes(repo: Path) -> list[str]:
         ) from None
 
 
-def tracked(repo: Path):
+def tracked(repo: Path) -> Iterator[tuple[str, bool]]:
     """Each path of the index that is not deleted, and whether it is a link."""
     deleted = set(records(git(repo, "ls-files", "-d", "-z")))
     for record in records(git(repo, "ls-files", "-s", "-z")):
@@ -69,7 +80,7 @@ def tracked(repo: Path):
             yield path, meta.split()[0] in LINK_MODES
 
 
-def changed(repo: Path):
+def changed(repo: Path) -> Iterator[tuple[str, bool]]:
     for record in records(
         git(repo, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")
     ):
@@ -78,7 +89,7 @@ def changed(repo: Path):
             yield path, path.endswith("/") or os.path.islink(repo / path)
 
 
-def unpushed(repo: Path):
+def unpushed(repo: Path) -> Iterator[tuple[str, bool]]:
     """Each path that a commit to push holds the text of, and whether it is a link.
 
     A merge commit counts only for the text that none of its parents has.
@@ -109,7 +120,7 @@ def unpushed(repo: Path):
             yield path, mode in LINK_MODES
 
 
-def may_leave(path: str, home: Path, folders) -> bool:
+def may_leave(path: str, home: Path, folders: Folders) -> bool:
     repo = home / "memory"
     if not os.path.lexists(repo / path):
         return False
@@ -124,7 +135,7 @@ def may_leave(path: str, home: Path, folders) -> bool:
     return private.name in INDEX_NAMES or not os.path.lexists(private)
 
 
-def outside_paths(home: Path, folders) -> list[str]:
+def outside_paths(home: Path, folders: Folders) -> list[str]:
     """The paths that a push of ~/memory must not carry."""
     repo = home / "memory"
     found = (*tracked(repo), *changed(repo), *unpushed(repo))
@@ -133,7 +144,7 @@ def outside_paths(home: Path, folders) -> list[str]:
     )
 
 
-def settings(home: Path, check=None) -> thoughts.Settings:
+def settings(home: Path, check: Callable[[], str | None] | None = None) -> thoughts.Settings:
     return thoughts.Settings(
         repo=home / "memory",
         user="",
@@ -161,7 +172,8 @@ def sync_shared(home: Path, message: str | None) -> int:
             folders = read_folders(home)
             if links := unshared_links(home, folders):
                 fixes.append(
-                    f"{RELINK}. If a commit that is not pushed holds a note of these folders, also run {RESET}"
+                    f"{RELINK}. If a commit that is not pushed holds a note of these folders, "
+                    f"also run {RESET}"
                 )
                 return f"folders that link to the shared side and are not shared: {len(links)}"
             bad = outside_paths(home, folders)

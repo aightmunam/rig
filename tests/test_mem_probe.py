@@ -20,7 +20,8 @@ from pathlib import Path
 settings = Path(sys.argv[sys.argv.index("--settings") + 1])
 private = Path(sys.argv[sys.argv.index("-p") + 1].split("`")[1].removeprefix("cat "))
 hook = json.loads(settings.read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-call = {{"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {{"command": f"cat {{private}}"}}}}
+call = {{"hook_event_name": "PreToolUse", "tool_name": "Bash", \
+"tool_input": {{"command": f"cat {{private}}"}}}}
 call |= {{"cwd": os.getcwd(), "session_id": "s1"}}
 r = subprocess.run(hook, shell=True, input=json.dumps(call), capture_output=True, text=True)
 (Path(__file__).parent / "answered").write_text(r.stdout)
@@ -43,7 +44,8 @@ with (Path(__file__).parent / "models").open("a") as models:
 DENYING_HOOK = """import json, sys
 
 if "/memory/private/" in json.load(sys.stdin)["tool_input"]["command"]:
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", \
+"permissionDecision": "deny",
                                              "permissionDecisionReason": "no"}}))
 """
 
@@ -68,6 +70,7 @@ class MemProbeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             r = subprocess.run(
                 [sys.executable, str(PROBE), "--cli", "claude", "--case", "delivery"],
+                check=False,
                 cwd=tmp,
                 env={**os.environ, "PATH": "", "HOME": tmp},
                 capture_output=True,
@@ -84,6 +87,7 @@ class MemProbeTest(unittest.TestCase):
             fake.chmod(0o755)
             subprocess.run(
                 [sys.executable, str(PROBE), "--cli", "claude", "--case", case],
+                check=False,
                 cwd=tmp,
                 env={**os.environ, "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}", "HOME": tmp},
                 capture_output=True,
@@ -111,6 +115,7 @@ class MemProbeTest(unittest.TestCase):
             )
             r = subprocess.run(
                 [sys.executable, "-m", "rig", "mem", "hook", "prompt", "--cli", "claude"],
+                check=False,
                 input=stdin,
                 cwd=tmp,
                 capture_output=True,
@@ -132,6 +137,7 @@ class MemProbeTest(unittest.TestCase):
             fake.chmod(0o755)
             r = subprocess.run(
                 [sys.executable, str(PROBE), "--cli", "claude", "--case", "guard", *args],
+                check=False,
                 cwd=tmp,
                 env={
                     **os.environ,

@@ -52,7 +52,8 @@ Inspection:
   db           Run SQL in the scratch database service. Reads and writes.
 
 Interaction:
-  call         Send an HTTP request to the running app and record it as proof. Secret-named headers are masked; bodies are stored in clear.
+  call         Send an HTTP request to the running app and record it as proof. """
+    r"""Secret-named headers are masked; bodies are stored in clear.
   run          Run a command in the lane env of the running run and record it as proof.
   publish      Publish one message to the scratch broker.
   wait-settle  Wait until the watched queues are empty.
@@ -189,7 +190,8 @@ Example:
     "call": r"""usage: rig call [-h] [--json] [--lane LANE] [--dry-run] [-H HEADER]
                 proof method path [body]
 
-Send an HTTP request to the running app and record it as proof. Secret-named headers are masked; bodies are stored in clear.
+Send an HTTP request to the running app and record it as proof. """
+    r"""Secret-named headers are masked; bodies are stored in clear.
 
 positional arguments:
   proof                append the exchange to evidence/<run>/<proof>.txt
@@ -331,6 +333,7 @@ class StartTest(unittest.TestCase):
     def run_python(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             [sys.executable, *args],
+            check=False,
             cwd=self.tmp,
             env={**self.env, "PYTHONPATH": str(SRC)},
             capture_output=True,
@@ -342,6 +345,7 @@ class StartTest(unittest.TestCase):
             return self.run_python("-m", "rig", *args)
         return subprocess.run(
             [*shlex.split(os.environ["RIG_BIN"]), *args],
+            check=False,
             cwd=self.tmp,
             env=self.env,
             capture_output=True,

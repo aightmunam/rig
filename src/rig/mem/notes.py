@@ -6,12 +6,17 @@ import os
 import re
 import stat
 import time
-from collections import namedtuple
 from enum import Enum
 from itertools import takewhile
 from pathlib import Path
+from typing import TYPE_CHECKING, NamedTuple
 
 from rig.errors import RigError
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+
+    from rig.mem.access import Folders
 
 INDEX_NAMES = ("MEMORY.md", "README.md")
 LINK_TEXT = rb"\[(?:[^\[\]]|\[[^\[\]]*\])*"
@@ -21,11 +26,19 @@ AFTER_PATH = rb"[\s>]*(?:[#\"'(][^)]*)?\)"
 LINK_TARGET = re.compile(rb"\]" + BEFORE_PATH + NOTE_PATH + AFTER_PATH)
 NOTE_LINK = re.compile(LINK_TEXT + LINK_TARGET.pattern)
 
-Note = namedtuple("Note", "path name description body scope repo edited")
+
+class Note(NamedTuple):
+    path: Path
+    name: str
+    description: str
+    body: str
+    scope: Scope
+    repo: str
+    edited: str
 
 
 class NoSuchNote(RigError):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__("no such note", "find the note with rig mem search <words>")
 
 
@@ -34,50 +47,55 @@ class Scope(Enum):
     PRIVATE = "private"
 
 
-def claude_name(path) -> str:
+def claude_name(path: Path | str) -> str:
     return re.sub(r"[^A-Za-z0-9]", "-", str(path))
 
 
-def below(real: str, roots) -> bool:
+def below(real: str, roots: Iterable[Path | str]) -> bool:
     return any(os.path.commonpath((real, root)) == root for root in map(os.path.realpath, roots))
 
 
-def named(project: str, roots) -> bool:
+def named(project: str, roots: Iterable[Path]) -> bool:
     names = (claude_name(os.path.realpath(root)) for root in roots)
     return any(project == name or project.startswith(name + "-") for name in names)
 
 
-def claude_project(real: str, home) -> str:
+def claude_project(real: str, home: Path) -> str:
     """The project of a path in a Claude note folder, else an empty string."""
     projects = os.path.realpath(home / ".claude" / "projects")
     parts = os.path.relpath(real, projects).split(os.sep)
     return parts[0] if len(parts) > 2 and parts[0] != ".." and parts[1] == "memory" else ""
 
 
-def private_roots(home, folders) -> tuple:
+def private_roots(home: Path, folders: Folders) -> tuple[Path, ...]:
     return (home / "memory" / "private", *folders.private)
 
 
-def shared_project(project: str, folders) -> bool:
+def shared_project(project: str, folders: Folders) -> bool:
     return named(project, folders.shared) and not named(
         project, (*folders.private, *folders.scratch)
     )
 
 
-def location(path) -> str:
+def location(path: Path | str) -> str:
     """The place of a path itself, also when it is a link: its real folder and its name."""
     folder, name = os.path.split(path)
     return os.path.join(os.path.realpath(folder), name)
 
 
-def shared_note(place: str, home, folders) -> bool:
+def shared_note(place: str, home: Path, folders: Folders) -> bool:
     if below(place, (home / "memory" / "shared",)):
         return True
     project = claude_project(place, home)
     return bool(project) and shared_project(project, folders)
 
 
-def strictest(path, home, folders, is_shared) -> Scope | None:
+def strictest(
+    path: Path,
+    home: Path,
+    folders: Folders,
+    is_shared: Callable[[str, Path, Folders], bool],
+) -> Scope | None:
     places = (location(path), os.path.realpath(path))
     if any(below(place, folders.exclude) for place in places):
         return None
@@ -89,12 +107,12 @@ def strictest(path, home, folders, is_shared) -> Scope | None:
     return Scope.SHARED
 
 
-def scope_of(path, home, folders) -> Scope | None:
+def scope_of(path: Path, home: Path, folders: Folders) -> Scope | None:
     """The scope of a note, or None for a note that is never read."""
     return strictest(path, home, folders, shared_note)
 
 
-def shared_page(place: str, home, folders) -> bool:
+def shared_page(place: str, home: Path, folders: Folders) -> bool:
     """Whether a place has no private folder name of Claude in it."""
     projects = os.path.realpath(home / ".claude" / "projects")
     if place == projects or not below(place, (projects,)):
@@ -102,12 +120,12 @@ def shared_page(place: str, home, folders) -> bool:
     return shared_project(os.path.relpath(place, projects).split(os.sep)[0], folders)
 
 
-def page_scope(path, home, folders) -> Scope | None:
+def page_scope(path: Path, home: Path, folders: Folders) -> Scope | None:
     """The scope of any other path, or None below an exclude path."""
     return strictest(path, home, folders, shared_page)
 
 
-def repo_of(real: str, home) -> str:
+def repo_of(real: str, home: Path) -> str:
     project = claude_project(real, home)
     if project:
         return project.removeprefix(claude_name(os.path.realpath(home)) + "-")
@@ -120,7 +138,7 @@ def repo_of(real: str, home) -> str:
     return ""
 
 
-def read_text(path) -> str | None:
+def read_text(path: Path) -> str | None:
     """The text of a file, or None when it cannot be read."""
     try:
         return path.read_text(encoding="utf-8", errors="replace")
@@ -128,7 +146,7 @@ def read_text(path) -> str | None:
         return None
 
 
-def parse(text: str) -> tuple:
+def parse(text: str) -> tuple[dict[str, str], str]:
     """The top-level frontmatter fields of a note, and its body."""
     lines = text.split("\n")
     if lines[0] != "---" or "---" not in lines[1:]:
@@ -147,7 +165,7 @@ def parse(text: str) -> tuple:
     return fields, "\n".join(lines[end + 1 :])
 
 
-def block(lines: list) -> str:
+def block(lines: list[str]) -> str:
     """The indented lines of a YAML block value, joined."""
     held = takewhile(lambda line: not line.strip() or line.startswith((" ", "\t")), lines)
     return " ".join(filter(None, map(str.strip, held)))
@@ -161,7 +179,7 @@ def unquote(value: str) -> str:
     return re.sub(r'\\(["\\])', r"\1", value[1:-1])
 
 
-def note_paths(home):
+def note_paths(home: Path) -> Iterator[Path]:
     for side in ("shared", "private"):
         yield from (home / "memory" / side).glob("**/*.md")
     for folder in home.glob(".claude/projects/*/memory"):
@@ -169,9 +187,12 @@ def note_paths(home):
             yield from folder.glob("*.md")
 
 
-def best_paths(scoped) -> list:
-    """One (path, scope) for each file. A shared path wins over a private one, then a file over a link to it."""
-    best = {}
+def best_paths(scoped: Iterable[tuple[Path, Scope]]) -> list[tuple[Path, Scope]]:
+    """One (path, scope) for each file.
+
+    A shared path wins over a private one, then a file over a link to it.
+    """
+    best: dict[str, tuple[tuple[bool, bool], Path, Scope]] = {}
     for path, scope in scoped:
         real = os.path.realpath(path)
         rank = (scope is Scope.PRIVATE, os.path.islink(path))
@@ -180,7 +201,7 @@ def best_paths(scoped) -> list:
     return [(path, scope) for _, path, scope in best.values()]
 
 
-def load_notes(home, folders) -> list:
+def load_notes(home: Path, folders: Folders) -> list[Note]:
     scoped = (
         (path, scope_of(path, home, folders))
         for path in note_paths(home)
@@ -204,7 +225,14 @@ def load_notes(home, folders) -> list:
     return notes
 
 
-def move_note(real: str, side: Scope, home, folders, visible: tuple, lost: dict) -> bool:
+def move_note(
+    real: str,
+    side: Scope,
+    home: Path,
+    folders: Folders,
+    visible: tuple[Scope, ...],
+    lost: dict[Path, dict[str, None]],
+) -> bool:
     """Move a note of ~/memory to a side. Return False when it is there already.
 
     A note whose scope is not in visible is the same as a note that does not exist.
@@ -253,15 +281,18 @@ def move_note(real: str, side: Scope, home, folders, visible: tuple, lost: dict)
     return True
 
 
-def index_links(note: Path, home):
-    """Yield each MEMORY.md from the folder of a note up to its project folder, with the link to the note in it."""
+def index_links(note: Path, home: Path) -> Iterator[tuple[Path, str]]:
+    """Yield each MEMORY.md from the folder of a note up to its project folder.
+
+    Each comes with the link to the note in it.
+    """
     projects = [home / "memory" / side.value / "projects" for side in Scope]
     for folder in note.parents:
         if folder == note.parent or below(str(folder.parent), projects):
             yield folder / "MEMORY.md", f"({note.relative_to(folder)})"
 
 
-def write_index(index: Path, lines: list) -> None:
+def write_index(index: Path, lines: list[bytes]) -> None:
     new = index.with_name(".MEMORY.md.new")
     mode = stat.S_IMODE(index.stat().st_mode)
     new.unlink(missing_ok=True)
@@ -271,7 +302,7 @@ def write_index(index: Path, lines: list) -> None:
     os.replace(new, index)
 
 
-def note_links(text: bytes) -> list:
+def note_links(text: bytes) -> list[str]:
     """The path of each note that the text links."""
     # Without the cut, each open link reads the rest of the text.
     return [os.fsdecode(target) for target in LINK_TARGET.findall(text[: text.rfind(b")") + 1])]
@@ -284,7 +315,7 @@ def with_decoded(text: bytes) -> bytes:
     return text + b"\n" + unquote_to_bytes(text)
 
 
-def holds(text: bytes, names: list) -> bool:
+def holds(text: bytes, names: list[str]) -> bool:
     """Whether the text has one of the names as a whole word."""
     both = os.fsdecode(with_decoded(text))
     return any(
@@ -292,14 +323,17 @@ def holds(text: bytes, names: list) -> bool:
     )
 
 
-def without_notes(line: bytes, own: list, names: list, folder: Path) -> bytes | None:
-    """The line without the parts that leave, or None when rig is not sure which text is about which note.
+def without_notes(line: bytes, own: list[str], names: list[str], folder: Path) -> bytes | None:
+    """The line without the parts that leave, or None when rig is not sure which text is about
+    which note.
 
-    A part ends at "; " and links one note. The text before the first link goes too: it can be about any of them.
-    own has the paths of the notes that leave. A part that stays links a file of the folder and holds none of the names.
+    A part ends at "; " and links one note. The text before the first link goes too: it can be
+    about any of them. own has the paths of the notes that leave. A part that stays links a file
+    of the folder and holds none of the names.
     """
     body = line.rstrip(b"\r\n")
-    marker = re.match(rb"[ \t]*(?:(?:[-*+]|\d+\.)[ \t]+)?", body)[0]
+    start = re.match(rb"[ \t]*(?:(?:[-*+]|\d+\.)[ \t]+)?", body)
+    marker = start[0] if start else b""
     parts = body[len(marker) :].split(b"; ")
     first = NOTE_LINK.search(parts[0])
     if (
@@ -316,12 +350,19 @@ def without_notes(line: bytes, own: list, names: list, folder: Path) -> bytes | 
     return marker + b"; ".join(stay) + line[len(body) :]
 
 
-def drop_notes(leaving: list, project: Path, lost: dict, place: Path, skip=()) -> None:
+def drop_notes(
+    leaving: list[Path],
+    project: Path,
+    lost: dict[Path, dict[str, None]],
+    place: Path,
+    skip: Collection[Path] = (),
+) -> None:
     """Take notes out of each MEMORY.md of their folders and the folders above, up to project.
 
     leaving has the paths of the notes from project. An index in skip stays as it is.
-    A line that also links another note keeps that one, or goes as a whole. For a line that goes, lost gets the
-    other notes that no line links now, by the path of the index below place, but no name of a note that leaves.
+    A line that also links another note keeps that one, or goes as a whole. For a line that goes,
+    lost gets the other notes that no line links now, by the path of the index below place, but no
+    name of a note that leaves.
     """
     names = [path.stem for path in leaving]
     for folder in dict.fromkeys(parent for path in leaving for parent in path.parents):
@@ -349,18 +390,18 @@ def drop_notes(leaving: list, project: Path, lost: dict, place: Path, skip=()) -
             lost.setdefault(place / folder / "MEMORY.md", {}).update(dict.fromkeys(gone))
 
 
-def unlisted(index: Path, names) -> list:
+def unlisted(index: Path, names: Iterable[str]) -> list[str]:
     """The names that no line of the index links. All of them when there is no index to read."""
     linked = note_links(index.read_bytes()) if index.is_file() else []
     return [name for name in names if name not in linked]
 
 
-def lost_lines(lost: dict, home: Path):
-    """Yield what to tell the user about each index that lost the line of a note that did not move."""
+def lost_lines(lost: Mapping[Path, Iterable[str]], home: Path) -> Iterator[str]:
+    """Yield what to tell the user about each index that lost the line of a note that stays."""
     for index, names in lost.items():
         if names := unlisted(index, names):
             listed = ", ".join(names).encode(errors="replace").decode()
             yield (
-                f"{str(index).replace(str(home), '~', 1)}: removed a line that also linked {listed}. "
-                "Add a line for each of them again"
+                f"{str(index).replace(str(home), '~', 1)}: removed a line that also linked "
+                f"{listed}. Add a line for each of them again"
             )
