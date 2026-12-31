@@ -26,7 +26,7 @@ See [docs/mem.md](https://github.com/aightmunam/rig/blob/v0.5.0/docs/mem.md).
 ### Changed
 
 - `rig up` checks the `ready` probes more often in the first seconds, so an app that starts fast is ready sooner.
-- `rig up` watches a worker for 0.5 seconds after its `ready` probes pass, and fails when the worker exits in that time.
+- `rig up` now watches a worker for 0.5 seconds after its `ready` probes pass, and fails when the worker exits in that time. 0.4.0 checked the worker one time, up to 1 second after its ready text. So a worker that exits later than 0.5 seconds after its ready text could fail `rig up` in 0.4.0, and now passes. `rig doctor` still finds that it stopped.
 
 ### Fixed
 
@@ -36,7 +36,7 @@ See [docs/mem.md](https://github.com/aightmunam/rig/blob/v0.5.0/docs/mem.md).
 
 A 0.4.0 config and the run state of 0.4.0 work with no change. `rig mem` adds no hook until you run `rig mem install`.
 
-rig still needs git 2.31 or newer. Each command that reads the checkout now stops with an error on an older git, where 0.4.0 could use wrong paths. It also stops when the path of the checkout contains a newline.
+rig now checks that git is 2.31 or newer. 0.4.0 did not check it: with an older git it failed in a main checkout with a wrong error, but worked in a linked worktree. Now each command except `rig mem` and `rig thoughts` stops with an error that asks for git 2.31 or newer. It also stops when the path of the checkout contains a newline.
 
 ## 0.4.0 - 2026-12-21
 

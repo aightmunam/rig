@@ -105,7 +105,7 @@ The modules of `src/rig/mem/`, in import order:
 9. `sync.py`: the path check and `sync`. It uses `rig.thoughts`.
 10. `hooks.py`: the answers to the hooks.
 
-An import at the top of a module takes only from modules earlier in this list.
+An import at the top of a module takes only from modules earlier in this list. An import below `if TYPE_CHECKING:` can take from any of them, because it does not run.
 `cli.py` imports the other modules inside each command, and `state.py` does so inside the functions of `status`, so that a hook loads only what it needs.
 
 The config of each repo is `~/.agents/verify/<repo>/rig.toml`, outside this repo.
