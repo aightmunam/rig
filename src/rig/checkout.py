@@ -1,6 +1,5 @@
-from __future__ import annotations
-
 import argparse
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,8 +19,33 @@ class Checkout:
     worktree_id: str | None = None
 
 
+# git sets these for a hook or an alias, and they win over git -C.
+REPO_VARS = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+    }
+)
+
+
+def git_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in REPO_VARS}
+
+
 def _git(cwd: Path, *args: str) -> str | None:
-    r = subprocess.run(["git", "-C", str(cwd), *args], check=False, capture_output=True, text=True)
+    r = subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=git_env(),
+    )
     return r.stdout.strip() if r.returncode == 0 else None
 
 
@@ -29,27 +53,30 @@ def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
     start = Path(override).expanduser() if override else cwd
     # Without a commit, git fails on HEAD after it printed the three paths.
     # So read the lines and not the exit code.
-    lines = (
-        subprocess.run(
-            [
-                "git",
-                "-C",
-                str(start),
-                "rev-parse",
-                "--path-format=absolute",
-                "--show-toplevel",
-                "--git-common-dir",
-                "--absolute-git-dir",
-                "--short",
-                "HEAD",
-            ],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        .stdout.strip()
-        .split("\n")
+    r = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(start),
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+            "--absolute-git-dir",
+            "--short",
+            "HEAD",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=git_env(),
     )
+    lines = r.stdout.strip().split("\n")
+    if lines == [""] and "not a git repository" not in r.stderr:
+        raise RigError(
+            f"git found no checkout in {start}:\n{r.stderr.strip()}",
+            "fix the git error above, or set RIG_REPO to the path of a checkout",
+        )
     if lines == [""]:
         raise RigError(
             f"{start} is not inside a git checkout",
@@ -61,13 +88,15 @@ def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
             f"git printed unexpected paths for {start}: {lines}",
             "run git --version: rig needs git 2.31 or newer, and a checkout path without a newline",
         )
-    tree, common, git_dir = lines[0], lines[1], Path(lines[2])
+    tree, common, git_dir = map(Path, lines[:3])
+    # The git dir of a bare clone or a submodule has the name of the repo itself.
+    repo = common.parent.name if common.name.startswith(".") else common.name.removesuffix(".git")
     return Checkout(
-        tree=Path(tree),
-        repo=Path(common).parent.name,
+        tree=tree,
+        repo=repo,
         branch=_git(start, "rev-parse", "--abbrev-ref", "HEAD") or "-",
         head=lines[3] if len(lines) == 4 else "-",
-        main=Path(tree).resolve() == Path(common).parent.resolve(),
+        main=git_dir.resolve() == common.resolve(),
         worktree_id=git_dir.name if git_dir.parent.name == "worktrees" else None,
     )
 

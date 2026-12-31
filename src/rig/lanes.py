@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import contextlib
 import fcntl
 import json
@@ -11,7 +9,7 @@ from pathlib import Path
 from rig.config import cache_root
 from rig.domain.app import AppShape
 from rig.domain.lane import MAIN_LANE
-from rig.domain.run import Failure, Phase, RunState, ServerRun, ToolRun, WorkerRun
+from rig.domain.run import Failure, Phase, RunState, ServerRun, ToolRun, WorkerRun, for_lane
 from rig.errors import RigError, StateError
 from rig.process import APP_PID, SETUP_PID, alive, is_recorded, owns_port, recorded_process
 
@@ -43,6 +41,20 @@ class Lane:
         return self.root / "start.lock"
 
 
+def compose_mark(repo: str, project: str) -> Path:
+    """The file that exists from the first compose up of project by rig to its compose down."""
+    if "/" in project or project in ("", ".", ".."):
+        raise RigError(f"invalid compose project {project!r}", "use a project name without a path")
+    return cache_root() / repo / "compose" / project
+
+
+def project_owner(repo: str, project: str) -> str | None:
+    try:
+        return compose_mark(repo, project).read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return None
+
+
 def read_state(lane: Lane) -> RunState | None:
     path = lane.state_path
     if not path.is_file():
@@ -72,8 +84,9 @@ def read_state(lane: Lane) -> RunState | None:
                     raise TypeError(f"pid {pid} is set, and a run with no app has no pid")
                 return ToolRun(**fields)
     except (ValueError, TypeError, KeyError) as e:
-        fix = "run rig cleanup" if lane.name == MAIN_LANE else f"run rig cleanup --lane {lane.name}"
-        raise StateError(f"{path} is not a run state: {e}", fix) from e
+        raise StateError(
+            f"{path} is not a run state: {e}", f"run {for_lane('rig cleanup', lane.name)}"
+        ) from e
 
 
 def write_state(lane: Lane, state: RunState) -> None:
@@ -86,26 +99,16 @@ def write_state(lane: Lane, state: RunState) -> None:
         "pid": state.pid,
         "shape": state.shape.value,
     }
-    # Lane main at slot 0 drops lane and slot.
-    # So a 0.2.1 rig can read a state with no compose project.
-    if state.lane == MAIN_LANE:
-        del data["lane"]
-    if state.slot == 0:
-        del data["slot"]
-    if isinstance(state, ServerRun):
-        del data["shape"]
-    for key in ("compose_project", "compose_file"):
-        if data[key] is None:
-            del data[key]
     tmp.write_text(json.dumps(data), encoding="utf-8")
     os.replace(tmp, path)
 
 
 def already_up(state: RunState, tree: Path) -> RigError:
+    cleanup = for_lane("rig cleanup", state.lane)
     fix = (
-        "rig cleanup"
+        cleanup
         if Path(state.tree).resolve() == tree.resolve()
-        else f"pass --lane NAME, or rig cleanup in {state.tree}"
+        else f"pass --lane NAME, or {cleanup} in {state.tree}"
     )
     pid = [f"pid {state.pid}"] if state.pid is not None else []
     port = [f"port {state.ports['app']}"] if "app" in state.ports else []
@@ -127,12 +130,9 @@ def lane_states(repo: str) -> list[tuple[Lane, RunState]]:
 
 
 def readable_lane_states(repo: str) -> list[tuple[Lane, RunState]]:
-    found = []
-    for lane in repo_lanes(repo):
-        with contextlib.suppress(StateError):
-            if (state := read_state(lane)) is not None:
-                found.append((lane, state))
-    return found
+    return [
+        (lane, state) for lane in repo_lanes(repo) if (state := readable_state(lane)) is not None
+    ]
 
 
 def stateless_slot(lane: Lane) -> int | None:
@@ -178,11 +178,12 @@ def hold_lane(lane: Lane, busy: Callable[[RunState | None], RigError]) -> Iterat
 
 def start_lease(lane: Lane, tree: Path) -> contextlib.AbstractContextManager[None]:
     def busy(state: RunState | None) -> RigError:
-        if state is None:
-            return RigError(
-                f"another rig up of lane {lane.name} is starting", "wait for it to finish"
-            )
-        return already_up(state, tree)
+        if state is not None and state.phase is Phase.UP:
+            return already_up(state, tree)
+        return RigError(
+            f"lane {lane.name} is busy: another rig up or rig cleanup of it still runs",
+            f"wait for it to finish, then {for_lane('rig up', lane.name)}",
+        )
 
     return hold_lane(lane, busy)
 

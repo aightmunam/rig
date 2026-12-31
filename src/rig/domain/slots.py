@@ -1,7 +1,5 @@
 """How lanes share the ports and the compose project of one repo."""
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 
 from rig.domain.app import Config
@@ -35,15 +33,15 @@ def lease_slot(leases: list[Lease], max_runs: int) -> tuple[int, Lease | None] |
     free = next((slot for slot in range(max_runs) if slot not in held), None)
     if free is not None:
         return free, None
-    dead = sorted(
+    dead = min(
         (lease for lease in leases if not lease.live and lease.slot < max_runs),
         key=lambda lease: lease.started,
     )
-    return (dead[0].slot, dead[0]) if dead else None
+    return dead.slot, dead
 
 
 def max_runs_reached(cfg: Config, leases: list[Lease]) -> RigError:
-    names = ", ".join(sorted(lease.lane for lease in leases))
+    names = ", ".join(sorted(lease.lane for lease in leases if lease.live))
     return RigError(
         f"max_runs {cfg.max_runs} reached for {cfg.repo} (up lanes: {names})",
         "rig cleanup --lane <name>, or raise max_runs in rig.toml",

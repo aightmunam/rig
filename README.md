@@ -33,16 +33,16 @@ The other features of rig come from that use:
 ## Features
 
 - **One command to start.** `rig up` starts the Docker Compose services, runs the setup steps, starts the app and waits until it is ready.
-- **Evidence.** `rig call`, `rig db` and `rig publish` add each exchange to a proof file in the evidence dir of the run.
+- **Evidence.** `rig call` and `rig run` add each exchange to a proof file in the evidence dir of the run. `rig db` and `rig publish` do so with `--proof NAME`.
 - **Parallel worktrees.** Each worktree runs in its own lane, with its own ports and its own compose project.
 - **Safe stop.** `rig cleanup` stops only the processes and the compose project that rig started.
 - **Local only.** `rig check` rejects a URL whose host is not `127.0.0.1` or `localhost`.
-- **Scripts and agents.** Add `--json` to any command for machine-readable output. Each error prints a `fix:` line with the next command.
-- **No dependencies.** rig uses only the Python standard library.
+- **Scripts and agents.** Add `--json` to any command for machine-readable output. Each error of a run command prints a `fix:` line with the next command.
+- **No Python dependencies.** rig uses only the Python standard library.
 
 ## Install
 
-rig needs Python 3.14 or newer, and it runs on macOS and Linux. Install it in one of these ways:
+rig needs Python 3.14 or newer, `git` 2.31 or newer and `lsof`, and it runs on macOS and Linux. A `compose` config also needs Docker Compose. Install it in one of these ways:
 
 ```sh
 # pipx
@@ -104,7 +104,7 @@ Run `rig <command> --help` for the options and an example of each command.
 
 | Command | Does |
 |---|---|
-| `rig check` | Check `rig.toml`: keys, placeholders and local hosts only. |
+| `rig check` | Check `rig.toml`: keys, placeholders, local hosts, ports, compose and deps. |
 | `rig up` | Start the scratch services and the app, if there is one, then wait until it is ready. |
 | `rig doctor` | Check that the run is healthy: the app pid, its port, and the doctor probes. |
 | `rig cleanup` | Stop the app and the scratch services. Keep the evidence. |
@@ -155,13 +155,7 @@ See [docs/lanes.md](docs/lanes.md) for the lane names, the port slots and the co
 
 `rig thoughts` links the `thoughts/` dir of each checkout into one git repo, `~/thoughts`, and syncs it.
 
-```sh
-rig thoughts init      # link thoughts/ of this checkout to ~/thoughts
-rig thoughts sync      # commit, merge and push ~/thoughts
-rig thoughts status    # check the links of this checkout and the last sync
-```
-
-See [docs/thoughts.md](docs/thoughts.md) for the links, the conflict handling and the env vars.
+See [docs/thoughts.md](docs/thoughts.md) for the commands, the links, the conflict handling and the env vars.
 
 ## Environment variables
 
@@ -170,36 +164,13 @@ See [docs/thoughts.md](docs/thoughts.md) for the links, the conflict handling an
 | `RIG_VERIFY_DIR` | `~/.agents/verify` | The dir of the per-repo `rig.toml` files. |
 | `RIG_CACHE_DIR` | `~/.cache/rig` | The dir of the run state, the logs and the evidence. |
 | `RIG_DOCKER` | `docker` | The Docker binary for compose commands. |
-| `RIG_THOUGHTS_REPO` | `~/thoughts` | The notes repo of `rig thoughts`. |
-| `RIG_THOUGHTS_LOG_DIR` | `~/Library/Logs/rig` | The log dir of `rig thoughts`. |
-
-## Development
-
-Run rig from a checkout:
-
-```sh
-PYTHONPATH=src python3 -m rig --help
-```
-
-Run the tests:
-
-```sh
-python3 -m tests.parallel
-```
-
-To run the tests against a Nix build, build it and set `RIG_BIN`:
-
-```sh
-nix build
-RIG_BIN=$PWD/result/bin/rig python3 -m tests.parallel
-```
 
 Install the commit hook with `uvx pre-commit install --allow-missing-config`.
 Complexipy checks staged Python files in `src/` with the same limit as CI.
 
 ## Contributing
 
-rig is a personal tool that I share as is. Bug reports and small fixes are welcome as issues and pull requests. Open an issue before you start a large change. [AGENTS.md](AGENTS.md) describes the code map and the rules of the code.
+rig is a personal tool that I share as is. Bug reports and small fixes are welcome as issues and pull requests. Open an issue before you start a large change. [AGENTS.md](AGENTS.md) describes how to run and test a checkout, the code map and the rules of the code.
 
 ## License
 

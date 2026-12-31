@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import contextlib
 import json
 import os
@@ -44,21 +42,26 @@ def run_checked(
     timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
     r = subprocess.run(
-        argv, capture_output=True, text=True, cwd=cwd, env=env, timeout=timeout, check=False
+        argv,
+        capture_output=True,
+        text=True,
+        errors="replace",
+        cwd=cwd,
+        env=env,
+        timeout=timeout,
+        check=False,
     )
     if r.returncode != 0:
         raise RigError(exit_text(what, r), fix)
     return r
 
 
+def lsof(*args: str) -> str:
+    return subprocess.run(["lsof", *args], check=False, capture_output=True, text=True).stdout
+
+
 def port_owner(port: int) -> str | None:
-    r = subprocess.run(
-        ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    table = r.stdout.strip()
+    table = lsof("-nP", f"-iTCP:{port}", "-sTCP:LISTEN").strip()
     if not table:
         return None
     pids = sorted({line.split()[1] for line in table.splitlines()[1:] if len(line.split()) > 1})
@@ -66,12 +69,8 @@ def port_owner(port: int) -> str | None:
 
 
 def process_cwd(pid: str) -> str:
-    r = subprocess.run(
-        ["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"], check=False, capture_output=True, text=True
-    )
-    return next(
-        (line[1:] for line in r.stdout.splitlines() if line.startswith("n")), "an unknown directory"
-    )
+    lines = lsof("-a", "-p", pid, "-d", "cwd", "-Fn").splitlines()
+    return next((line[1:] for line in lines if line.startswith("n")), "an unknown directory")
 
 
 def owns_port(pid: int, port: int) -> bool:
@@ -80,15 +79,8 @@ def owns_port(pid: int, port: int) -> bool:
     rig starts each app in a new session, so the app pid leads its group. A wrapper such as npm run,
     cargo run or go run starts the server as a child in that group.
     """
-    r = subprocess.run(
-        ["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    return any(
-        int(listener) == pid or group_of(int(listener)) == pid for listener in r.stdout.split()
-    )
+    listeners = lsof("-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN").split()
+    return any(int(listener) == pid or group_of(int(listener)) == pid for listener in listeners)
 
 
 def group_of(pid: int) -> int | None:
@@ -106,6 +98,17 @@ def alive(pid: int, group: bool = False) -> bool:
     except PermissionError:
         return True
     return True
+
+
+def left_in_group(pid: int) -> list[str]:
+    """The processes that stay in the group of pid after pid itself exited, as ps prints them."""
+    if alive(pid):
+        return []
+    r = subprocess.run(
+        ["ps", "-A", "-o", "pgid=,pid=,command="], check=False, capture_output=True, text=True
+    )
+    rows = (line.split(None, 1) for line in r.stdout.splitlines())
+    return [row[1] for row in rows if row[0] == str(pid)]
 
 
 KILL_WAIT = 10
@@ -133,18 +136,12 @@ def stop_group(pid: int) -> None:
         stop(pid, group=True)
 
 
-def stop_reaping(proc: subprocess.Popen[str]) -> str:
+def stop_reaping(proc: subprocess.Popen[str]) -> None:
+    """Stop the group of proc and reap proc. The group is gone only after the reap."""
     stopper = threading.Thread(target=stop_group, args=(proc.pid,))
     stopper.start()
     proc.wait()
     stopper.join()
-    try:
-        output: str = proc.communicate(timeout=DRAIN_WAIT)[0]
-    except subprocess.TimeoutExpired:
-        if proc.stdout is not None:
-            proc.stdout.close()
-        return HELD_OPEN
-    return output
 
 
 def wait_group(proc: subprocess.Popen[str], timeout: float) -> tuple[str, bool]:
@@ -161,13 +158,8 @@ def wait_group(proc: subprocess.Popen[str], timeout: float) -> tuple[str, bool]:
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
-    except KeyboardInterrupt:
+    finally:
         stop_reaping(proc)
-        raise
-    stopper = threading.Thread(target=stop_group, args=(proc.pid,))
-    stopper.start()
-    proc.wait()
-    stopper.join()
     reader.join(DRAIN_WAIT)
     output = "".join(chunks)
     return (output + HELD_OPEN if reader.is_alive() else output), timed_out
@@ -178,10 +170,7 @@ def exit_code(returncode: int) -> int:
 
 
 def leads_group(pid: int) -> bool:
-    try:
-        return os.getpgid(pid) == pid
-    except ProcessLookupError:
-        return False
+    return group_of(pid) == pid
 
 
 def tail(path: Path, n: int) -> str:
@@ -214,7 +203,7 @@ SETUP_PID = "setup.pid"
 APP_PID = "app.pid"
 
 
-def process_started(pid: int) -> str | None:
+def process_started(pid: int, timezone: str | None = "UTC") -> str | None:
     """The start time of pid, as ps prints it, or None.
 
     With the pid it names one process, also after pid reuse.
@@ -224,7 +213,7 @@ def process_started(pid: int) -> str | None:
         check=False,
         capture_output=True,
         text=True,
-        env={**os.environ, "LC_ALL": "C"},
+        env={**os.environ, "LC_ALL": "C", **({"TZ": timezone} if timezone else {})},
     )
     return " ".join(r.stdout.split()) or None if r.returncode == 0 else None
 
@@ -260,7 +249,13 @@ def is_recorded(record: PidRecord) -> bool:
 
     A later process with the same pid gives False.
     """
-    return record.started is None or process_started(record.pid) == " ".join(record.started.split())
+    if record.started is None:
+        return False
+    # rig 0.4 recorded the start time in the local timezone.
+    return record.started in (
+        process_started(record.pid),
+        process_started(record.pid, timezone=None),
+    )
 
 
 def run_step(step: Step, argv: list[str], cwd: str, env: dict[str, str], log: Path) -> int:

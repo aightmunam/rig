@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import os
 import re
 import subprocess
@@ -17,7 +15,7 @@ from rig.lanes import Lane
 POETRY = "poetry"
 
 
-def venv_path(venv: str, tree: Path, deadline: float | None = None) -> Path:
+def venv_path(venv: str, tree: Path, deadline: float | None) -> Path:
     if venv != POETRY:
         return tree / venv
     try:
@@ -30,6 +28,13 @@ def venv_path(venv: str, tree: Path, deadline: float | None = None) -> Path:
             timeout=None if deadline is None else deadline - time.monotonic(),
         )
     except FileNotFoundError as e:
+        # A missing cwd gives the same error as a missing command.
+        if not tree.is_dir():
+            raise ConfigError(
+                f"venv: the checkout {tree} does not exist",
+                "restore it, or stop its run with rig cleanup --lane NAME "
+                "(rig info lanes lists the lanes)",
+            ) from e
         raise ConfigError(
             "venv: poetry is not on PATH", "install poetry, or set venv to a path"
         ) from e
@@ -51,14 +56,16 @@ def placeholders(
     deadline: float | None = None,
     venv: bool = True,
     slot: int = 0,
+    mode: str | None = None,
+    evidence: str | None = None,
 ) -> dict[str, str]:
     project = slot_project(cfg, slot)
     ctx = {
         "tree": str(checkout.tree),
         "skill": str(cfg.skill_dir),
         "run": str(lane.run_dir),
-        "evidence": str(lane.evidence_dir / "check"),
-        "mode": cfg.default_mode,
+        "evidence": evidence or str(lane.evidence_dir / "check"),
+        "mode": mode or cfg.default_mode,
         **{f"port.{k}": str(v) for k, v in slot_ports(cfg, slot).items()},
         **({"compose.project": project} if project else {}),
     }
@@ -81,8 +88,7 @@ def placeholders(
 
 def app_env(cfg: Config, mode: Mode, ctx: dict[str, str]) -> dict[str, str]:
     env = {
-        "HOME": os.environ["HOME"],
-        "PATH": os.environ["PATH"],
+        **{k: os.environ[k] for k in ("HOME", "PATH") if k in os.environ},
         **{k: expand(v, ctx) for k, v in cfg.env.items()},
     }
     for k, v in mode.env.items():
@@ -103,7 +109,7 @@ def compose_env(ports: dict[str, int]) -> dict[str, str]:
     return {**os.environ, **port_vars(ports)}
 
 
-def compose_argv(cfg: Config, what: str, slot: int = 0) -> list[str]:
+def compose_argv(cfg: Config, what: str, slot: int) -> list[str]:
     project, file = slot_project(cfg, slot), compose_path(cfg)
     if project is None or file is None:
         raise RigError(
@@ -127,12 +133,16 @@ def run_ctx(cfg: Config, state: RunState, deadline: float | None = None) -> dict
     base = {} if state.base is None else {"base": state.base}
     return {
         **placeholders(
-            cfg, checkout, Lane(cfg.repo, state.lane), deadline=deadline, slot=state.slot
+            cfg,
+            checkout,
+            Lane(cfg.repo, state.lane),
+            deadline=deadline,
+            slot=state.slot,
+            mode=state.mode,
+            evidence=state.evidence,
         ),
         **ports,
         **base,
-        "mode": state.mode,
-        "evidence": state.evidence,
     }
 
 

@@ -2,7 +2,7 @@
 
 rig reads `<verify root>/<repo>/rig.toml`. The verify root is `~/.agents/verify`, or the value of `RIG_VERIFY_DIR`. `<repo>` is the dir name of the main checkout, so all worktrees of a repo share one `rig.toml`.
 
-Run `rig check` after each change. It reports unknown keys, wrong types, unknown placeholders and URLs whose host is not `127.0.0.1` or `localhost`.
+Run `rig check` after each change. It reports unknown keys, wrong types, unknown placeholders and URLs whose host is not `127.0.0.1` or `localhost`. A URL that has no host, such as `sqlite:///x.db`, passes.
 
 ## Example
 
@@ -24,7 +24,7 @@ All keys are optional.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `ports` | table of name to integer | `{}` | The ports of the run. |
+| `ports` | table of name to integer, `1` to `65535` | `{}` | The ports of the run. |
 | `app` | step | none | The app process. `up` starts it and `cleanup` stops it. Without it and without a mode `app`, `up` runs compose and setup, then waits on the ready probes. |
 | `base_url` | string | `"http://127.0.0.1:{port.app}"` when `ports` has `app`, else none | The base URL of the app. It is the `{base}` placeholder. |
 | `venv` | string | none | The Python venv, as a path relative to the checkout. The value `"poetry"` asks `poetry env info -p` for the path. |
@@ -39,8 +39,8 @@ All keys are optional.
 | `db` | step | none | The step of `rig db`. |
 | `publish` | step | none | The step of `rig publish`. |
 | `queues` | step | none | The step of `rig queues` and `rig wait-settle`. |
-| `settle_queues` | list of strings | `[]` | The queues that `rig wait-settle` waits for. |
-| `settle_timeout` | integer | `10` | The seconds that `rig wait-settle` waits. |
+| `settle_queues` | list of strings | `[]` | The queues that `rig wait-settle` waits for. The command fails when the list is empty. |
+| `settle_timeout` | integer, `1` or more | `10` | The seconds that `rig wait-settle` waits. |
 | `call` | table | none | `call.header_cmd`: a command whose output lines are `Name: value` headers for `rig call` and the probes. |
 | `deps` | table | none | See [Dependencies](#dependencies). |
 | `max_runs` | integer, `1` or more | `4` | The number of lanes that can be up at once. See [lanes.md](lanes.md). |
@@ -51,9 +51,9 @@ A step is a table with these keys:
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `name` | string | (required) | The name in the logs and the errors. |
+| `name` | string | (required) | The name in the logs and the errors. The name of a setup step cannot hold a `/`, because its log file is `<name>.log`. |
 | `cmd` | list of strings | (required) | The argv. rig runs it without a shell. |
-| `cwd` | string | `"{run}"` | The working dir. |
+| `cwd` | string | `"{run}"`, and `"{skill}"` for `db` | The working dir. |
 
 These steps run inside the compose project. rig puts `docker compose -p <project> -f <file>` before `cmd`:
 
@@ -112,10 +112,12 @@ rig expands these placeholders in commands, URLs, `cwd` and `env` values:
 | Key | Type | Meaning |
 |---|---|---|
 | `project` | string | The compose project name. Slot `0` uses `<project>`, and slot `S` above `0` uses `<project>-S`. |
-| `file` | string | The compose file, as a path relative to the dir of `rig.toml`. |
+| `file` | string | The compose file, as a path relative to the dir of `rig.toml`. rig expands no placeholder in it. |
 | `services` | list of strings | The services that `up` starts. An empty list starts all services. |
 
 A `compose` table must have `project` and `file`. `up` runs `docker compose up -d --wait` before the setup steps. It passes each port to compose as `VERIFY_<KEY>_PORT`, so write host ports in the compose file as `"127.0.0.1:${VERIFY_DB_PORT:-18332}:5432"`.
+
+rig marks each project that it starts in `~/.cache/rig/<repo>/compose/`. When a project without a mark has containers, `up` stops and prints the `down` command. `cleanup` without a run state leaves such a project alone. Both delete the volumes of a project that rig started, so do not share the project name with another stack.
 
 ## Modes
 

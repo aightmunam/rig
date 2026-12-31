@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import argparse
 import importlib
 from collections.abc import Callable
@@ -77,13 +75,10 @@ def check_owner(checkout: Checkout, lane: Lane, command: str) -> None:
     """
     from pathlib import Path
 
-    from rig.errors import RigError, StateError
-    from rig.lanes import read_state
+    from rig.errors import RigError
+    from rig.lanes import readable_state
 
-    try:
-        state = read_state(lane)
-    except StateError:
-        return
+    state = readable_state(lane)
     if state is None or Path(state.tree).resolve() == checkout.tree.resolve():
         return
     raise RigError(
@@ -94,13 +89,13 @@ def check_owner(checkout: Checkout, lane: Lane, command: str) -> None:
     )
 
 
-def require_up(ctx: Ctx) -> RunState:
-    from rig.domain.run import Phase
+def require_run(ctx: Ctx) -> RunState:
+    from rig.domain.run import for_lane
     from rig.errors import RigError
     from rig.lanes import is_live, read_state, readable_lane_states
 
     lane = ctx.paths
-    state = read_state(lane)
+    state, rig_up = read_state(lane), for_lane("rig up", lane.name)
     if state is None:
         names = [
             other.name
@@ -108,14 +103,25 @@ def require_up(ctx: Ctx) -> RunState:
             if other != lane and is_live(other, s)
         ]
         if not names:
-            raise RigError(f"no run of {lane.repo} is up", "rig up")
+            raise RigError(f"no run of {lane.repo} is up", rig_up)
         raise RigError(
             f"no run of {lane.repo} is up in lane {lane.name} (up lanes: {', '.join(names)})",
-            "rig up, or " + ", or ".join(f"pass --lane {name}" for name in names),
+            f"{rig_up}, or " + ", or ".join(f"pass --lane {name}" for name in names),
         )
+    return state
+
+
+def require_up(ctx: Ctx) -> RunState:
+    from rig.domain.run import Phase, for_lane
+    from rig.errors import RigError
+
+    state = require_run(ctx)
     if state.phase is not Phase.UP:
+        lane = ctx.paths
+        rig_up = for_lane("rig up", lane.name)
         raise RigError(
-            f"the run of {lane.repo} is {state.phase.value}, not UP", "rig cleanup, then rig up"
+            f"the run of {lane.repo} is {state.phase.value}, not UP",
+            f"{for_lane('rig cleanup', lane.name)}, then {rig_up}",
         )
     return state
 
@@ -129,7 +135,7 @@ def lane_slot(ctx: Ctx) -> int:
 
 
 def failed_start(state: RunState) -> RigError:
-    from rig.domain.run import Failure
+    from rig.domain.run import Failure, for_lane
     from rig.errors import RigError
 
     f = state.failure or Failure(None, None, "no cause recorded", None)
@@ -138,5 +144,5 @@ def failed_start(state: RunState) -> RigError:
     log = f"\nlog: {f.log}" if f.log else ""
     return RigError(
         f"the run of {state.repo} FAILED at {where}{code}:\n{f.error}{log}",
-        "fix the cause, then rig up (it recovers the failed run)",
+        f"fix the cause, then {for_lane('rig up', state.lane)} (it recovers the failed run)",
     )

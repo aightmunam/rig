@@ -7,7 +7,7 @@ A lane is one run identity of a repo. Each worktree of a repo can have its own r
 - The main checkout uses lane `main`. A worktree uses git's worktree id as the lane name. The id is the worktree dir name. When two worktrees share a dir name (`~/wt/rig/x` and `~/wt/rig/review/x`), git adds a number to the second id, so the lanes are `x` and `x1`. The id stays the same after `git worktree move`.
 - Run `rig info lane` to read the lane name. Do not guess it from the dir name.
 - Two clones of one repo (each with its own `.git`) both use lane `main`. To run both at once, pass `--lane NAME` to each `rig` command in the second clone.
-- Pass `--lane NAME` to any command to pick a lane yourself.
+- Pass `--lane NAME` to any command except `rig thoughts` to pick a lane yourself.
 
 ## Ownership and stops
 
@@ -16,7 +16,8 @@ A lane is one run identity of a repo. Each worktree of a repo can have its own r
 - When live lanes hold all slots, `up` stops with `max_runs N reached`. Run `rig cleanup --lane <name>`, or raise `max_runs`.
 - `cleanup` stops with `still starting` while `up` of that lane runs. Wait for `up`, or stop its pid.
 - After a crash of `up`, `cleanup` (and the next `up`) stops the setup step that still runs, with its whole process group.
-- rig records the start time of each process that it starts in `run/app.pid` and `run/setup.pid`. `cleanup` stops a recorded pid only while the same process still has it. It prints `skip pid N: another process has this pid now` when the OS gave the pid to another process.
+- rig records the start time of each process that it starts in `run/app.pid` and `run/setup.pid`. `cleanup` stops a recorded pid only while the same process still has it, also when the app left its port or `state.json` is not readable. It prints `skip pid N: another process has this pid now` when the OS gave the pid to another process.
+- When a recorded process exited but its process group still runs, `cleanup` does not stop that group. It cleans the rest, then fails and prints the processes and the `kill` command.
 
 ## Files
 
@@ -39,7 +40,7 @@ When `max_runs` is more than `1`, `rig check` also reports:
 - A `container_name` in the compose file.
 - A `VERIFY_<KEY>_PORT` in the compose file that has no key in `ports`.
 
-`up` does not run these checks, so slot `0` runs as before.
+`up` runs the same checks and stops when one fails.
 
 ## Known limits
 

@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import argparse
 import sys
 
@@ -50,7 +48,7 @@ COMMANDS: dict[str, Command] = {
         Command(
             "check",
             Group.HEALTH,
-            "Validate rig.toml: keys, placeholders and local hosts only.",
+            "Validate rig.toml: keys, placeholders, local hosts, ports, compose and deps.",
             "rig check",
             False,
             "rig.run_commands:check",
@@ -184,15 +182,14 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    argv = sys.argv[1:] if argv is None else argv
+def main(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
     import json
     import os
     from pathlib import Path
 
     from rig.checkout import current_lane, resolve_checkout
-    from rig.config import cache_root, load_config, private_dir, verify_root
+    from rig.config import cache_root, docker_bin, load_config, private_dir, verify_root
     from rig.errors import RigError
     from rig.lanes import Lane
 
@@ -204,14 +201,22 @@ def main(argv: list[str] | None = None) -> int:
             private_dir(cache_root() / checkout.repo)
         if args.lane is None and args.command.owner_check:
             check_owner(checkout, Lane(config.repo, lane), args.command.name)
-        return emit(load(args.command.run)(Ctx(checkout, config, args, lane)), args.json)
+        result = load(args.command.run)(Ctx(checkout, config, args, lane))
+        try:
+            emit(result, args.json)
+            sys.stdout.flush()
+        except BrokenPipeError:
+            # The reader stopped early, as head does. Python flushes stdout again at exit.
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return result.code
     except (RigError, OSError) as e:
         if isinstance(e, OSError):
             e = RigError(
                 f"{args.command.name} failed: {e}",
-                "check the path and permissions in the error "
-                "(for Docker, install it or fix RIG_DOCKER); "
-                "then rig cleanup and retry",
+                "install Docker or fix RIG_DOCKER, then rig cleanup and retry"
+                if e.filename == docker_bin()
+                else "check the path and permissions in the error, "
+                "or install the program that it names, then rig cleanup and retry",
             )
         text = (
             json.dumps({"error": e.msg, "fix": e.fix})

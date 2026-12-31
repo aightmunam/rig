@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import http.client
 import json
 import re
@@ -12,7 +10,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from rig.args import RUN_TIMEOUT
-from rig.command import Ctx, Result, lane_slot, require_up
+from rig.command import Ctx, Result, lane_slot, require_run, require_up
 from rig.config import expand, expand_known
 from rig.context import app_env, compose_argv, compose_env, pick_mode, placeholders, run_ctx
 from rig.domain.app import Config
@@ -20,8 +18,16 @@ from rig.domain.run import RunState
 from rig.domain.slots import slot_ports
 from rig.errors import RigError
 from rig.lanes import read_state
-from rig.probes import HTTP_TIMEOUT, call_headers, header_dict
+from rig.probes import HTTP_TIMEOUT, OPENER, call_headers, header_dict
 from rig.process import exit_code, exit_text, run_checked, tail, wait_group
+
+
+def lane_ctx(ctx: Ctx) -> dict[str, str]:
+    """The placeholder values of the run of this lane, or the defaults when it has no run."""
+    state = read_state(ctx.paths)
+    if state is not None:
+        return run_ctx(ctx.config, state)
+    return placeholders(ctx.config, ctx.checkout, ctx.paths, slot=lane_slot(ctx))
 
 
 def run(ctx: Ctx) -> Result:
@@ -32,10 +38,9 @@ def run(ctx: Ctx) -> Result:
             f"rig run --timeout {RUN_TIMEOUT} <proof> -- <command>",
         )
     if args.dry_run:
-        tctx = placeholders(cfg, ctx.checkout, ctx.paths, slot=lane_slot(ctx))
-        command = (
-            f"cd {expand(args.cwd, tctx)} && {shlex.join(expand_known(t, tctx) for t in args.argv)}"
-        )
+        tctx = lane_ctx(ctx)
+        argv = [expand_known(t, tctx) for t in args.argv]
+        command = f"cd {shlex.quote(expand(args.cwd, tctx))} && {shlex.join(argv)}"
         return Result(0, {"commands": [command]}, command)
     state = require_up(ctx)
     tctx = run_ctx(cfg, state)
@@ -55,19 +60,22 @@ def run(ctx: Ctx) -> Result:
         )
     except OSError as e:
         raise RigError(
-            f"run: {argv[0]} could not start: {e.strerror}",
-            "check the command path, or rig run --dry-run <proof> -- <command> to see the command",
+            f"run: {argv[0]} could not start: {e.strerror}: {e.filename}",
+            "check the command path and --cwd, "
+            "or rig run --dry-run <proof> -- <command> to see the command",
         ) from e
-    head = f"--- run: {shlex.join(argv)} (cwd {cwd})\n"
     output, timed_out = wait_group(proc, args.timeout)
+    record = f"--- run: {shlex.join(argv)} (cwd {cwd})\n{output}"
+    if not record.endswith("\n"):
+        record += "\n"
     if timed_out:
-        append_proof(state, args.proof, f"{head}{output}TIMEOUT after {args.timeout:g} s\n")
+        append_proof(state, args.proof, f"{record}TIMEOUT after {args.timeout:g} s\n")
         raise RigError(
             f"run timed out after {args.timeout:g} s",
             "raise --timeout, or rig run --dry-run <proof> -- <command> to see the command",
         )
     code = exit_code(proc.returncode)
-    append_proof(state, args.proof, f"{head}{output}EXIT: {code}\n")
+    append_proof(state, args.proof, f"{record}EXIT: {code}\n")
     return Result(code, {"exit_code": code, "output": output}, output.rstrip("\n"))
 
 
@@ -86,7 +94,7 @@ def db(ctx: Ctx) -> Result:
             "add db = { name, cmd } to rig.toml; cmd is the args after compose",
         )
     slot = lane_slot(ctx)
-    tctx = placeholders(cfg, ctx.checkout, ctx.paths, slot=slot)
+    tctx = lane_ctx(ctx)
     argv = [*compose_argv(cfg, "db", slot), *(expand(t, tctx) for t in cfg.db.cmd), sql]
     if ctx.args.dry_run:
         return Result(0, {"commands": [shlex.join(argv)]}, shlex.join(argv))
@@ -97,12 +105,15 @@ def db(ctx: Ctx) -> Result:
             check=False,
             capture_output=True,
             text=True,
+            errors="replace",
+            cwd=expand(cfg.db.cwd, tctx),
             env=compose_env(slot_ports(cfg, slot)),
         )
     except OSError as e:
         raise RigError(
             f"db step {cfg.db.name} could not start: {e}",
-            f"check the executable {argv[0]} and start the scratch services with rig up",
+            f"check db.cwd in rig.toml and the executable {argv[0]}, "
+            "and start the scratch services with rig up",
         ) from e
     if state is not None:
         append_proof(state, proof, f"--- sql: {sql}\n{r.stdout}{r.stderr}")
@@ -117,15 +128,20 @@ def db(ctx: Ctx) -> Result:
 def send(request: urllib.request.Request) -> tuple[int, list[tuple[str, str]], bytes]:
     try:
         try:
-            response = urllib.request.urlopen(request, timeout=HTTP_TIMEOUT)
+            response = OPENER.open(request, timeout=HTTP_TIMEOUT)
         except urllib.error.HTTPError as e:
             response = e
         with response:
             return response.status, list(response.headers.items()), response.read()
-    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+    except (http.client.HTTPException, OSError) as e:
         raise RigError(
             f"{request.get_method()} {request.full_url} failed: {e}",
             "check the app with rig doctor",
+        ) from e
+    except ValueError as e:
+        raise RigError(
+            f"{request.get_method()} {request.full_url} is not a valid request: {e}",
+            "percent-encode the path, and use only Latin-1 text with no newline in a header",
         ) from e
 
 
@@ -145,6 +161,14 @@ def mask_headers(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
 
 def header_block(headers: list[tuple[str, str]]) -> str:
     return "".join(f"{k}: {v}\n" for k, v in headers)
+
+
+def joined_headers(pairs: list[tuple[str, str]]) -> dict[str, str]:
+    """One value for each name. HTTP lets a client join the values of a repeated header."""
+    joined: dict[str, str] = {}
+    for name, value in pairs:
+        joined[name] = f"{joined[name]}, {value}" if name in joined else value
+    return joined
 
 
 def no_base(cfg: Config) -> RigError:
@@ -186,7 +210,9 @@ def call(ctx: Ctx) -> Result:
         f"REQUEST BODY:\n{args.body or ''}\nSTATUS: {status}\n"
         f"RESPONSE HEADERS:\n{header_block(masked)}RESPONSE BODY:\n{body}",
     )
-    return Result(0, {"status": status, "headers": dict(masked), "body": parsed(body)}, body)
+    return Result(
+        0, {"status": status, "headers": joined_headers(masked), "body": parsed(body)}, body
+    )
 
 
 OPENAPI_METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
@@ -194,7 +220,7 @@ OPENAPI_METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "
 
 def routes(ctx: Ctx) -> Result:
     cfg = ctx.config
-    tctx = placeholders(cfg, ctx.checkout, ctx.paths, slot=lane_slot(ctx))
+    tctx = lane_ctx(ctx)
     if "base" not in tctx:
         raise no_base(cfg)
     url = tctx["base"] + expand(cfg.openapi, tctx)
@@ -245,6 +271,7 @@ def publish(ctx: Ctx) -> Result:
             env=app_env(cfg, pick_mode(cfg, state.mode), tctx),
             capture_output=True,
             text=True,
+            errors="replace",
         )
     except OSError as e:
         raise RigError(
@@ -305,7 +332,7 @@ def read_queues(ctx: Ctx, deadline: float | None = None) -> list[QueueRow]:
             f"queues step {cfg.queues.name}",
             "check queues in rig.toml and start the scratch services with rig up",
             cwd=expand(cfg.queues.cwd, tctx),
-            env=app_env(cfg, pick_mode(cfg, state.mode), tctx),
+            env=compose_env(state.ports),
             timeout=timeout,
         )
     except OSError as e:
@@ -324,10 +351,15 @@ def queues(ctx: Ctx) -> Result:
 
 def wait_settle(ctx: Ctx) -> Result:
     cfg = ctx.config
-    timeout = cfg.settle_timeout if ctx.args.timeout is None else ctx.args.timeout
-    if not 0 <= timeout < float("inf"):
+    if not cfg.settle_queues:
         raise RigError(
-            "wait-settle timeout must be finite and nonnegative", "use rig wait-settle --timeout 10"
+            "rig.toml has no settle_queues, so rig watches no queue",
+            'add settle_queues = ["<queue>"] to rig.toml',
+        )
+    timeout = cfg.settle_timeout if ctx.args.timeout is None else ctx.args.timeout
+    if not 0 < timeout < float("inf"):
+        raise RigError(
+            "wait-settle timeout must be finite and more than 0", "use rig wait-settle --timeout 10"
         )
     deadline = time.monotonic() + timeout
     by_name = {}
@@ -372,8 +404,7 @@ def logs(ctx: Ctx) -> Result:
     if ctx.args.lines < 0:
         raise RigError("logs --lines must be nonnegative", "use rig logs --lines 50")
     lane = ctx.paths
-    if read_state(lane) is None:
-        raise RigError(f"no run of {ctx.config.repo} is up", "rig up")
+    require_run(ctx)
     lines = tail(lane.run_dir / "app.log", ctx.args.lines).splitlines() if ctx.args.lines else []
     if ctx.args.grep:
         lines = [line for line in lines if ctx.args.grep in line]

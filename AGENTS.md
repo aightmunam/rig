@@ -7,7 +7,7 @@ Read [README.md](README.md) for the commands, lanes and install. Read [docs/thou
 
 Run `PYTHONPATH=src python3 -m rig <command>` from the root of the checkout.
 Do not use the `rig` on `PATH` to test a change. That `rig` is the nix build of the tag that your system config pins.
-The `verify` skill (`.claude/skills/verify`, a link to `~/.agents/verify/rig`) drives a full run of a static scratch target.
+The `verify` skill in `~/.agents/verify/rig` drives a full run of a static scratch target. It exists only on the computer of the author.
 
 ## Run the tests
 
@@ -63,7 +63,7 @@ When `complexipy` fails, make the function simpler:
 | `tests/test_mem*.py` | Tests for `rig mem`, its domain modules and the `mem_*.py` scripts in `tools/`. |
 | `tests/test_release.py` | Tests for `tools/release.py`. |
 | `tests/parallel.py` | The test runner: one process for each CPU, one task for each test. |
-| `tests/fixtures/rig/` | The `demo` config and the `fake-docker` script. |
+| `tests/fixtures/rig/` | The `demo` config, the `fake-docker` script and the `serve.py` test server. |
 | `docs/` | Long reference pages. The README links to each page. |
 
 The modules of `src/rig/`, in import order:
@@ -71,17 +71,17 @@ The modules of `src/rig/`, in import order:
 1. `errors.py`: `RigError`, `ConfigError`, `StartFailed`, `StateError`.
 2. `domain/app.py`: `Config`, `Step`, `Mode`, `Deps`, the probe types and `AppShape`.
 3. `domain/lane.py`: `MAIN_LANE`, the lane of the main checkout.
-4. `domain/run.py`: `Phase`, `Failure`, `RunState` (`ServerRun`, `WorkerRun` or `ToolRun`), and `move` with the allowed phase moves.
+4. `domain/run.py`: `Phase`, `Failure` and `RunState` (`ServerRun`, `WorkerRun` or `ToolRun`).
 5. `domain/slots.py`: the ports and compose project of a slot, `Lease`, and `lease_slot`.
 6. `domain/notes.py`: `Note`, `Scope`, the project names, and the parse of a note.
-7. `domain/access.py`: `Folders`, the parse of the folder list, `Folder`, the strictest scope of the places of a note, and `ACCESS`, the notes that each kind of folder sees.
+7. `domain/access.py`: `Folders`, `Folder`, the strictest scope of a note across folders, and `ACCESS` for each folder type.
 8. `domain/recall.py`: the words of a prompt that find a note, the order and cutoff of the notes, and the text that shows the notes.
-9. `domain/index.py`: the links of an index such as MEMORY.md, which parts of a line stay, and which lines can still tell about a note that left.
+9. `domain/index.py`: index links, the parts of each line to keep, and references to deleted notes.
 10. `domain/guard.py`: the words of a tool call that can name a path, `RealRoots` with the rule which path is private, and the answer `Denied` or `Allowed`.
 11. `domain/link.py`: `Move` (`SharedMove` or `PrivateMove`), `Dropped` (what a run took out of the index files), and the result `Linked`.
 12. `domain/sync.py`: the rule which paths of ~/memory a push may carry.
 13. `args.py`: the arguments of each command, and the checks of a lane name and a run name.
-14. `config.py`: the `rig.toml` parsers, `load_config`, `expand`, and the verify and cache roots.
+14. `config.py`: the `rig.toml` parsers, `load_config`, `expand`, and the paths to the config and cache directories.
 15. `checkout.py`: `Checkout`, `resolve_checkout`, and the lane name of a checkout.
 16. `process.py`: ports, pids, process stop, spawn, pid records and `run_step`.
 17. `lanes.py`: `Lane`, the state file, the checks that a run is live, and the start lock.
@@ -112,7 +112,9 @@ The modules of `src/rig/mem/`, in import order:
 10. `hooks.py`: the answers to the hooks.
 
 An import at the top of a module takes only from modules earlier in this list.
-`cli.py` imports the other modules inside each command, `state.py` inside the functions of `status`, `notes.py` the module `domain/index.py` inside the functions that read an index, and `hooks.py` the modules of one event inside its handler, so that a hook loads only what it needs. A test checks the modules that each hook loads.
+`cli.py` loads modules per command. `state.py` loads modules for `status` on demand.
+`notes.py` loads `domain/index.py` when it reads an index.
+Each handler in `hooks.py` loads only the modules for its event. A test checks which modules each hook loads.
 
 The config of each repo is `~/.agents/verify/<repo>/rig.toml`, outside this repo.
 
@@ -121,7 +123,7 @@ The config of each repo is `~/.agents/verify/<repo>/rig.toml`, outside this repo
 1. Write the command function in `src/rig/run_commands.py` or `src/rig/drive_commands.py`.
 2. Add a `Command` entry to the `COMMANDS` dict in `src/rig/cli.py`.
 3. Give the entry a `help` text and an `example`. `rig <command> --help` prints both.
-4. Set `destructive=True` when the command stops or deletes something. The command then gets `--dry-run`.
+4. Set `destructive=True` when the command starts, stops, sends, writes or deletes something. The command then gets `--dry-run`.
 5. Report a failure with `raise RigError(msg, fix)`. Each error needs a `fix` that names the next command.
 6. Add a test that runs the command through `run_rig`.
 
@@ -132,7 +134,7 @@ Some tests assert the full error text. When you change an error text, change its
 
 - Use only the Python standard library in `src/rig/`. `pyproject.toml` has `dependencies = []`, and Python 3.14 is the minimum. ruff and mypy are dev tools only.
 - Never stop a process or a compose project that rig did not start. rig compares the recorded process start time before it stops a pid.
-- Never read or write the run files of another lane. A lane owns its files under `~/.cache/rig/<repo>/`.
+- Never read or write the run files of another lane. A lane owns its files under `~/.cache/rig/<repo>/`. One exception: `up` reads the state of all lanes to pick a slot, and cleans a dead lane when it needs its slot.
 - Do not read `.env` files.
 - Keep the README short. Put a long reference section in `docs/` and link to it from the README.
 

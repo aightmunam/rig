@@ -1,7 +1,7 @@
 # rig thoughts
 
 `rig thoughts` keeps the notes of each checkout in one git repo, `~/thoughts`.
-Run each command from inside a checkout. Add `--json` for machine-readable output.
+Run `init` from inside a checkout. `sync` and `status` work in any dir. Add `--json` for machine-readable output.
 
 ```sh
 rig thoughts init      # link thoughts/ of this checkout to ~/thoughts
@@ -21,11 +21,12 @@ It moves the loose files of a real `thoughts/` folder into `~/thoughts/repos/<re
 It moves the files of real `shared`, `global` and `<user>` folders into their targets, then makes the links.
 Other subfolders of `thoughts/` stay in place.
 It stops when the thoughts repo is not the top of a git clone.
+It stops in a worktree of a bare repo, because a bare repo has no main checkout.
 Run `init` again at any time. It gives the same tree.
 `init --dry-run` prints the actions and changes nothing.
 
 `sync` commits all changes, merges the remote branch, and pushes.
-It never asks for input.
+It never asks for input. It uses the ssh command that you set for git, with `-o BatchMode=yes` added.
 When both sides change a file, it keeps the remote file and writes your local version next to it as `<file>.<host>-<short sha>.conflict`.
 When one side deletes a file and the other side changes it, the changed file stays and no `.conflict` copy is made.
 When both sides delete a file, it stays deleted.
@@ -47,7 +48,7 @@ These env vars change the defaults:
 | Variable | Default |
 |---|---|
 | `RIG_THOUGHTS_REPO` | `~/thoughts` |
-| `USER` | none, it must be set |
+| `USER` | the login name of the current account |
 | `RIG_THOUGHTS_HOST` | the short host name |
 | `RIG_THOUGHTS_LOG_DIR` | `~/Library/Logs/rig` |
 | `RIG_THOUGHTS_LOCK_WAIT` | `300` (seconds) |
