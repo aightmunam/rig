@@ -128,6 +128,7 @@ class RecallTest(HookCase):
         self.assertEqual(self.prompt("dashboard reload colors"), "")
         self.assertEqual([line.split(" (~/")[0] for line in self.lines(self.prompt("dashboard reload runs"))],
                          ["- A dashboard reload kills the active runs."])
+        self.assertEqual(len(self.lines(self.prompt("dashboard dashboards reload runs", session="s2"))), 1)
 
     def test_a_prompt_of_four_words_needs_all_four(self):
         self.note("reload")
@@ -141,9 +142,10 @@ class RecallTest(HookCase):
         self.assertEqual(len(self.lines(self.prompt("don't deploy the billing dashboard build"))), 1)
         contractions = ("ain't aren't couldn't didn't doesn't don't hadn't hasn't haven't isn't mightn't mustn't "
                         "needn't shan't shouldn't wasn't weren't wouldn't can't we've we'll we're I'm he'd it's")
-        self.note("invoices", f"Invoices: {contractions}")
-        self.assertEqual(self.prompt(f"{contractions} zebra"), "")
-        self.assertEqual(self.prompt(f"{contractions} zebra".replace("'", "\u2019")), "")
+        self.note("invoices", f"Invoices of the billing dashboard build: {contractions}")
+        prompt = f"{contractions} billing dashboard build zebra"
+        self.assertEqual(self.prompt(prompt), "")
+        self.assertEqual(self.prompt(prompt.replace("'", "\u2019")), "")
 
     def test_won_counts_as_a_word(self):
         self.note("deals", "A won deal needs a signed invoice.")
@@ -151,7 +153,7 @@ class RecallTest(HookCase):
 
     def test_words_after_the_first_4000_characters_do_not_count(self):
         self.note("reload")
-        self.assertEqual(self.prompt("a " * 2000 + WORDS), "")
+        self.assertEqual(self.prompt("a " * 1987 + WORDS), "")
         self.assertEqual(len(self.lines(self.prompt("a " * 1986 + WORDS))), 1)
 
     def test_words_after_the_first_40_different_words_do_not_count(self):

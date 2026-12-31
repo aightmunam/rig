@@ -173,7 +173,7 @@ def status(args) -> int:
     return status(mem_home())
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser():
     import argparse
 
     parser = argparse.ArgumentParser(prog="rig mem", description=__doc__)

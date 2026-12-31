@@ -125,7 +125,7 @@ Small models such as Haiku can ignore the notes, also when a note bears on the t
 - A note of the current repo ranks higher, also from a worktree of the repo.
 - A session gets each note one time.
 - The text has at most 1,800 characters, and each description at most 300.
-- Only the first 4,000 characters of the prompt count. Text in `<system-reminder>` or `<hook_context>` does not count, and a `<task-notification>` message gets no notes.
+- Only the first 4,000 characters of the prompt count, and in them only the first 40 different words that count. Text in `<system-reminder>` or `<hook_context>` does not count, and a `<task-notification>` message gets no notes.
 
 ## The guard
 
