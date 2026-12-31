@@ -165,6 +165,9 @@ def cross_key_problems(cfg: Config) -> list[str]:
         for i, step in enumerate(cfg.setup)
         if "/" in step.name
     ]
+    # A base URL that ends in its port would take the first letters of openapi into the port.
+    if re.fullmatch(r"[^/]*//[^/?#]*", cfg.base_url or "") and cfg.openapi[:1] not in "/?#":
+        problems.append(f"openapi: {cfg.openapi} must start with /, it is appended to the base URL")
     kinds = (("ready", cfg.ready), ("doctor", cfg.doctor))
     if any((mode.app or cfg.app) is None for mode in cfg.modes.values()):
         problems += [

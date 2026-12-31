@@ -740,6 +740,11 @@ class RigTest(unittest.TestCase):
                 + 'doctor = [{ name = "h", cmd = ["ps"], contains = "x" }]\n',
                 "doctor[0]: probe h has a cmd, which needs compose, and rig.toml has none",
             ),
+            (
+                "openapi without a slash",
+                demo + 'openapi = "openapi.json"\n',
+                "openapi: openapi.json must start with /, it is appended to the base URL",
+            ),
             ("ready type", demo + "ready = 5\n", "a table or an array of tables"),
             (
                 "two probe kinds",
@@ -832,6 +837,8 @@ class RigTest(unittest.TestCase):
     def test_check_accepts_a_valid_config(self):
         demo = (DEMO / "rig.toml").read_text(encoding="utf-8")
         hosts = "postgresql://u@127.0.0.1,localhost:5432/x?host=/tmp"
+        slash = 'base_url = "http://127.0.0.1:{port.app}/"\nopenapi = "openapi.json"\n'
+        self.assertEqual(self.check_problems(demo + slash), [])
         self.assertEqual(self.check_problems(self.full()), [])
         for url in (
             hosts,
