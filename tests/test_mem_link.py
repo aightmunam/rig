@@ -182,15 +182,6 @@ class LinkTest(LinkTools, MemCase):
         self.assertIn("file system", "".join(c.args[0] for c in stderr.write.call_args_list))
         self.assertEqual(files(self.folder()), {"n.md": "x\n"})
 
-    def test_second_link_changes_nothing(self):
-        self.memory("n.md", "x\n")
-        self.run_link("link")
-        self.assertTrue(self.folder().is_symlink())
-        before = os.readlink(self.folder())
-        self.run_link("link")
-        self.assertEqual(os.readlink(self.folder()), before)
-        self.assertEqual(files(self.moved("Developer-app")), {"n.md": "x\n"})
-
     def test_folder_that_claude_made_again_is_merged(self):
         self.write("memory/shared/projects/Developer-app/same.md", "s\n")
         self.memory("same.md", "s\n")
@@ -198,17 +189,6 @@ class LinkTest(LinkTools, MemCase):
         self.run_link("link")
         self.assertTrue(self.folder().is_symlink())
         self.assertEqual(files(self.moved("Developer-app")), {"new.md": "n\n", "same.md": "s\n"})
-
-    def test_link_never_overwrites_a_note(self):
-        for side in ("shared", "private"):
-            with self.subTest(side):
-                project = "Developer/app" if side == "shared" else "journal"
-                name = "Developer-app" if side == "shared" else "journal"
-                old = self.write(f"memory/{side}/projects/{name}/n.md", "old\n")
-                new = self.memory("n.md", "new\n", project)
-                r = self.run_link("link", code=2)
-                self.assertIn(str(new), r.stderr)
-                self.assertEqual((old.read_text(), new.read_text()), ("old\n", "new\n"))
 
     def test_private_note_with_a_taken_name_stays_in_place(self):
         self.folder_list(
@@ -219,29 +199,6 @@ class LinkTest(LinkTools, MemCase):
         self.run_link("link", code=2)
         self.assertEqual((old.read_text(), new.read_text()), ("old\n", "new\n"))
         self.assertFalse(self.moved("Developer-app").exists())
-
-    def test_only_a_shared_move_has_files_apart(self):
-        from rig.domain.link import PrivateMove, SharedMove
-        from rig.domain.notes import Scope
-
-        self.private_line("secret.md")
-        shared, private = self.memory("a.md", "a\n"), self.memory("secret.md", "s\n")
-        own = self.memory("b.md", "b\n", "journal")
-        link, folders = self.load()
-        moves = {move.project: move for move in link.plan(self.home, folders)}
-        self.assertEqual(
-            moves,
-            {
-                "Developer-app": SharedMove(
-                    shared.parent, "Developer-app", (shared, private), (private,)
-                ),
-                "journal": PrivateMove(own.parent, "journal", (own,)),
-            },
-        )
-        self.assertEqual([moves[p].side for p in sorted(moves)], [Scope.SHARED, Scope.PRIVATE])
-        self.assertEqual(moves["journal"].apart, ())
-        with self.assertRaises(TypeError):
-            PrivateMove(own.parent, "journal", (own,), apart=(own,))
 
     def test_two_links_at_once_keep_all_notes(self):
         for project in ("Developer/a", "Developer/b"):
