@@ -3269,6 +3269,17 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         with self.assertRaisesRegex(errors.RigError, "unexpected paths"):
             checkout.resolve_checkout(tree, None)
 
+    def test_resolve_checkout_refuses_the_output_of_an_old_git(self):
+        # A git older than 2.31, in a repo without commits.
+        out = f"--path-format=absolute\n{self.tmp}\n.git\n{self.tmp}/.git\n"
+        old = subprocess.CompletedProcess([], 128, out, "")
+        with (
+            mock.patch.object(checkout.subprocess, "run", return_value=old),
+            self.assertRaisesRegex(errors.RigError, "unexpected paths") as caught,
+        ):
+            checkout.resolve_checkout(self.tmp, None)
+        self.assertIn("run git --version", caught.exception.fix)
+
     def test_launch_plan_lines_match_dry_run(self):
         tree = self.run_checkout()
         r = run_rig("up", "--dry-run", "--json", "--run", "r1", cwd=tree, env=self.env)
