@@ -2646,13 +2646,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             def log_message(self, *args):
                 pass
 
-        server = QuickHTTPServer(("127.0.0.1", 0), Handler)
-        self.addCleanup(server.server_close)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
-        self.write_state_file("UP", None, port=server.server_port)
+        port = self.serve(Handler)
         evidence = self.tmp / "cache" / "demo" / "evidence" / "r1"
         evidence.mkdir(parents=True)
         (evidence / "dry-post.txt").write_text("existing proof\n")
@@ -2667,7 +2661,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                 self.assertEqual(received, [])
                 self.assertFalse(marker.exists())
                 self.assertEqual({p.name: p.read_bytes() for p in evidence.iterdir()}, before)
-                self.assertIn(f"{method} http://127.0.0.1:{server.server_port}/items", r.stdout)
+                self.assertIn(f"{method} http://127.0.0.1:{port}/items", r.stdout)
                 r = run_rig(*args, cwd=tree, env=self.env)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertEqual(received, [(method, "/items", '{"name":"a"}')])
@@ -2675,31 +2669,25 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                 self.assertIn("STATUS: 200", self.proof(f"dry-{method.lower()}"))
 
     def test_call_incomplete_response_names_fix(self):
-        tree = self.demo_checkout()
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
-                self.send_response(int(self.path[1:]))
-                self.send_header("Content-Length", "10")
-                self.end_headers()
-                self.wfile.write(b"short")
-
-            def log_message(self, *args):
-                pass
-
-        server = QuickHTTPServer(("127.0.0.1", 0), Handler)
-        self.addCleanup(server.server_close)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
-        self.write_state_file("UP", None, port=server.server_port)
+        answer = [("Content-Length", "10")]
+        tree = self.answering_run({"/200": (200, answer), "/401": (401, answer)})
         for status in (200, 401):
             with self.subTest(status=status):
                 r = run_rig("call", "broken", "GET", f"/{status}", cwd=tree, env=self.env)
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn("fix: check the app with rig doctor", r.stderr)
                 self.assertNotIn("Traceback", r.stderr)
+
+    def serve(self, handler: type[http.server.BaseHTTPRequestHandler]) -> int:
+        """Serve handler as the app of an UP run and give its port."""
+        server = QuickHTTPServer(("127.0.0.1", 0), handler)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.write_state_file("UP", None, port=server.server_port)
+        return server.server_port
 
     def answering_run(self, answers: dict[str, tuple[int, list[tuple[str, str]]]]) -> Path:
         """A demo checkout whose run is a server that gives one answer for each path."""
@@ -2717,13 +2705,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                 pass
 
         tree = self.demo_checkout()
-        server = QuickHTTPServer(("127.0.0.1", 0), Handler)
-        self.addCleanup(server.server_close)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
-        self.write_state_file("UP", None, port=server.server_port)
+        self.serve(Handler)
         return tree
 
     def test_call_follows_only_a_local_redirect(self):
@@ -3287,28 +3269,13 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         self.assertRegex(r.stderr, r"\Aerror: db.+\nfix: .+")
 
     def test_call_preserves_repeated_response_headers_in_proof(self):
-        tree = self.demo_checkout()
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
-                self.send_response(int(self.path[1:]))
-                self.send_header("Set-Cookie", "first=1")
-                self.send_header("Set-Cookie", "second=2")
-                self.send_header("Link", "<a>; rel=first")
-                self.send_header("Link", "<b>; rel=last")
-                self.end_headers()
-                self.wfile.write(b"{}")
-
-            def log_message(self, *args):
-                pass
-
-        server = QuickHTTPServer(("127.0.0.1", 0), Handler)
-        self.addCleanup(server.server_close)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
-        self.write_state_file("UP", None, port=server.server_port)
+        answer = [
+            ("Set-Cookie", "first=1"),
+            ("Set-Cookie", "second=2"),
+            ("Link", "<a>; rel=first"),
+            ("Link", "<b>; rel=last"),
+        ]
+        tree = self.answering_run({"/200": (200, answer), "/401": (401, answer)})
         for status in (200, 401):
             with self.subTest(status=status):
                 name = f"cookies-{status}"
