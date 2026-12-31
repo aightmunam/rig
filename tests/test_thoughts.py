@@ -126,6 +126,17 @@ class ThoughtsTest(unittest.TestCase):
         self.sync_ok(Remote(self.tmp / "git").clone("a"))
         self.assertEqual(stat.S_IMODE((self.tmp / "logs").stat().st_mode), 0o700)
 
+    def test_sync_ignores_the_repo_of_a_git_hook(self):
+        clone = Remote(self.tmp / "git").clone("a")
+        other = Remote(self.tmp / "other").clone("code")
+        head = git(other, "rev-parse", "HEAD")
+        (clone / "n.md").write_text("note\n")
+        self.sync_ok(
+            clone, GIT_DIR=str(other / ".git"), GIT_INDEX_FILE=str(other / ".git" / "index")
+        )
+        self.assertEqual(git(other, "rev-parse", "HEAD"), head)
+        self.assertEqual(git(clone, "show", "origin/master:n.md"), "note")
+
     def test_same_note_edit_converges_with_conflict_copy(self):
         remote = Remote(self.tmp / "git")
         a, b = remote.clone("a"), remote.clone("b")

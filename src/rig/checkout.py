@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,8 +20,33 @@ class Checkout:
     worktree_id: str | None = None
 
 
+# git sets these for a hook or an alias, and they win over git -C.
+REPO_VARS = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+    }
+)
+
+
+def git_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in REPO_VARS}
+
+
 def _git(cwd: Path, *args: str) -> str | None:
-    r = subprocess.run(["git", "-C", str(cwd), *args], check=False, capture_output=True, text=True)
+    r = subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=git_env(),
+    )
     return r.stdout.strip() if r.returncode == 0 else None
 
 
@@ -45,6 +71,7 @@ def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
             check=False,
             capture_output=True,
             text=True,
+            env=git_env(),
         )
         .stdout.strip()
         .split("\n")

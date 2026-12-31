@@ -23,6 +23,8 @@ from enum import Enum
 from pathlib import Path
 from typing import IO
 
+from rig.checkout import git_env
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -257,7 +259,7 @@ def git(
             ["git", "-C", str(repo), *args],
             check=False,
             capture_output=True,
-            env={**os.environ, **GIT_ENV},
+            env={**git_env(), **GIT_ENV},
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
@@ -606,7 +608,11 @@ class GitError(Exception):
 def git_out(cwd: Path, *args: str) -> str:
     try:
         r = subprocess.run(
-            ["git", "-C", str(cwd), *args], check=False, capture_output=True, text=True
+            ["git", "-C", str(cwd), *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=git_env(),
         )
     except OSError as e:
         raise GitError(str(e)) from None

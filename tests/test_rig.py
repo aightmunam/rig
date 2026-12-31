@@ -1010,6 +1010,12 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                 self.assertEqual(r.returncode, code, r.stdout + r.stderr)
                 self.assertIn(text, r.stderr)
 
+    def test_checkout_ignores_the_repo_of_a_git_hook(self):
+        tree = make_checkout(self.tmp, "demo")
+        other = make_checkout(self.tmp, "other")
+        with mock.patch.dict(os.environ, GIT_DIR=str(other / ".git")):
+            self.assertEqual(checkout.resolve_checkout(tree, None).repo, "demo")
+
     def test_lane_name_survives_worktree_move(self):
         tree = self.demo_checkout()
         subprocess.run(
