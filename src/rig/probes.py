@@ -85,6 +85,7 @@ def cmd_body(
             check=False,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=timeout,
             env=compose_env(state.ports),
         )
