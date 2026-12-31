@@ -17,7 +17,7 @@ It can also keep the notes of Claude in `~/memory` and sync the shared ones with
 | Command | What it does |
 |---|---|
 | `rig mem search [-n N] <words>...` | Prints two ranked lists, `Memories` and `Thoughts`, with at most `N` results each (default 5). A file matches when its name or its text holds any of the words. |
-| `rig mem check` | Lists each note that names a missing `~/` path or that no `MEMORY.md` of its project lists. Lists each page of `~/thoughts/global/*/page-map.md` that was edited after its "Checked" date. It changes nothing. |
+| `rig mem check` | Lists each note that names a missing `~/` path or that no `MEMORY.md` of its project lists. Lists each page of `~/thoughts/global/*/page-map.md` that was edited after its "Checked" date. The helper `~/.agents/bin/atl` reads the date of the last edit. Without it, the note checks still run, but the command prints `could not be read` for each page and exits with `2`. It changes nothing. |
 | `rig mem scope <note> shared\|private` | Moves a note between `~/memory/shared/projects/<project>/` and `~/memory/private/projects/<project>/`. It takes the note out of each `MEMORY.md` of the project that the note leaves. See [Index lines](#index-lines). |
 | `rig mem install [--check] [claude\|codex\|gemini ...]` | Adds the hooks to the config of the agent CLIs. See [Install the hooks](#install-the-hooks). |
 | `rig mem uninstall` | Removes those hooks. |
