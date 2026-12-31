@@ -2374,6 +2374,16 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("doctor probes failed", r.stderr)
 
+    def test_doctor_says_that_nothing_listens_on_the_app_port(self):
+        tree = self.run_checkout()
+        sleeper = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
+        self.write_state_file("UP", sleeper.pid)
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"app pid {sleeper.pid}:\nno process listens on it\n", r.stderr)
+
     def test_doctor_reports_bad_status_line_as_failing_probe(self):
         tree = self.run_checkout()
         server = socket.create_server(("127.0.0.1", 0))

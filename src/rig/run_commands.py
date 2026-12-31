@@ -524,7 +524,7 @@ def wait_ready(
     if isinstance(state, ServerRun) and not owns_port(proc.pid, port := state.app_port):
         raise StartFailed(
             f"port {port} is ready, but neither app pid {proc.pid} nor its process group owns it:\n"
-            f"{port_owner(port)}",
+            f"{port_owner(port) or 'no process listens on it'}",
             f"make the app cmd of {app.name} run the server in the foreground "
             "(no daemon, no setsid), then stop the process above and "
             f"{for_lane('rig cleanup', state.lane)}",
@@ -572,7 +572,8 @@ def doctor(ctx: Ctx) -> Result:
         and not owns_port(state.pid, app_port := state.app_port)
     ):
         raise RigError(
-            f"port {app_port} is not owned by app pid {state.pid}:\n{port_owner(app_port)}",
+            f"port {app_port} is not owned by app pid {state.pid}:\n"
+            f"{port_owner(app_port) or 'no process listens on it'}",
             f"{rig_cleanup}, then {rig_up}",
         )
     if isinstance(state, WorkerRun) and not holds_app(lane, state):
