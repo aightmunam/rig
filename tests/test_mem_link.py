@@ -3,6 +3,7 @@ import errno
 import importlib
 import json
 import os
+import re
 import shutil
 import stat
 import time
@@ -311,7 +312,38 @@ class LinkTest(LinkTools, MemCase):
         self.assertFalse(note.exists())
 
 
+    def test_link_reports_a_folder_that_is_no_longer_shared(self):
+        self.memory("n.md", "x\n")
+        self.run_link("link")
+        self.memory("n.md", "y\n", "dotfiles")
+        self.folder_list(FOLDERS + "private ~/Developer/app\n")
+        self.assertIn("rig mem unlink", self.run_link("link", "--dry-run", code=2).stderr)
+        self.assertFalse(self.folder("dotfiles").is_symlink())
+        for _ in range(2):
+            r = self.run_link("link", code=2)
+            self.assertRegex(r.stderr, rf"error: .*{re.escape(str(self.folder()))}.*\nfix: .*rig mem unlink")
+            self.assertEqual(r.stderr.count("error:"), 1)
+            self.assertTrue(self.folder("dotfiles").is_symlink())
+        self.run_link("unlink")
+        self.run_link("link")
+        self.assertEqual((files(self.moved("Developer-app", "private")), files(self.folder())),
+                         ({"n.md": "x\n"}, {"n.md": "x\n"}))
+        self.assertFalse((self.moved("Developer-app") / "n.md").exists())
+
+
 class StartHookTest(LinkTools, HookCase):
+    def test_start_hook_works_with_a_link_of_a_folder_that_is_no_longer_shared(self):
+        self.write("memory/profile.md", "I like short answers.\n")
+        self.memory("n.md", "x\n")
+        self.start()
+        self.assertTrue(self.folder().is_symlink())
+        self.memory("n.md", "y\n", "dotfiles")
+        self.folder_list(FOLDERS + "private ~/Developer/app\n")
+        out = self.start(env={"RIG_MEM_HOME": str(self.home)})
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["additionalContext"], "I like short answers.")
+        self.assertTrue(self.folder("dotfiles").is_symlink())
+        self.assertEqual(self.errors(), [])
+
     def test_start_hook_without_a_folder_list_moves_nothing(self):
         self.memory("n.md", "x\n")
         (self.home / "memory/private/folders.txt").unlink()
@@ -413,6 +445,48 @@ class UnlinkTest(LinkTools, MemCase):
         for command in ("unlink", "link"):
             self.run_link(command)
             self.assertEqual(files(self.moved("journal", "private")), {"n.md": "secret\n"})
+
+    def test_unlink_without_a_folder_list_moves_no_private_note(self):
+        self.memory("n.md", "secret\n")
+        self.memory("open.md", "open\n")
+        self.run_link("link")
+        self.run_link("scope", str(self.moved("Developer-app") / "n.md"), "private")
+        list_file = self.home / "memory/private/folders.txt"
+        list_file.unlink()
+        self.assertRegex(self.run_link("unlink", code=2).stderr, r"\Aerror: .*\nfix: restore ")
+        self.assertTrue(self.folder().is_symlink())
+        self.assertEqual([files(self.moved("Developer-app", side)) for side in ("shared", "private")],
+                         [{"open.md": "open\n"}, {"n.md": "secret\n"}])
+        (self.moved("Developer-app", "private") / "n.md").unlink()
+        self.run_link("unlink")
+        self.assertEqual(files(self.folder()), {"open.md": "open\n"})
+
+    def test_documented_steps_share_a_project_that_was_linked_as_private(self):
+        def scope(name, side):
+            source = self.moved("journal", "private" if side == "shared" else "shared") / name
+            r = self.mem("scope", str(source), side, cwd=self.home, mem_home=self.home)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+        self.memory("n.md", "x\n", "journal")
+        self.memory("stays.md", "x\n", "journal")
+        self.memory("MEMORY.md", "- [n](n.md)\n- [s](stays.md)\n", "journal")
+        self.run_link("link")
+        self.folder_list(FOLDERS.replace("private ~/journal", "shared ~/journal"))
+        self.assertIn("notes that stay private: 3", self.run_link("unlink").stdout)
+        self.run_link("link")
+        scope("n.md", "shared")
+        self.assertEqual(files(self.folder("journal")), {"n.md": "x\n"})
+        self.assertEqual(files(self.moved("journal", "private")), {"MEMORY.md": "- [s](stays.md)\n", "stays.md": "x\n"})
+
+    def test_note_that_scope_shared_is_private_again_after_a_relink(self):
+        self.memory("n.md", "x\n", "journal")
+        self.run_link("link")
+        note = self.moved("journal", "private") / "n.md"
+        r = self.mem("scope", str(note), "shared", cwd=self.home, mem_home=self.home)
+        self.assertEqual((r.returncode, note.exists()), (0, False), r.stderr)
+        self.run_link("unlink")
+        self.run_link("link")
+        self.assertEqual((files(self.moved("journal")), files(self.moved("journal", "private"))), ({}, {"n.md": "x\n"}))
 
     def test_unlink_without_a_private_note_says_nothing_about_one(self):
         self.memory("n.md", "x\n")

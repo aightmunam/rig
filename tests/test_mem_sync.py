@@ -1,11 +1,14 @@
 """Tests for rig mem sync. Each test runs on a temporary home and a local bare repo."""
 import importlib
 import os
+import re
 import shutil
+import subprocess
 import unittest
 from unittest import mock
 
-from tests.test_mem import FOLDERS, MemCase
+from tests.test_mem import FOLDERS, ROOT, MemCase
+from tests.test_mem_link import LinkTools
 from tests.test_thoughts import Remote, git
 
 SHARED = [".gitignore", "profile.md", "shared/projects/a/n.md"]
@@ -57,6 +60,21 @@ class SyncCase(MemCase):
         git(self.memory_repo, "add", "-A")
         git(self.memory_repo, "commit", "-q", "-m", message)
 
+    def refused(self, bare, name, reason="paths outside the shared side"):
+        remote, local = git(bare, "rev-parse", "master"), git(self.memory_repo, "rev-list", "--all", "--count")
+        r = self.run_sync(code=2)
+        self.assertEqual(git(bare, "rev-parse", "master"), remote)
+        self.assertEqual(git(self.memory_repo, "rev-list", "--all", "--count"), local)
+        self.assertNotIn(name, r.stdout + r.stderr + self.notified.read_text())
+        self.assertRegex(r.stderr, rf"{reason}: [1-9]")
+        return r
+
+    def reset(self):
+        for name in (".git", "shared"):
+            shutil.rmtree(self.memory_repo / name, ignore_errors=True)
+        for path in self.memory_repo.glob("*secretname*"):
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+
 
 class SyncTest(SyncCase):
     def test_sync_pushes_the_shared_side(self):
@@ -64,14 +82,6 @@ class SyncTest(SyncCase):
         self.run_sync("-m", "My notes")
         self.assertEqual(self.pushed(bare), SHARED)
         self.assertEqual(git(bare, "log", "-1", "--format=%s", "master"), "My notes")
-
-    def refused(self, bare, name):
-        remote, local = git(bare, "rev-parse", "master"), git(self.memory_repo, "rev-list", "--all", "--count")
-        r = self.run_sync(code=2)
-        self.assertEqual(git(bare, "rev-parse", "master"), remote)
-        self.assertEqual(git(self.memory_repo, "rev-list", "--all", "--count"), local)
-        self.assertNotIn(name, r.stdout + r.stderr + self.notified.read_text())
-        self.assertRegex(r.stderr, r"paths outside the shared side: [1-9]")
 
     def test_sync_refuses_a_path_outside_the_shared_side(self):
         bare = self.repo(ignore="")
@@ -140,12 +150,6 @@ class SyncTest(SyncCase):
                 form(self.memory_repo)
                 self.refused(bare, "secretname")
             self.reset()
-
-    def reset(self):
-        for name in (".git", "shared"):
-            shutil.rmtree(self.memory_repo / name, ignore_errors=True)
-        for path in self.memory_repo.glob("*secretname*"):
-            shutil.rmtree(path) if path.is_dir() else path.unlink()
 
     def private_line(self, path="~/memory/shared/projects/a/secretname.md", word="private"):
         self.folder_list(FOLDERS + f"{word} {path}\n")
@@ -218,6 +222,109 @@ class SyncTest(SyncCase):
                     self.assertEqual(self.pushed(bare), SHARED)
                 self.reset()
                 shutil.rmtree(self.memory_repo / "private/projects")
+
+    def test_sync_refuses_a_shared_note_that_the_private_side_has_too(self):
+        def changed(repo):
+            self.write("memory/shared/projects/a/secretname.md", "again\n")
+
+        def committed(repo):
+            changed(repo)
+            self.commit()
+
+        def pushed(repo):
+            committed(repo)
+            git(repo, "push", "-q", "origin", "HEAD:master")
+
+        for form in (changed, committed, pushed):
+            with self.subTest(form.__name__):
+                self.write("memory/private/projects/a/secretname.md", "x\n")
+                bare = self.repo()
+                form(self.memory_repo)
+                self.assertIn("merge the two", self.refused(bare, "secretname").stderr)
+            self.reset()
+
+    def test_sync_pushes_an_index_that_the_private_side_has_too(self):
+        bare = self.repo()
+        names = [f"projects/a/{name}" for name in ("MEMORY.md", "README.md", "sub/MEMORY.md")]
+        for name in names:
+            self.write(f"memory/private/{name}", "private\n")
+            self.write(f"memory/shared/{name}", "shared\n")
+        self.run_sync()
+        self.assertEqual(self.pushed(bare), sorted([*SHARED, *(f"shared/{name}" for name in names)]))
+
+    def test_sync_refuses_an_unpushed_path_that_is_no_longer_on_disk(self):
+        def deleted(note):
+            note.unlink()
+
+        def moved(note):
+            note.rename(self.home / "elsewhere.md")
+
+        def deletion_committed(note):
+            note.unlink()
+            self.commit()
+
+        for name in ("shared/projects/a/secretname.md", "profile.md"):
+            for form in (deleted, moved, deletion_committed):
+                with self.subTest(f"{name} {form.__name__}"):
+                    bare = self.repo()
+                    note = self.write(f"memory/{name}", "x\n")
+                    self.commit()
+                    form(note)
+                    self.refused(bare, "secretname")
+                self.reset()
+
+    def test_sync_pushes_the_deletion_of_a_pushed_note(self):
+        def deletion_committed(note):
+            note.unlink()
+            self.commit()
+
+        for form in (type(self.home).unlink, deletion_committed):
+            with self.subTest(form.__name__):
+                bare = self.repo()
+                note = self.write("memory/shared/projects/a/old.md", "x\n")
+                self.run_sync()
+                form(note)
+                self.run_sync()
+                self.assertEqual(self.pushed(bare), SHARED)
+            self.reset()
+
+    def other_machine(self, bare, name):
+        """Push a note from another clone, and fetch it."""
+        other = self.home.parent / "other"
+        git(self.home.parent, "clone", "-q", str(bare), str(other))
+        note = other / name
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text("remote\n")
+        git(other, "add", "-A")
+        git(other, "commit", "-q", "-m", "remote")
+        git(other, "push", "-q")
+        git(self.memory_repo, "fetch", "-q", "origin")
+
+    def test_sync_pushes_the_deletion_of_a_note_that_an_unpushed_merge_brought_in(self):
+        bare = self.repo()
+        self.commit()
+        self.other_machine(bare, "shared/projects/a/remote.md")
+        git(self.memory_repo, "merge", "-q", "--no-edit", "origin/master")
+        (self.memory_repo / "shared/projects/a/remote.md").unlink()
+        self.run_sync()
+        self.assertEqual(self.pushed(bare), SHARED)
+
+    def test_documented_reset_keeps_a_note_of_another_machine(self):
+        bare = self.repo()
+        self.run_sync()
+        git(self.memory_repo, "branch", "-q", "-u", "origin/master")
+        secret = self.write("memory/secretname.md", "x\n")
+        self.commit()
+        secret.unlink()
+        self.other_machine(bare, "shared/projects/a/remote.md")
+        fix = self.refused(bare, "secretname").stderr
+        command = re.search(r"`([^`]* reset [^`]*)`", fix)[1]
+        resets = re.findall(r"`([^`]* reset [^`]*)`", (ROOT / "docs/mem.md").read_text())
+        self.assertEqual(set(resets), {command})
+        subprocess.run(["sh", "-c", command], check=True)
+        self.run_sync()
+        self.assertEqual(self.pushed(bare), [*SHARED, "shared/projects/a/remote.md"])
+        self.assertEqual(git(bare, "log", "--all", "--format=%h", "--", "secretname.md"), "")
 
     def test_sync_pushes_the_deletion_of_a_path_outside_the_shared_side(self):
         bare = self.repo()
@@ -344,6 +451,64 @@ class SyncTest(SyncCase):
         self.write("memory/secretname.md", "x\n")
         self.run_sync(code=2)
         self.assertRegex(last()[0], r"^last sync: \d{4}-.* failed at commit$")
+
+
+class RelinkTest(LinkTools, SyncCase):
+    LINKS = "folders that link to the shared side and are not shared"
+
+    def linked(self):
+        """Link a shared project, and return the bare repo that has no note of it yet."""
+        bare = self.repo()
+        self.memory("secretname.md", "x\n")
+        self.memory("n.md", "x\n", "dotfiles")
+        self.run_link("link")
+        return bare
+
+    def test_sync_refuses_a_link_of_a_folder_that_is_no_longer_shared(self):
+        for word in ("private", "scratch"):
+            with self.subTest(word):
+                bare = self.linked()
+                self.folder_list(FOLDERS + f"{word} ~/Developer/app\n")
+                self.refused(bare, "Developer", self.LINKS)
+                for command in ("unlink", "link"):
+                    self.run_link(command)
+                self.run_sync()
+                self.assertEqual(self.pushed(bare), [*SHARED, "shared/projects/dotfiles/n.md"])
+            self.folder_list(FOLDERS)
+            self.run_link("unlink")
+            shutil.rmtree(self.home / ".claude")
+            self.reset()
+
+    def test_sync_refuses_a_shared_link_without_a_folder_list(self):
+        bare = self.linked()
+        (self.home / "memory/private/folders.txt").unlink()
+        self.refused(bare, "Developer", self.LINKS)
+
+    def test_repair_of_a_link_after_an_offline_commit(self):
+        bare = self.linked()
+        git(self.memory_repo, "branch", "-q", "-u", "origin/master")
+        self.commit()
+        self.folder_list(FOLDERS + "private ~/Developer/app\n")
+        self.refused(bare, "Developer", self.LINKS)
+        for command in ("unlink", "link"):
+            self.run_link(command)
+        fix = self.refused(bare, "secretname").stderr
+        subprocess.run(["sh", "-c", re.search(r"`([^`]* reset [^`]*)`", fix)[1]], check=True)
+        self.run_sync()
+        self.assertEqual(self.pushed(bare), [*SHARED, "shared/projects/dotfiles/n.md"])
+        self.assertEqual(git(bare, "log", "--all", "--format=%h", "--", "*secretname.md"), "")
+
+    def test_sync_pushes_a_note_of_a_private_project_that_scope_shared(self):
+        bare = self.repo()
+        self.memory("n.md", "x\n", "journal")
+        self.memory("secretname.md", "x\n", "journal")
+        self.run_link("link")
+        r = self.mem("scope", str(self.moved("journal", "private") / "n.md"), "shared", cwd=self.home,
+                     mem_home=self.home)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.run_link("link")
+        self.run_sync()
+        self.assertEqual(self.pushed(bare), [*SHARED, "shared/projects/journal/n.md"])
 
 
 class ScopeTest(SyncCase):

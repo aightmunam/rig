@@ -16,6 +16,9 @@ from rig.mem.state import state_dir
 
 HOME_PROJECT = "_home"
 
+RELINK = ("if the folder list is wrong or missing, correct it. Else turn off each schedule of `rig mem sync`, and run "
+          "`rig mem unlink`, then `rig mem link`")
+
 Move = namedtuple("Move", "folder project side files apart")
 
 
@@ -221,6 +224,21 @@ def report(kept: list, failures: list) -> int:
     return 2 if kept or failures else 0
 
 
+def unshared_links(home: Path, folders) -> list:
+    """The Claude note folders that link to the shared side although the folder list does not share them."""
+    return [folder for folder in sorted(home.glob(".claude/projects/*/memory"))
+            if folder.is_symlink() and below(os.path.realpath(folder), (home / "memory" / "shared",))
+            and not shared_project(folder.parent.name, folders)]
+
+
+def report_unshared(home: Path, folders) -> int:
+    links = unshared_links(home, folders)
+    for folder in links:
+        print(f"error: {folder} links to the shared side, but the folder list does not share it\nfix: {RELINK}",
+              file=sys.stderr)
+    return 2 if links else 0
+
+
 def link(home: Path, folders, dry_run: bool) -> int:
     if not folder_list(home).is_file():
         print("no folder list: nothing to link")
@@ -230,11 +248,11 @@ def link(home: Path, folders, dry_run: bool) -> int:
             count = len(notes_in(files_in(move.folder)))
             private = count if move.side is Scope.PRIVATE else len(notes_in(move.apart))
             print(f"{move.project}: {count - private} shared, {private} private")
-        return 0
+        return report_unshared(home, folders)
     result = link_all(home, folders)
     if result is None:
         raise busy()
-    return report(*result)
+    return max(report(*result), report_unshared(home, folders))
 
 
 def linked_project(folder: Path, home: Path) -> str:
@@ -283,6 +301,9 @@ def has_remote(home: Path) -> bool:
 
 
 def unlink(home: Path, folders) -> int:
+    if not folder_list(home).is_file() and files_in(projects_dir(home, Scope.PRIVATE)):
+        raise RigError("no folder list, and ~/memory/private/projects has notes",
+                       "restore ~/memory/private/folders.txt, then run this again")
     kept, failures, stayed = [], [], 0
     with locked(home) as mine:
         if not mine:

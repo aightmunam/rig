@@ -10,17 +10,21 @@ from pathlib import Path
 from rig import thoughts
 from rig.errors import ConfigError, RigError
 from rig.mem.access import read_folders
-from rig.mem.notes import Scope, scope_of
+from rig.mem.link import RELINK, unshared_links
+from rig.mem.notes import INDEX_NAMES, Scope, scope_of
 from rig.mem.state import state_dir
 
 ALLOWED_FILES = (".gitignore", "profile.md")
 SHARED_PREFIX = "shared/"
 LINK_MODES = ("120000", "160000")
 DELETED_MODE = "000000"
+RESET = '`git -C ~/memory reset --soft "$(git -C ~/memory merge-base HEAD @{upstream})"`'
 REPAIR = ("`git -C ~/memory status` and `git -C ~/memory log --stat @{upstream}..` show them, and also look for notes "
-          "below ~/memory/shared that your folder list makes private. Move each one out of the repo, such a note with "
-          "`rig mem scope <note> private` from ~. If a commit that is not pushed holds one, run "
-          "`git -C ~/memory reset --soft @{upstream}`")
+          "below ~/memory/shared that your folder list makes private or that ~/memory/private has too. Move each one "
+          "out of the repo, such a note with `rig mem scope <note> private` from ~. If the private side already has a "
+          "note with this name, merge the two, delete the shared one and delete its line in the shared MEMORY.md. If a "
+          "commit that is not pushed holds one, also one that you deleted since then, run "
+          + RESET)
 NOTIFY = [arg.replace('"rig thoughts"', '"rig mem"') for arg in thoughts.OSASCRIPT_NOTIFY]
 
 
@@ -64,27 +68,33 @@ def changed(repo: Path):
 
 
 def unpushed(repo: Path):
-    """Each path that a commit to push holds the text of, and whether it is a link."""
+    """Each path that a commit to push holds the text of, and whether it is a link.
+
+    A merge commit counts only for the text that none of its parents has.
+    """
     if not has_ref(repo, "HEAD"):
         return
     upstream = "origin/" + git(repo, "symbolic-ref", "--short", "HEAD").decode().strip()
     commits = git(repo, "rev-list", f"{upstream}..HEAD" if has_ref(repo, upstream) else "HEAD")
-    parts = records(git(repo, "diff-tree", "--stdin", "--root", "-m", "-r", "--no-renames",
+    parts = records(git(repo, "diff-tree", "--stdin", "--root", "-c", "-r", "--no-renames",
                         "--no-commit-id", "--raw", "-z", data=commits))
     for meta, path in zip(parts[::2], parts[1::2]):
-        mode = meta.split()[1]
+        parents = len(meta) - len(meta.lstrip(":"))
+        mode = meta.split()[parents]
         if mode != DELETED_MODE:
             yield path, mode in LINK_MODES
 
 
 def may_leave(path: str, home: Path, folders) -> bool:
+    repo = home / "memory"
+    if not os.path.lexists(repo / path):
+        return False
     if path in ALLOWED_FILES:
         return True
-    repo = home / "memory"
     if not path.startswith(SHARED_PREFIX) or scope_of(repo / path, home, folders) is not Scope.SHARED:
         return False
-    made_private = repo / "private" / path.removeprefix(SHARED_PREFIX)
-    return os.path.lexists(repo / path) or not os.path.lexists(made_private)
+    private = repo / "private" / path.removeprefix(SHARED_PREFIX)
+    return private.name in INDEX_NAMES or not os.path.lexists(private)
 
 
 def outside_paths(home: Path, folders) -> list[str]:
@@ -111,7 +121,11 @@ def sync_shared(home: Path, message: str | None) -> int:
 
     def check() -> str | None:
         try:
-            bad = outside_paths(home, read_folders(home))
+            folders = read_folders(home)
+            if links := unshared_links(home, folders):
+                fixes.append(f"{RELINK}. If a commit that is not pushed holds a note of these folders, also run {RESET}")
+                return f"folders that link to the shared side and are not shared: {len(links)}"
+            bad = outside_paths(home, folders)
         except ConfigError as e:
             fixes.append(e.fix)
             return e.msg
