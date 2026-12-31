@@ -58,7 +58,7 @@ class RealRoots:
         return (
             parts[1:2] == ["memory"]
             and project_below(parts[0], map(claude_name, self.private_folders), cut_alike=True)
-            and not is_link
+            and not (is_link and len(parts) == 2)
         )
 
 

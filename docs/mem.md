@@ -342,7 +342,7 @@ Small models such as Haiku can ignore the notes, also when a note bears on the t
 
 - A `private` path of the folder list, or a path below it.
 - A path below `~/memory`, except `~/memory/shared` and `~/memory/profile.md`. `~/memory` itself and the folder list are denied.
-- The Claude note folder of a project below a `private` path, when it is a real folder and not a link.
+- The Claude note folder of a project below a `private` path, when it is a real folder and not a link. A link that is in that folder is denied too. A path that goes on through such a link is checked where the link leads.
 
 It reads the fields `command`, `file_path`, `path`, `notebook_path` and `pattern` of the call, and the file lines of a Codex patch.
 It follows `..` and links, also for a file that does not exist.

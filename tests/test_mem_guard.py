@@ -379,6 +379,20 @@ class FormTest(GuardCase):
             ),
         )
 
+    def test_a_link_in_the_claude_folder_of_a_private_project_is_private(self):
+        self.write("Developer/app/doc.md", "made up")
+        folder = f".claude/projects/{self.project('journal/trip')}/memory"
+        self.link(f"{folder}/to-work.md", self.home / "Developer/app/doc.md")
+        self.link(f"{folder}/sub", self.home / "Developer/app")
+        self.assert_each(
+            "deny",
+            [
+                ("Read", {"file_path": f"~/{folder}/to-work.md"}),
+                *bash(f"cat ~/{folder}/to-work.md", f"ls ~/{folder}/sub"),
+            ],
+        )
+        self.assert_each("", bash("cat ~/Developer/app/doc.md"))
+
     def test_a_link_to_a_shared_note_folder_is_open(self):
         self.write("memory/shared/projects/x/note.md", "made up")
         folder = f".claude/projects/{self.project('journal')}/memory"
