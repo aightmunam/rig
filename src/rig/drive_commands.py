@@ -228,7 +228,7 @@ def send(request: urllib.request.Request) -> tuple[int, list[tuple[str, str]], b
             response = e
         with response:
             return response.status, list(response.headers.items()), response.read()
-    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+    except (http.client.HTTPException, OSError) as e:
         raise RigError(
             f"{request.get_method()} {request.full_url} failed: {e}",
             "check the app with rig doctor",

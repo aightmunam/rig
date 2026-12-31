@@ -4,7 +4,6 @@ import http.client
 import shlex
 import subprocess
 import time
-import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -61,7 +60,7 @@ def url_body(
         with urllib.request.urlopen(request, timeout=PROBE_TIMEOUT) as response:
             body: bytes = response.read()
             return body.decode("utf-8", "replace")
-    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+    except (OSError, http.client.HTTPException) as e:
         raise NoBody(str(e)) from e
 
 
