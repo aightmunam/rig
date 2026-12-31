@@ -178,10 +178,7 @@ def exit_code(returncode: int) -> int:
 
 
 def leads_group(pid: int) -> bool:
-    try:
-        return os.getpgid(pid) == pid
-    except ProcessLookupError:
-        return False
+    return group_of(pid) == pid
 
 
 def tail(path: Path, n: int) -> str:
