@@ -3028,6 +3028,25 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         found = checkout.resolve_checkout(tree, None)
         self.assertEqual(found, checkout.Checkout(tree.resolve(), "demo", "main", head, True, None))
 
+    def test_resolve_checkout_names_the_repo_of_each_layout(self):
+        def git(*args: str) -> None:
+            subprocess.run(["git", "-c", "protocol.file.allow=always", *args], check=True)
+
+        source = make_checkout(self.tmp, "source")
+        for bare in ("src/app.git", "app/.bare"):
+            git("clone", "-q", "--bare", str(source), str(self.tmp / bare))
+            git("-C", str(self.tmp / bare), "worktree", "add", "-q", str(self.tmp / bare / "../wt"))
+        outer = make_checkout(self.tmp, "outer")
+        git("-C", str(outer), "submodule", "--quiet", "add", str(source), "vendor/app")
+        for tree, main in (
+            (self.tmp / "src" / "wt", False),
+            (self.tmp / "app" / "wt", False),
+            (outer / "vendor" / "app", True),
+        ):
+            with self.subTest(tree=tree):
+                found = checkout.resolve_checkout(tree, None)
+                self.assertEqual((found.repo, found.main), ("app", main))
+
     def test_resolve_checkout_of_a_repo_without_commits(self):
         tree = self.tmp / "fresh"
         subprocess.run(["git", "init", "-q", str(tree)], check=True)

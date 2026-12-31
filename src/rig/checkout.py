@@ -89,13 +89,15 @@ def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
             f"git printed unexpected paths for {start}: {lines}",
             "run git --version: rig needs git 2.31 or newer, and a checkout path without a newline",
         )
-    tree, common, git_dir = lines[0], lines[1], Path(lines[2])
+    tree, common, git_dir = map(Path, lines[:3])
+    # The git dir of a bare clone or a submodule has the name of the repo itself.
+    repo = common.parent.name if common.name.startswith(".") else common.name.removesuffix(".git")
     return Checkout(
-        tree=Path(tree),
-        repo=Path(common).parent.name,
+        tree=tree,
+        repo=repo,
         branch=_git(start, "rev-parse", "--abbrev-ref", "HEAD") or "-",
         head=lines[3] if len(lines) == 4 else "-",
-        main=Path(tree).resolve() == Path(common).parent.resolve(),
+        main=git_dir.resolve() == common.resolve(),
         worktree_id=git_dir.name if git_dir.parent.name == "worktrees" else None,
     )
 
