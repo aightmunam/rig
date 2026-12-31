@@ -3129,7 +3129,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(proof.read_text(), "keep this evidence")
 
-    def test_setup_sees_the_caller_environment(self):
+    def test_setup_gets_the_callers_path(self):
         tree = self.run_checkout(
             'setup = [ { name = "env", cmd = ["/bin/sh", "{tree}/record-env.sh"] } ]\n'
         )
