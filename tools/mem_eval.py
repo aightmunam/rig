@@ -300,6 +300,20 @@ RUN_FIELDS = {
 MARK_FIELDS = {"id": text, "note": text, "useful": flag}
 
 
+def parsed_row(place: str, line: str, fields: dict) -> dict:
+    try:
+        row = json.loads(line)
+    except ValueError:
+        raise SetupError(f"{place}: not JSON") from None
+    if (
+        not isinstance(row, dict)
+        or not all(key in row and check(row[key]) for key, check in fields.items())
+        or not flag(row.get("skip", False))
+    ):
+        raise SetupError(f"{place}: need the fields {', '.join(fields)} with their types")
+    return row
+
+
 def read_rows(name: str, fields: dict, ids=None, key: tuple = ("id",)) -> list:
     """The (line number, row) pairs of a file of the evaluation.
 
@@ -314,18 +328,7 @@ def read_rows(name: str, fields: dict, ids=None, key: tuple = ("id",)) -> list:
     ):
         if not line.strip():
             continue
-        try:
-            row = json.loads(line)
-        except ValueError:
-            raise SetupError(f"{path}:{number}: not JSON") from None
-        if (
-            not isinstance(row, dict)
-            or not all(key in row and check(row[key]) for key, check in fields.items())
-            or not flag(row.get("skip", False))
-        ):
-            raise SetupError(
-                f"{path}:{number}: need the fields {', '.join(fields)} with their types"
-            )
+        row = parsed_row(f"{path}:{number}", line, fields)
         if ids is not None and row["id"] not in ids:
             raise SetupError(f"{path}:{number}: unknown id")
         if (this := tuple(row[field] for field in key)) in seen:
