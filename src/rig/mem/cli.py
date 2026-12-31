@@ -188,10 +188,11 @@ def check(args: argparse.Namespace) -> int:
 
 def scope(args: argparse.Namespace) -> int:
     from rig.domain.access import expand
+    from rig.domain.link import Dropped
     from rig.domain.notes import Scope
     from rig.errors import RigError
     from rig.mem.link import locked
-    from rig.mem.notes import Dropped, NoSuchNote, lost_lines, move_note, telling_messages
+    from rig.mem.notes import NoSuchNote, lost_lines, move_note, telling_messages
 
     home, folders, access = session()
     side = Scope(args.side)

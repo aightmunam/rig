@@ -10,11 +10,10 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from rig.domain.link import Linked, Move, PrivateMove, SharedMove
+from rig.domain.link import Dropped, Linked, Move, PrivateMove, SharedMove
 from rig.domain.notes import INDEX_NAMES, Scope, claude_name, project_name
 from rig.errors import RigError
 from rig.mem.notes import (
-    Dropped,
     below,
     drop_notes,
     lost_lines,
@@ -233,19 +232,18 @@ def locked(home: Path) -> Iterator[None]:
         yield
 
 
-def link_all(home: Path, folders: Folders, dropped: Dropped | None = None) -> Linked:
+def link_all(home: Path, folders: Folders) -> Linked:
     """Link each note folder that has a note."""
-    dropped = Dropped() if dropped is None else dropped
     if not folder_list(home).is_file():
         return Linked()
     with locked(home):
-        kept, failures = [], []
+        kept, failures, dropped = [], [], Dropped()
         for move in plan(home, folders):
             try:
                 kept += link_folder(home, folders, move, dropped)
             except OSError as e:
                 failures.append((move.folder, e))
-    return Linked(tuple(kept), tuple(failures))
+    return Linked(tuple(kept), tuple(failures), dropped)
 
 
 def report(result: Linked) -> int:
@@ -298,12 +296,11 @@ def link(home: Path, folders: Folders, dry_run: bool) -> int:
             private = count if move.side is Scope.PRIVATE else len(notes_in(move.apart))
             print(f"{move.project}: {count - private} shared, {private} private")
         return report_unshared(home, folders)
-    dropped = Dropped()
-    result = link_all(home, folders, dropped)
-    for line in lost_lines(dropped, home):
+    result = link_all(home, folders)
+    for line in lost_lines(result.dropped, home):
         print(line)
     code = max(report(result), report_unshared(home, folders))
-    for line in telling_messages(dropped, home, folders):
+    for line in telling_messages(result.dropped, home, folders):
         print(line)
     return code
 

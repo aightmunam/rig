@@ -6,7 +6,6 @@ import os
 import re
 import stat
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -18,25 +17,12 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Iterator
 
     from rig.domain.access import Folders
+    from rig.domain.link import Dropped
 
 
 class NoSuchNote(RigError):
     def __init__(self) -> None:
         super().__init__("no such note", "find the note with rig mem search <words>")
-
-
-@dataclass(frozen=True)
-class Dropped:
-    """What one run took out of the index files, to tell the user about it.
-
-    lost has the other notes of the lines that go, by index. below has the indented lines below a
-    link that was taken, by index. went has (private path, name) of each note that leaves, by its
-    shared project folder.
-    """
-
-    lost: dict[Path, dict[str, None]] = field(default_factory=dict)
-    below: dict[Path, set[bytes]] = field(default_factory=dict)
-    went: dict[Path, list[tuple[Path, str]]] = field(default_factory=dict)
 
 
 def below(real: str, roots: Iterable[Path | str]) -> bool:
