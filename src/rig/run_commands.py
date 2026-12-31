@@ -25,8 +25,19 @@ from rig.context import (
     placeholders,
     run_ctx,
 )
-from rig.domain.app import AppShape, Config, Mode, Step, app_shape
-from rig.domain.run import Failure, Phase, RunState, move, phase_name
+from rig.domain.app import Config, Mode, Step, app_shape
+from rig.domain.run import (
+    RUN_TYPES,
+    AppRun,
+    Failure,
+    Phase,
+    RunState,
+    ServerRun,
+    ToolRun,
+    WorkerRun,
+    move,
+    phase_name,
+)
 from rig.domain.slots import Lease, lease_slot, max_runs_reached, slot_ports, slot_project
 from rig.errors import RigError, StartFailed
 from rig.lanes import (
@@ -195,14 +206,14 @@ def starting_state(
     evidence: Path,
     base: str | None,
 ) -> RunState:
-    return RunState(
+    shape = app_shape(cfg.modes[mode].app or cfg.app, cfg.ports)
+    return RUN_TYPES[shape](
         phase=Phase.STARTING,
         repo=cfg.repo,
         tree=str(checkout.tree),
         branch=checkout.branch,
         head=checkout.head,
         mode=mode,
-        pid=None,
         ports=slot_ports(cfg, lease.slot),
         base=base,
         evidence=str(evidence),
@@ -212,7 +223,6 @@ def starting_state(
         slot=lease.slot,
         compose_project=slot_project(cfg, lease.slot),
         compose_file=compose_path(cfg),
-        shape=app_shape(cfg.modes[mode].app or cfg.app, cfg.ports),
     )
 
 
@@ -345,7 +355,7 @@ def start(cfg: Config, lane: Lane, state: RunState, plan: LaunchPlan, run: str) 
     run_dir.mkdir(parents=True, exist_ok=True)
     link_latest(Path(state.evidence), run)
     run_setup(plan, run_dir)
-    if plan.app is None:
+    if plan.app is None or isinstance(state, ToolRun):
         wait_probes(cfg, state, plan)
     else:
         proc, state = spawn_app(plan, plan.app, lane, state)
@@ -400,8 +410,8 @@ def run_setup(plan: LaunchPlan, run_dir: Path) -> None:
 
 
 def spawn_app(
-    plan: LaunchPlan, resolved: ResolvedStep, lane: Lane, state: RunState
-) -> tuple[subprocess.Popen[bytes], RunState]:
+    plan: LaunchPlan, resolved: ResolvedStep, lane: Lane, state: AppRun
+) -> tuple[subprocess.Popen[bytes], AppRun]:
     app, argv, cwd = resolved
     run_dir = Path(plan.subs["run"])
     with (run_dir / "app.log").open("w") as out:
@@ -466,12 +476,12 @@ def wait_ready(
                 app_log,
             )
         time.sleep(next(delays))
-    if state.shape is AppShape.WORKER:
+    if isinstance(state, WorkerRun):
         # A worker can print its ready text and then exit.
         # Give it time to do so before the check below.
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=WORKER_GRACE)
-    if state.shape is AppShape.WORKER and proc.poll() is not None:
+    if isinstance(state, WorkerRun) and proc.poll() is not None:
         raise StartFailed(
             f"app exited {proc.returncode} after its ready probes passed, "
             f"last lines of {app_log}:\n"
@@ -481,7 +491,7 @@ def wait_ready(
             proc.returncode,
             app_log,
         )
-    if state.shape is AppShape.SERVER and not owns_port(proc.pid, port := state.ports["app"]):
+    if isinstance(state, ServerRun) and not owns_port(proc.pid, port := state.app_port):
         raise StartFailed(
             f"port {port} is ready, but neither app pid {proc.pid} nor its process group owns it:\n"
             f"{port_owner(port)}",
@@ -519,20 +529,20 @@ def doctor(ctx: Ctx) -> Result:
         )
     state = require_up(ctx)
     port = state.ports.get("app")
-    if state.shape is not AppShape.TOOL and (state.pid is None or not alive(state.pid)):
+    if not isinstance(state, ToolRun) and (state.pid is None or not alive(state.pid)):
         raise RigError(
             f"app pid {state.pid} is not running", "read run/app.log, then rig cleanup and rig up"
         )
     if (
-        state.shape is AppShape.SERVER
+        isinstance(state, ServerRun)
         and state.pid is not None
-        and not owns_port(state.pid, app_port := state.ports["app"])
+        and not owns_port(state.pid, app_port := state.app_port)
     ):
         raise RigError(
             f"port {app_port} is not owned by app pid {state.pid}:\n{port_owner(app_port)}",
             "rig cleanup, then rig up",
         )
-    if state.shape is AppShape.WORKER and not holds_app(lane, state):
+    if isinstance(state, WorkerRun) and not holds_app(lane, state):
         raise RigError(
             f"app pid {state.pid} is not the process rig started", "rig cleanup, then rig up"
         )

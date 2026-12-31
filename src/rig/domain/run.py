@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import ClassVar
 
 from rig.domain.app import AppShape
 from rig.errors import StateError
@@ -33,15 +34,14 @@ class Failure:
     log: str | None
 
 
-@dataclass(frozen=True)
-class RunState:
+@dataclass(frozen=True, kw_only=True)
+class _Run:
     phase: Phase
     repo: str
     tree: str
     branch: str
     head: str
     mode: str
-    pid: int | None
     ports: dict[str, int]
     base: str | None
     evidence: str
@@ -52,7 +52,48 @@ class RunState:
     slot: int = 0
     compose_project: str | None = None
     compose_file: str | None = None
-    shape: AppShape = AppShape.SERVER
+
+
+@dataclass(frozen=True, kw_only=True)
+class ServerRun(_Run):
+    """A run whose app listens on ports.app. The pid is None until rig starts the app."""
+
+    shape: ClassVar[AppShape] = AppShape.SERVER
+    pid: int | None = None
+
+    def __post_init__(self) -> None:
+        if "app" not in self.ports:
+            raise ValueError(f"ports {self.ports!r} has no integer app port")
+
+    @property
+    def app_port(self) -> int:
+        return self.ports["app"]
+
+
+@dataclass(frozen=True, kw_only=True)
+class WorkerRun(_Run):
+    """A run whose app has no port. The pid is None until rig starts the app."""
+
+    shape: ClassVar[AppShape] = AppShape.WORKER
+    pid: int | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ToolRun(_Run):
+    """A run with no app, so it never has a pid."""
+
+    shape: ClassVar[AppShape] = AppShape.TOOL
+    pid: ClassVar[None] = None
+
+
+AppRun = ServerRun | WorkerRun
+RunState = AppRun | ToolRun
+
+RUN_TYPES: dict[AppShape, type[ServerRun | WorkerRun | ToolRun]] = {
+    AppShape.SERVER: ServerRun,
+    AppShape.WORKER: WorkerRun,
+    AppShape.TOOL: ToolRun,
+}
 
 
 def phase_name(phase: Phase | None) -> str:

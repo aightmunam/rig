@@ -12,8 +12,8 @@ from typing import Any
 
 from rig.config import expand
 from rig.context import app_env, compose_argv, compose_env
-from rig.domain.app import AppShape, CmdProbe, Config, HostCmdProbe, LogProbe, Probe, UrlProbe
-from rig.domain.run import RunState
+from rig.domain.app import CmdProbe, Config, HostCmdProbe, LogProbe, Probe, UrlProbe
+from rig.domain.run import RunState, ServerRun
 from rig.errors import RigError
 from rig.process import port_owner, run_bounded, stop_reaping
 
@@ -171,6 +171,6 @@ def not_ready(
     cfg: Config, state: RunState, ctx: dict[str, str], headers: dict[str, str], deadline: float
 ) -> dict[str, str]:
     failing = failing_probes(cfg, state, cfg.ready, ctx, headers, deadline)
-    if state.shape is AppShape.SERVER and port_owner(port := state.ports["app"]) is None:
-        failing[f"port {port}"] = "nothing listens"
+    if isinstance(state, ServerRun) and port_owner(state.app_port) is None:
+        failing[f"port {state.app_port}"] = "nothing listens"
     return failing

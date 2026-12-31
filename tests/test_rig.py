@@ -336,7 +336,7 @@ class RigTest(unittest.TestCase):
         waits = {
             "wait_probes": lambda: run_commands.wait_probes(cfg, mock.Mock(), plan),
             "wait_ready": lambda: run_commands.wait_ready(
-                cfg, mock.Mock(shape=app_domain.AppShape.TOOL), proc, plan, mock.Mock()
+                cfg, mock.Mock(), proc, plan, mock.Mock()
             ),
         }
         for name, wait in waits.items():
@@ -1291,13 +1291,36 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         with mock.patch.dict(os.environ, self.env):
             lanes.write_state(lane, self.run_state(run_domain.Phase.UP))
             self.assertNotIn("shape", json.loads(lane.state_path.read_text()))
+            fields = dataclasses.asdict(self.run_state(run_domain.Phase.UP))
             lanes.write_state(
-                lane,
-                dataclasses.replace(
-                    self.run_state(run_domain.Phase.UP), shape=app_domain.AppShape.WORKER
-                ),
+                lane, run_domain.WorkerRun(**{**fields, "phase": run_domain.Phase.UP})
             )
             self.assertEqual(json.loads(lane.state_path.read_text())["shape"], "worker")
+
+    def test_each_shape_reads_back_what_it_wrote(self):
+        lane = lanes.Lane("demo", "main")
+        fields = dataclasses.asdict(self.run_state(run_domain.Phase.UP))
+        fields = {**fields, "phase": run_domain.Phase.UP}
+        del fields["pid"]
+        states = [
+            run_domain.ServerRun(**fields, pid=7),
+            run_domain.WorkerRun(**{**fields, "ports": {}, "base": None}, pid=7),
+            run_domain.ToolRun(**{**fields, "ports": {}, "base": None}),
+        ]
+        self.assertEqual([type(s) for s in states], list(run_domain.RUN_TYPES.values()))
+        for state in states:
+            with self.subTest(state.shape), mock.patch.dict(os.environ, self.env):
+                lanes.write_state(lane, state)
+                self.assertEqual(json.loads(lane.state_path.read_text())["pid"], state.pid)
+                self.assertEqual(lanes.read_state(lane), state)
+
+    def test_read_state_tool_with_pid_is_state_error(self):
+        self.write_state_file("UP", 99999)
+        state = json.loads(self.state_file.read_text())
+        self.state_file.write_text(json.dumps({**state, "shape": "tool"}), encoding="utf-8")
+        with mock.patch.dict(os.environ, self.env), self.assertRaises(errors.StateError) as caught:
+            lanes.read_state(lanes.Lane("demo", "main"))
+        self.assertIn("a run with no app has no pid", str(caught.exception))
 
     def test_read_state_worker_without_app_port(self):
         self.write_state_file("UP", 99999)
@@ -3253,18 +3276,17 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         cfg = config.load_config(self.tmp / "verify" / "demo")
         with mock.patch.dict(os.environ, self.env):
             lane = lanes.Lane("demo", "main")
-            state = run_domain.RunState(
-                run_domain.Phase.STARTING,
-                "demo",
-                str(tree),
-                "main",
-                "abc1234",
-                cfg.default_mode,
-                None,
-                slots_domain.slot_ports(cfg, 0),
-                "",
-                str(lane.evidence_dir / "r1"),
-                "",
+            state = run_domain.ServerRun(
+                phase=run_domain.Phase.STARTING,
+                repo="demo",
+                tree=str(tree),
+                branch="main",
+                head="abc1234",
+                mode=cfg.default_mode,
+                ports=slots_domain.slot_ports(cfg, 0),
+                base="",
+                evidence=str(lane.evidence_dir / "r1"),
+                started="",
             )
             plan = run_commands.launch(cfg, checkout.resolve_checkout(tree, None), lane, state)
         self.assertEqual(plan.lines(), json.loads(r.stdout)["commands"])
@@ -3287,7 +3309,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         self.assertEqual(env["PYTHONPATH"], "/t")
 
     def run_state(self, phase, pid: int | None = None):
-        return run_domain.RunState(
+        return run_domain.ServerRun(
             phase=phase,
             repo="demo",
             tree=str(self.tmp / "demo"),
