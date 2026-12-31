@@ -1018,15 +1018,19 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         main = self.demo_checkout()
         plus = self.make_worktree(main, "feat+lanes")
         named_main = self.make_worktree(main, "main")
+        latest = self.make_worktree(main, "latest")
         cache = self.tmp / "cache" / "demo"
         for tree, flags, lane, run_dir in (
             (main, (), "main", cache / "run"),
             (main, ("--lane", "x"), "x", cache / "lanes" / "x" / "run"),
             (plus, (), "feat+lanes", cache / "lanes" / "feat+lanes" / "run"),
+            (latest, (), "latest", cache / "lanes" / "latest" / "run"),
+            (main, ("--lane", "lanes"), "lanes", cache / "lanes" / "lanes" / "run"),
             (named_main, ("--lane", "m2"), "m2", cache / "lanes" / "m2" / "run"),
         ):
             with self.subTest(tree=tree.name, flags=flags):
                 r = run_rig("info", "--json", *flags, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 data = json.loads(r.stdout)
                 self.assertEqual((data["lane"], data["run"]), (lane, str(run_dir)), r.stderr)
         for tree, flags, code, text in (

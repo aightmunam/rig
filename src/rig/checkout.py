@@ -98,18 +98,18 @@ def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
     )
 
 
-def run_name(name: str) -> str:
-    if not name or "/" in name or name.startswith(".") or name in ("latest", "latest.tmp"):
-        raise argparse.ArgumentTypeError(
-            f"{name!r} must be one dir name, not latest, and not start with a dot"
-        )
+def lane_name(name: str) -> str:
+    if not name or "/" in name or name.startswith("."):
+        raise argparse.ArgumentTypeError(f"{name!r} must be one dir name, and not start with a dot")
     return name
 
 
-def lane_name(name: str) -> str:
-    if name == "lanes":
-        raise argparse.ArgumentTypeError(f"{name!r} must be one dir name, not lanes")
-    return run_name(name)
+def run_name(name: str) -> str:
+    if name in ("latest", "latest.tmp"):
+        raise argparse.ArgumentTypeError(
+            f"{name!r} names the link to the last evidence dir, so pick another name"
+        )
+    return lane_name(name)
 
 
 def current_lane(checkout: Checkout, flag: str | None) -> str:
