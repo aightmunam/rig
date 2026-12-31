@@ -2569,6 +2569,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             )
             with (
                 mock.patch.object(os, "kill", side_effect=PermissionError),
+                mock.patch.object(os, "killpg", side_effect=PermissionError),
                 self.assertRaises(errors.RigError) as raised,
             ):
                 run_commands.cleanup(ctx)
