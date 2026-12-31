@@ -310,6 +310,30 @@ class ScopeTest(MemCase):
         )
 
 
+class DomainTest(unittest.TestCase):
+    """The rules of rig.domain that need no home."""
+
+    def test_folder_list_table(self):
+        from rig.domain.access import Folders, parse_folders
+        from rig.errors import ConfigError
+
+        path, home = Path("/list.txt"), Path("/home/ana")
+        self.assertEqual(
+            parse_folders(b"shared ~/a b # c\n\nprivate /x\nshared ~\n", path, home),
+            Folders(shared=(home / "a b", home), private=(Path("/x"),)),
+        )
+        self.assertEqual(parse_folders(b"", path, home), Folders())
+        for data, problem in {
+            b"\nshared\n": "2: need one of shared, private, scratch, exclude, then a path",
+            b"public /x": "1: need one of shared, private, scratch, exclude, then a path",
+            b"private x": "1: the path must start with / or ~/",
+            b"private /\xff": "1: not UTF-8",
+        }.items():
+            with self.subTest(data=data), self.assertRaises(ConfigError) as caught:
+                parse_folders(data, path, home)
+            self.assertEqual(caught.exception.msg, f"/list.txt:{problem}")
+
+
 class SearchTest(MemCase):
     def plant_private(self):
         self.write("memory/private/projects/journal/note.md", "A zebra fact.")

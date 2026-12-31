@@ -76,7 +76,7 @@ The modules of `src/rig/`, in import order:
 4. `domain/run.py`: `Phase`, `Failure`, `RunState` (`ServerRun`, `WorkerRun` or `ToolRun`), and `move` with the allowed phase moves.
 5. `domain/slots.py`: the ports and compose project of a slot, `Lease`, and `lease_slot`.
 6. `domain/notes.py`: `Note`, `Scope`, the project names, and the parse of a note.
-7. `domain/access.py`: `Folders`, `Folder`, and `ACCESS`, the notes that each kind of folder sees.
+7. `domain/access.py`: `Folders` and the parse of the folder list, `Folder`, and `ACCESS`, the notes that each kind of folder sees.
 8. `domain/recall.py`: the words of a prompt that find a note, and the text that shows the notes.
 9. `domain/guard.py`: the words of a tool call that can name a path.
 10. `args.py`: the arguments of each command, and the checks of a lane name and a run name.

@@ -5,35 +5,19 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from rig.domain.access import Folder, Folders, expand
-from rig.errors import ConfigError
+from rig.domain.access import Folder, Folders, list_error, parse_folders
 from rig.mem.notes import below
 
 
 def read_folders(home: Path) -> Folders:
     path = home / "memory" / "private" / "folders.txt"
-    fix = f"correct {path}; docs/mem.md has the format"
     try:
         data = path.read_bytes()
     except FileNotFoundError:
         return Folders()
     except OSError as e:
-        raise ConfigError(f"cannot read {path}: {e.strerror}", fix) from None
-    paths: dict[str, list[Path]] = {word: [] for word in Folders._fields}
-    for number, raw in enumerate(data.split(b"\n"), 1):
-        try:
-            entry = raw.decode().split("#", 1)[0].split(maxsplit=1)
-        except UnicodeDecodeError:
-            raise ConfigError(f"{path}:{number}: not UTF-8", fix) from None
-        if not entry:
-            continue
-        if len(entry) < 2 or entry[0] not in paths:
-            raise ConfigError(f"{path}:{number}: need one of {', '.join(paths)}, then a path", fix)
-        folder = expand(entry[1].strip(), home)
-        if not folder.is_absolute():
-            raise ConfigError(f"{path}:{number}: the path must start with / or ~/", fix)
-        paths[entry[0]].append(folder)
-    return Folders(**{word: tuple(found) for word, found in paths.items()})
+        raise list_error(path, f"cannot read {path}: {e.strerror}") from None
+    return parse_folders(data, path, home)
 
 
 def folder_of(cwd: Path, home: Path, folders: Folders) -> Folder:
