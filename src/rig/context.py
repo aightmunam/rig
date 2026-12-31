@@ -30,6 +30,13 @@ def venv_path(venv: str, tree: Path, deadline: float | None = None) -> Path:
             timeout=None if deadline is None else deadline - time.monotonic(),
         )
     except FileNotFoundError as e:
+        # A missing cwd gives the same error as a missing command.
+        if not tree.is_dir():
+            raise ConfigError(
+                f"venv: the checkout {tree} does not exist",
+                "restore it, or stop its run with rig cleanup --lane NAME "
+                "(rig info lanes lists the lanes)",
+            ) from e
         raise ConfigError(
             "venv: poetry is not on PATH", "install poetry, or set venv to a path"
         ) from e

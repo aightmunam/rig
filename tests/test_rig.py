@@ -949,6 +949,14 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertNotIn("Traceback", r.stderr)
         self.assertIn("install poetry", r.stderr)
 
+    def test_a_removed_checkout_is_not_a_missing_poetry(self):
+        env = self.fake_poetry("echo /unused")
+        with (
+            mock.patch.dict(os.environ, env),
+            self.assertRaisesRegex(errors.ConfigError, "the checkout .*/wt/gone does not exist"),
+        ):
+            context.venv_path("poetry", self.tmp / "wt" / "gone", None)
+
     def test_check_reads_host_port_after_ip_prefix(self):
         problems = validate.compose_problems(
             "compose.yaml", 'services:\n  db:\n    ports:\n      - "10.0.0.12:18332:5432"\n', set()
