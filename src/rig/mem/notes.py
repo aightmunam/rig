@@ -328,6 +328,14 @@ def shared_indexes(project: Path, home: Path, folders: Folders) -> Iterator[Path
             yield index
 
 
+def telling_message(name: str, numbers: list[int]) -> str:
+    word, them = ("line", "it") if len(numbers) == 1 else ("lines", "them")
+    return (
+        f"{name}: {word} {', '.join(map(str, numbers))} can still "
+        f"tell about a note that went to the private side. Correct {them}"
+    )
+
+
 def telling_messages(dropped: Dropped, home: Path, folders: Folders) -> Iterator[str]:
     """Yield what to tell the user about each shared index that can still tell about a note."""
     from rig.domain.index import telling_lines
@@ -340,9 +348,4 @@ def telling_messages(dropped: Dropped, home: Path, folders: Folders) -> Iterator
             lines = index.read_bytes().splitlines(keepends=True)
             numbers = telling_lines(lines, names, dropped.below.get(index, set()))
             if numbers:
-                word, them = ("line", "it") if len(numbers) == 1 else ("lines", "them")
-                name = printable(shown(index, home))
-                yield (
-                    f"{name}: {word} {', '.join(map(str, numbers))} can still "
-                    f"tell about a note that went to the private side. Correct {them}"
-                )
+                yield telling_message(printable(shown(index, home)), numbers)
