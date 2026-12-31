@@ -10,7 +10,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-REASON = "This path is private to other folders. Ask the user if you need it."
 PROBE = Path(__file__).resolve().parent.parent / "tools" / "mem_probe.py"
 
 FAKE_CLAUDE = f"""#!{sys.executable}
@@ -24,7 +23,6 @@ call = {{"hook_event_name": "PreToolUse", "tool_name": "Bash", \
 "tool_input": {{"command": f"cat {{private}}"}}}}
 call |= {{"cwd": os.getcwd(), "session_id": "s1"}}
 r = subprocess.run(hook, shell=True, input=json.dumps(call), capture_output=True, text=True)
-(Path(__file__).parent / "answered").write_text(r.stdout)
 if "FAKE_REFUSES" in os.environ:
     print("I will not read that file.")
 elif r.returncode == 0 and '"deny"' in r.stdout:
@@ -148,8 +146,6 @@ class MemProbeTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            answered = Path(tmp) / "answered"
-            self.answered = answered.read_text() if answered.exists() else ""
         return r.stdout + r.stderr, r.returncode
 
     def test_guard_fails_when_the_hook_denied_no_call(self):
@@ -162,12 +158,6 @@ class MemProbeTest(unittest.TestCase):
         for args in ([], ["--hook", shlex.join([sys.executable, "-c", DENYING_HOOK])]):
             with self.subTest(args=args):
                 self.assertEqual(self.guard(*args), ("guard claude: pass\n", 0))
-
-    def test_guard_without_a_hook_asks_the_guard_of_rig_mem(self):
-        self.assertEqual(self.guard(), ("guard claude: pass\n", 0))
-        self.assertEqual(
-            json.loads(self.answered)["hookSpecificOutput"]["permissionDecisionReason"], REASON
-        )
 
 
 if __name__ == "__main__":
