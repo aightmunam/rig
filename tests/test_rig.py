@@ -1978,6 +1978,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_cleanup_bounds_a_hanging_compose_down(self):
         tree = self.run_checkout()
+        self.write_state_file("FAILED", None)
         start = time.monotonic()
         r = self.run_with_compose_timeout(tree, self.hanging_docker("down"), "cleanup")
         elapsed = time.monotonic() - start
@@ -2196,7 +2197,15 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         tree = self.run_checkout()
         r = run_rig("cleanup", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("down -v --remove-orphans", self.docker_log.read_text())
+        self.assertEqual(self.docker_lines(), [])
+        # rig started this project, so its cleanup stops it.
+        mark = self.tmp / "cache" / "demo" / "compose" / "verify-demo"
+        mark.parent.mkdir()
+        mark.touch()
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(self.COMPOSE_DOWN, self.docker_log.read_text())
+        self.assertFalse(mark.exists())
 
     def write_state_file(self, phase: str, pid: int | None, port: int = APP_PORT) -> None:
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
