@@ -1254,8 +1254,9 @@ class CheckScopeTest(MemCase):
         )
 
     def test_check_names_no_private_path_in_a_work_folder(self):
-        self.folder_list(FOLDERS + "private ~/thoughts/global/hidden\n")
+        self.folder_list(FOLDERS + "private ~/thoughts/global/hidden\nprivate ~/Developer/hidden\n")
         named = [
+            "~/Developer/hidden",
             "~/journal/gone.md",
             "~/memory/private/projects/x/gone.md",
             f"~/.claude/projects/{self.project('journal')}/memory/gone.md",
@@ -1266,19 +1267,6 @@ class CheckScopeTest(MemCase):
             "thoughts/global/hidden/page-map.md",
             "| T | https://x.net/wiki/spaces/A/pages/33 | 2026-05-01 | none |\n",
         )
-        r = self.mem("check")
-        self.assertEqual(
-            (r.returncode, r.stdout),
-            (0, "~/memory/shared/projects/app/note.md: missing path ~/Developer/gone.md\n"),
-            r.stderr,
-        )
-
-    def test_check_leaves_out_a_missing_private_root_in_a_work_folder(self):
-        self.folder_list(FOLDERS + "private ~/Developer/hidden\n")
-        self.write(
-            "memory/shared/projects/app/note.md", "`~/Developer/hidden` and `~/Developer/gone.md`."
-        )
-        self.write("memory/shared/projects/app/MEMORY.md", "- [Note](note.md)\n")
         r = self.mem("check")
         self.assertEqual(
             (r.returncode, r.stdout),
