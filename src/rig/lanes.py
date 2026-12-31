@@ -42,6 +42,11 @@ class Lane:
         return self.root / "start.lock"
 
 
+def compose_mark(repo: str, project: str) -> Path:
+    """The file that exists from the first compose up of project by rig to its compose down."""
+    return cache_root() / repo / "compose" / project
+
+
 def read_state(lane: Lane) -> RunState | None:
     path = lane.state_path
     if not path.is_file():

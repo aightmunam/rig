@@ -9,8 +9,9 @@ from typing import NamedTuple
 from rig.context import compose_argv, compose_cmd, compose_env
 from rig.domain.app import Config
 from rig.domain.run import Phase, RunState, move
+from rig.domain.slots import slot_project
 from rig.errors import RigError
-from rig.lanes import Lane, holds_app, running_setup, stateless_slot
+from rig.lanes import Lane, compose_mark, holds_app, running_setup, stateless_slot
 from rig.process import (
     APP_PID,
     PidRecord,
@@ -51,6 +52,7 @@ def evidence_kept(lane: Lane, state: RunState | None) -> Path:
 class TeardownPlan(NamedTuple):
     setup: tuple[int, str] | None
     kill: int | None
+    project: str | None
     compose_down: list[str] | None
     lines: list[str]
 
@@ -76,6 +78,7 @@ def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPl
         and (state.phase is not Phase.UP or holds_app(lane, state))
     )
     slot = state.slot if state else stateless_slot(lane)
+    project = state.compose_project if state else None if slot is None else slot_project(cfg, slot)
     if state and state.compose_project and state.compose_file:
         compose = compose_cmd(state.compose_project, state.compose_file)
     elif cfg.compose_project and slot is not None:
@@ -89,7 +92,7 @@ def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPl
     lines += [pid_line(pid, kill, reused, record, port)]
     lines += [f"compose: {shlex.join(compose_down)}"] if compose_down else []
     lines += [f"remove {run_dir}"]
-    return TeardownPlan(setup, pid if kill else None, compose_down, lines)
+    return TeardownPlan(setup, pid if kill else None, project, compose_down, lines)
 
 
 def pid_line(
@@ -110,7 +113,7 @@ def pid_line(
 
 
 def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
-    setup, pid, compose_down, lines = teardown_plan(cfg, lane, state)
+    setup, pid, project, compose_down, lines = teardown_plan(cfg, lane, state)
     run_dir = lane.run_dir
     denied = []
     if setup:
@@ -134,6 +137,8 @@ def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
         )
         if r.returncode != 0:
             raise RigError(exit_text("compose down", r), "fix it, then rig cleanup")
+    if project:
+        compose_mark(cfg.repo, project).unlink(missing_ok=True)
     if state is not None:
         move(state, None)
     shutil.rmtree(run_dir, ignore_errors=True)

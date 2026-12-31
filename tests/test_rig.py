@@ -1645,18 +1645,37 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("max_runs 1 reached for demo (up lanes: lane-a)", r.stderr)
         self.assertTrue(state.exists())
 
-    def test_up_downs_leftover_project(self):
+    COMPOSE_DOWN = "down -v --remove-orphans"
+
+    def docker_lines(self) -> list[str]:
+        return self.docker_log.read_text().splitlines() if self.docker_log.exists() else []
+
+    def test_up_downs_leftover_project_of_an_earlier_up(self):
         tree = self.run_checkout()
+        self.up_ok(tree)
+        kill_quietly(int(run_rig("info", "pid", cwd=tree, env=self.env).stdout))
+        shutil.rmtree(self.state_file.parent)
+        self.docker_log.unlink()
         self.env["FAKE_DOCKER_PS"] = "abc123"
         self.up_ok(tree)
-        lines = self.docker_log.read_text().splitlines()
+        lines = self.docker_lines()
         down = (
-            f"compose -p verify-demo -f {self.tmp / 'verify' / 'demo' / 'compose.yaml'} down -v "
-            "--remove-orphans"
+            f"compose -p verify-demo -f {self.tmp / 'verify' / 'demo' / 'compose.yaml'} "
+            f"{self.COMPOSE_DOWN}"
         )
         self.assertIn(down, lines)
         up = next(i for i, line in enumerate(lines) if " up -d " in f"{line} ")
         self.assertLess(lines.index(down), up, lines)
+
+    def test_up_refuses_a_compose_project_that_rig_did_not_start(self):
+        tree = self.run_checkout()
+        self.env["FAKE_DOCKER_PS"] = "abc123"
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual([line for line in self.docker_lines() if " ps " not in line], [])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("compose project verify-demo has containers that rig did not start", r.stderr)
+        self.assertIn("compose.project", r.stderr)
+        self.assertFalse(self.state_file.exists())
 
     def test_up_skips_down_when_no_leftover(self):
         tree = self.run_checkout()

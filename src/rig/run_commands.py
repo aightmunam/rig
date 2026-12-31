@@ -43,6 +43,7 @@ from rig.errors import RigError, StartFailed
 from rig.lanes import (
     Lane,
     already_up,
+    compose_mark,
     hold_lane,
     holds_app,
     is_live,
@@ -132,7 +133,8 @@ def up(ctx: Ctx) -> Result:
 
 
 def down_leftover(cfg: Config, slot: int) -> None:
-    if not cfg.compose_project:
+    project = slot_project(cfg, slot)
+    if project is None:
         return
     compose, env = compose_argv(cfg, "up", slot), compose_env(slot_ports(cfg, slot))
     fix = f"check docker, then run {shlex.join(compose)} down"
@@ -141,6 +143,12 @@ def down_leftover(cfg: Config, slot: int) -> None:
     except OSError:
         return
     if r.stdout.strip():
+        if not compose_mark(cfg.repo, project).is_file():
+            raise RigError(
+                f"compose project {project} has containers that rig did not start",
+                "change compose.project in rig.toml, or stop them yourself: "
+                f"{shlex.join(compose)} down",
+            )
         run_bounded(
             [*compose, "down", "-v", "--remove-orphans"],
             "compose down",
@@ -372,6 +380,10 @@ def fields_text(data: Mapping[str, object], keys: Iterable[str]) -> str:
 def start_compose(plan: LaunchPlan, state: RunState) -> None:
     if not plan.compose_up:
         return
+    if state.compose_project:
+        mark = compose_mark(state.repo, state.compose_project)
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        mark.touch()
     r = run_bounded(
         plan.compose_up,
         "compose up",
