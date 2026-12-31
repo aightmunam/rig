@@ -76,9 +76,12 @@ Else `rig mem` is not sure which text is about which note, so it removes the who
 `scope` and `link` then print the index and the other notes of the line, and you add a line for each of them again.
 They do not print a link that holds the name of a file that leaves, and the link of a session start prints nothing. `rig mem check` lists each note that lost its line as `not in MEMORY.md`.
 
+A link whose path has a `)` is not seen as a link to another note, so that note can lose its line with no message.
+A `MEMORY.md` that itself moves to the private side keeps its lines.
+
 ### Lines that can still tell about a note
 
-A line with no such link stays, also when it can tell about a note that went to the private side.
+A line with no link to the note stays, also when it can tell about a note that went to the private side.
 After a move to the private side, `scope` and `link` name these lines in each `MEMORY.md` of the shared project, with the numbers they have then:
 
 ```
@@ -94,9 +97,6 @@ A line is named when one of these is true:
 `rig mem` changes none of these lines, so read and correct them. It prints no text of a line and no name of a note.
 These messages do not look in a `MEMORY.md` that is not shared, and do not name it.
 The link of a session start names no line.
-
-A link whose path has a `)` is not seen as a link to another note, so that note can lose its line with no message.
-A `MEMORY.md` that itself moves to the private side keeps its lines.
 
 ## Scope of a note
 
