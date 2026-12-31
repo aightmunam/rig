@@ -21,14 +21,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
 
-@dataclass(frozen=True)
-class Entry:
-    event: str
-    matcher: str | None
-    word: str
-    timeout: int
-
-
 GUARDED = "Bash|Read|Edit|Write|NotebookEdit|Grep|Glob"
 FILES = {
     "claude": ".claude/settings.json",
@@ -36,21 +28,9 @@ FILES = {
     "gemini": ".gemini/settings.json",
 }
 ENTRIES = {
-    "claude": (
-        Entry("SessionStart", None, "start", 5),
-        Entry("UserPromptSubmit", None, "prompt", 5),
-        Entry("PreToolUse", GUARDED, "guard", 5),
-    ),
-    "codex": (
-        Entry("SessionStart", None, "start", 5),
-        Entry("UserPromptSubmit", None, "prompt", 5),
-        Entry("PreToolUse", None, "guard", 5),
-    ),
-    "gemini": (
-        Entry("SessionStart", None, "start", 5000),
-        Entry("BeforeAgent", None, "prompt", 5000),
-        Entry("PreCompress", None, "compact", 5000),
-    ),
+    "claude": {"SessionStart": "start", "UserPromptSubmit": "prompt", "PreToolUse": "guard"},
+    "codex": {"SessionStart": "start", "UserPromptSubmit": "prompt", "PreToolUse": "guard"},
+    "gemini": {"SessionStart": "start", "BeforeAgent": "prompt", "PreCompress": "compact"},
 }
 DEFAULT_BIN = "$HOME/.nix-profile/bin/rig"
 NO_OP = {"type": "command", "command": "true"}
@@ -67,18 +47,20 @@ class Wanted:
 
 def entries(cli: str) -> list[Wanted]:
     binary = os.environ.get("RIG_MEM_BIN") or DEFAULT_BIN
+    # Gemini counts a timeout in milliseconds, the other CLIs in seconds.
+    timeout = 5000 if cli == "gemini" else 5
     return [
         Wanted(
-            e.event,
-            f'rig" mem hook {e.word}',
-            e.matcher,
+            event,
+            f'rig" mem hook {word}',
+            GUARDED if (cli, word) == ("claude", "guard") else None,
             {
                 "type": "command",
-                "command": f'"{binary}" mem hook {e.word} --cli {cli} || true',
-                "timeout": e.timeout,
+                "command": f'"{binary}" mem hook {word} --cli {cli} || true',
+                "timeout": timeout,
             },
         )
-        for e in ENTRIES[cli]
+        for event, word in ENTRIES[cli].items()
     ]
 
 
