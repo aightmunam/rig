@@ -212,6 +212,23 @@ class ThoughtsTest(unittest.TestCase):
             self.assertEqual((b / name).read_text(), "A\n")
             self.assertEqual((b / f"{name}.hostB-{b_sha}.conflict").read_text(), "B\n")
 
+    def test_existing_conflict_copy_survives_sync(self):
+        remote = Remote(self.tmp / "git")
+        a, b = remote.clone("a"), remote.clone("b")
+        (b / "note").write_text("local")
+        git(b, "add", "note")
+        git(b, "commit", "-m", "local")
+        sha = git(b, "rev-parse", "--short=7", "HEAD")
+        copy = f"note.testhost-{sha}.conflict"
+        (a / copy).write_text("existing")
+        (a / "note").write_text("remote")
+        self.sync_ok(a)
+        r = self.sync(b)
+        self.assertEqual((r.returncode, self.sync_state().get("step")), (1, "merge"), r.stderr)
+        self.assertEqual((b / "note").read_text(), "local")
+        self.assertEqual(git(b, "show", f"origin/master:{copy}"), "existing")
+        self.assertEqual(git(b, "status", "--porcelain"), "")
+
     def test_conflict_copy_that_cannot_be_written_aborts_the_merge(self):
         remote = Remote(self.tmp / "git")
         a, b = remote.clone("a"), remote.clone("b")

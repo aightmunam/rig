@@ -299,7 +299,8 @@ def resolve_conflict(repo: Path, path: str, code: str, host: str, sha: str) -> s
             raise SyncFailed(Step.MERGE, f"both sides changed the git repo in {path}")
         copy = conflict_name(path, host, sha)
         run("checkout", "--ours", "--", path)
-        file.rename(repo / copy)
+        os.link(file, repo / copy, follow_symlinks=False)
+        file.unlink()
         run("checkout", "--theirs", "--", path)
         run("add", "--", path, copy)
         return copy
@@ -756,20 +757,24 @@ def plan_init(s: Settings, checkout: Path, common: Path) -> list[Action]:
     return actions
 
 
+def install_link(path: Path, target: Path) -> None:
+    target.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        path.unlink()
+    elif path.is_dir():
+        # rmdir fails on a note that was saved after the plan, and init can run again.
+        for folder, _, _ in path.walk(top_down=False):
+            folder.rmdir()
+    path.symlink_to(target)
+
+
 def apply(s: Settings, a: Action) -> None:
     path = Path(a.path)
     if a.kind in ("absorb", "conflict"):
         move_file(s, path, Path(a.detail))
     elif a.kind in ("link", "relink"):
-        Path(a.detail).mkdir(parents=True, exist_ok=True)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if path.is_symlink():
-            path.unlink()
-        elif path.is_dir():
-            # rmdir fails on a note that was saved after the plan, and init can run again.
-            for folder, _, _ in path.walk(top_down=False):
-                folder.rmdir()
-        path.symlink_to(a.detail)
+        install_link(path, Path(a.detail))
     elif a.kind == "remove":
         if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)
