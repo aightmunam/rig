@@ -51,14 +51,12 @@ def run_checked(
     return r
 
 
+def lsof(*args: str) -> str:
+    return subprocess.run(["lsof", *args], check=False, capture_output=True, text=True).stdout
+
+
 def port_owner(port: int) -> str | None:
-    r = subprocess.run(
-        ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    table = r.stdout.strip()
+    table = lsof("-nP", f"-iTCP:{port}", "-sTCP:LISTEN").strip()
     if not table:
         return None
     pids = sorted({line.split()[1] for line in table.splitlines()[1:] if len(line.split()) > 1})
@@ -66,12 +64,8 @@ def port_owner(port: int) -> str | None:
 
 
 def process_cwd(pid: str) -> str:
-    r = subprocess.run(
-        ["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"], check=False, capture_output=True, text=True
-    )
-    return next(
-        (line[1:] for line in r.stdout.splitlines() if line.startswith("n")), "an unknown directory"
-    )
+    lines = lsof("-a", "-p", pid, "-d", "cwd", "-Fn").splitlines()
+    return next((line[1:] for line in lines if line.startswith("n")), "an unknown directory")
 
 
 def owns_port(pid: int, port: int) -> bool:
@@ -80,15 +74,8 @@ def owns_port(pid: int, port: int) -> bool:
     rig starts each app in a new session, so the app pid leads its group. A wrapper such as npm run,
     cargo run or go run starts the server as a child in that group.
     """
-    r = subprocess.run(
-        ["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    return any(
-        int(listener) == pid or group_of(int(listener)) == pid for listener in r.stdout.split()
-    )
+    listeners = lsof("-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN").split()
+    return any(int(listener) == pid or group_of(int(listener)) == pid for listener in listeners)
 
 
 def group_of(pid: int) -> int | None:
