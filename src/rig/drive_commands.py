@@ -414,7 +414,7 @@ def read_queues(ctx: Ctx, deadline: float | None = None) -> list[QueueRow]:
             f"queues step {cfg.queues.name}",
             "check queues in rig.toml and start the scratch services with rig up",
             cwd=expand(cfg.queues.cwd, tctx),
-            env=app_env(cfg, pick_mode(cfg, state.mode), tctx),
+            env=compose_env(state.ports),
             timeout=timeout,
         )
     except OSError as e:

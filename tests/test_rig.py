@@ -3372,8 +3372,9 @@ settle_timeout = 1
 
     def write_queue_output(self, rows: str, code: int = 0) -> None:
         self.queue_docker.write_text(
-            "#!/usr/bin/env python3\nimport json, sys\nfrom pathlib import Path\n"
+            "#!/usr/bin/env python3\nimport json, os, sys\nfrom pathlib import Path\n"
             f"Path({str(self.tmp / 'queue-argv.json')!r}).write_text(json.dumps(sys.argv[1:]))\n"
+            f"Path({str(self.tmp / 'queue-env.json')!r}).write_text(json.dumps(dict(os.environ)))\n"
             f"sys.stdout.write({rows!r})\nsys.exit({code})\n"
         )
         self.queue_docker.chmod(0o755)
@@ -3390,6 +3391,7 @@ settle_timeout = 1
         )
         (self.tmp / "active").mkdir()
         self.state_file.write_text(json.dumps(state))
+        self.env["DOCKER_HOST"] = "tcp://x"
         for flags in ((), ("--json",)):
             r = run_rig("queues", *flags, "--lane", "main", cwd=tree, env=self.env)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -3420,6 +3422,11 @@ settle_timeout = 1
                 f"http://127.0.0.1:{DB_PORT}",
                 str(DB_PORT),
             ],
+        )
+        compose_env = json.loads((self.tmp / "queue-env.json").read_text())
+        self.assertEqual(
+            (compose_env.get("VERIFY_APP_PORT"), compose_env.get("DOCKER_HOST")),
+            (str(DB_PORT), "tcp://x"),
         )
         for rows, code in (("bad row\n", 0), ("q\tno\t0\t1\n", 0), ("broker down\n", 3), ("", 0)):
             self.write_queue_output(rows, code)
