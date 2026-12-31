@@ -9,7 +9,7 @@ from pathlib import Path
 import rig
 from rig.checkout import current_lane, lane_name, resolve_checkout
 from rig.command import Command, Ctx, Group, Result, check_owner, emit
-from rig.config import cache_root, load_config, private_dir, verify_root
+from rig.config import cache_root, docker_bin, load_config, private_dir, verify_root
 from rig.drive_commands import (
     call,
     call_args,
@@ -227,9 +227,10 @@ def main(argv: list[str] | None = None) -> int:
         if isinstance(e, OSError):
             e = RigError(
                 f"{args.command.name} failed: {e}",
-                "check the path and permissions in the error "
-                "(for Docker, install it or fix RIG_DOCKER); "
-                "then rig cleanup and retry",
+                "install Docker or fix RIG_DOCKER, then rig cleanup and retry"
+                if e.filename == docker_bin()
+                else "check the path and permissions in the error, "
+                "or install the program that it names, then rig cleanup and retry",
             )
         text = (
             json.dumps({"error": e.msg, "fix": e.fix})

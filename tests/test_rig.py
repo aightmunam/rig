@@ -45,7 +45,7 @@ from rig import (
     run_commands,
     validate,
 )
-from rig.cli import COMMANDS, build_parser
+from rig.cli import COMMANDS, build_parser, main
 from rig.domain import app as app_domain
 from rig.domain import run as run_domain
 from rig.domain import slots as slots_domain
@@ -2773,6 +2773,17 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("cleanup", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertFalse(self.state_file.exists())
+
+    def test_missing_program_other_than_docker_gets_its_own_fix(self):
+        error = FileNotFoundError(2, "No such file or directory", "lsof")
+        with (
+            mock.patch.object(sys.modules["rig.cli"], "resolve_checkout", side_effect=error),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            self.assertEqual(main(["info"]), 1)
+        self.assertIn("'lsof'\nfix: check the path and permissions in the error", err.getvalue())
+        self.assertIn("install the program", err.getvalue())
+        self.assertNotIn("ocker", err.getvalue())
 
     def test_missing_docker_reports_fix_and_preserves_recovery(self):
         tree = self.recording_checkout(
