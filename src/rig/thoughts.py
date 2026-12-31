@@ -9,14 +9,14 @@ import hashlib
 import json
 import math
 import os
+import shlex
 import shutil
 import socket
-import stat
 import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import IO
 
 from rig.checkout import git_env
+from rig.config import private_dir
 
 
 @dataclass(frozen=True)
@@ -60,10 +61,12 @@ def settings_from_env(env: Mapping[str, str]) -> Settings:
         raise ValueError(f"RIG_THOUGHTS_LOCK_WAIT={wait!r} is not a number of seconds")
     try:
         user = env.get("USER") or getpass.getuser()
-    except KeyError, OSError:
+    except OSError:
         raise ValueError("USER is not set") from None
+    repo = Path(env.get("RIG_THOUGHTS_REPO") or home / "thoughts")
     return Settings(
-        repo=Path(env.get("RIG_THOUGHTS_REPO") or home / "thoughts"),
+        # The links hold this path, so it must not depend on the current dir.
+        repo=repo if repo.is_absolute() else repo.resolve(),
         user=user,
         host=env.get("RIG_THOUGHTS_HOST") or socket.gethostname().split(".")[0],
         log_dir=Path(env.get("RIG_THOUGHTS_LOG_DIR") or home / "Library" / "Logs" / "rig"),
@@ -72,13 +75,6 @@ def settings_from_env(env: Mapping[str, str]) -> Settings:
         if env.get("RIG_THOUGHTS_NOTIFY")
         else list(OSASCRIPT_NOTIFY),
     )
-
-
-LINKS: dict[str, Callable[[Settings, str], Path]] = {
-    "shared": lambda s, repo: s.repo / "repos" / repo / "shared",
-    "global": lambda s, repo: s.repo / "global",
-    "<user>": lambda s, repo: s.repo / "repos" / repo / s.user,
-}
 
 
 class Step(Enum):
@@ -183,7 +179,7 @@ def main(argv: list[str]) -> int:
         if args.command == "status":
             return print_checks(status(s, Path.cwd()), args.json)
         actions = init(s, Path.cwd(), args.dry_run)
-    except (GitError, OSError, ValueError, RuntimeError) as e:
+    except (GitError, OSError, ValueError) as e:
         print(f"error: rig thoughts {args.command}: {e}", file=sys.stderr)
         return 1
     print_actions(actions, args.json)
@@ -221,10 +217,10 @@ def should_alert(prev: SyncState | None, new: SyncState) -> bool:
 
 
 def link_targets(s: Settings, repo: str) -> dict[str, Path]:
-    return {s.user if name == "<user>" else name: target(s, repo) for name, target in LINKS.items()}
+    notes = s.repo / "repos" / repo
+    return {"shared": notes / "shared", "global": s.repo / "global", s.user: notes / s.user}
 
 
-GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
 NETWORK_TIMEOUT = 120
 NOTIFY_TIMEOUT = 10
 LOCK_POLL = 0.5
@@ -252,14 +248,23 @@ def now() -> str:
 
 
 def git(
-    repo: Path, *args: str, step: Step, check: bool = True, timeout: float | None = None
+    repo: Path,
+    *args: str,
+    step: Step,
+    check: bool = True,
+    timeout: float | None = None,
+    ssh: str = "ssh",
 ) -> subprocess.CompletedProcess[bytes]:
     try:
         r = subprocess.run(
             ["git", "-C", str(repo), *args],
             check=False,
             capture_output=True,
-            env={**git_env(), **GIT_ENV},
+            env={
+                **git_env(),
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_SSH_COMMAND": f"{ssh} -o BatchMode=yes",
+            },
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
@@ -279,34 +284,41 @@ def out(r: subprocess.CompletedProcess[bytes]) -> str:
     return r.stdout.decode().strip()
 
 
+def z_names(repo: Path, *args: str, step: Step) -> list[str]:
+    names = git(repo, *args, "-z", step=step).stdout.decode().split("\0")
+    return [name for name in names if name]
+
+
 def resolve_conflict(repo: Path, path: str, code: str, host: str, sha: str) -> str | None:
-    resolution = RESOLUTIONS.get(code)
+    def run(*args: str) -> None:
+        # A note name can hold glob characters, and must not match the other conflicts.
+        git(repo, "--literal-pathspecs", *args, step=Step.MERGE)
+
+    resolution = RESOLUTIONS[code]
     if resolution is Resolution.COPY:
+        file = repo / path
+        if file.is_dir() and not file.is_symlink():
+            raise SyncFailed(Step.MERGE, f"both sides changed the git repo in {path}")
         copy = conflict_name(path, host, sha)
-        (repo / path).write_bytes(git(repo, "show", f":3:{path}", step=Step.MERGE).stdout)
-        (repo / copy).write_bytes(git(repo, "show", f":2:{path}", step=Step.MERGE).stdout)
-        git(repo, "add", "--", path, copy, step=Step.MERGE)
+        run("checkout", "--ours", "--", path)
+        file.rename(repo / copy)
+        run("checkout", "--theirs", "--", path)
+        run("add", "--", path, copy)
         return copy
     if resolution is Resolution.KEEP_OURS:
-        git(repo, "checkout", "--ours", "--", path, step=Step.MERGE)
+        run("checkout", "--ours", "--", path)
     elif resolution is Resolution.KEEP_THEIRS:
-        git(repo, "checkout", "--theirs", "--", path, step=Step.MERGE)
-    elif resolution is Resolution.DROP:
-        git(repo, "rm", "-q", "--", path, step=Step.MERGE)
-        return None
+        run("checkout", "--theirs", "--", path)
     else:
-        raise SyncFailed(Step.MERGE, f"unknown conflict code {code!r} for {path}")
-    git(repo, "add", "--", path, step=Step.MERGE)
+        run("rm", "-q", "--", path)
+        return None
+    run("add", "--", path)
     return None
 
 
 def unmerged(repo: Path) -> list[tuple[str, str]]:
-    entries = (
-        git(repo, "status", "--porcelain=v1", "--no-renames", "-z", step=Step.MERGE)
-        .stdout.decode()
-        .split("\0")
-    )
-    return [(e[:2], e[3:]) for e in entries if e[:2] in RESOLUTIONS or "U" in e[:2]]
+    entries = z_names(repo, "status", "--porcelain=v1", "--no-renames", step=Step.MERGE)
+    return [(e[:2], e[3:]) for e in entries if e[:2] in RESOLUTIONS]
 
 
 def is_ancestor(repo: Path, ref: str) -> bool:
@@ -344,14 +356,31 @@ def merge(s: Settings, upstream: str) -> list[str]:
             raise SyncFailed(Step.MERGE, stderr_tail(r))
         copies = [resolve_conflict(s.repo, path, code, s.host, sha) for code, path in conflicts]
         git(s.repo, "commit", "-q", "--no-edit", step=Step.MERGE)
-    except SyncFailed:
+    except (SyncFailed, OSError) as e:
         git(s.repo, "merge", "--abort", step=Step.MERGE, check=False)
-        raise
+        raise e if isinstance(e, SyncFailed) else SyncFailed(Step.MERGE, str(e)) from None
     return [copy for copy in copies if copy]
 
 
+def ssh_command(repo: Path, step: Step) -> str:
+    """Return the ssh command that git picks for this repo, in the order of git."""
+    return (
+        os.environ.get("GIT_SSH_COMMAND")
+        or out(git(repo, "config", "--get", "core.sshCommand", step=step, check=False))
+        or shlex.quote(os.environ.get("GIT_SSH") or "ssh")
+    )
+
+
 def fetch(repo: Path) -> None:
-    git(repo, "fetch", "-q", "origin", step=Step.FETCH, timeout=NETWORK_TIMEOUT)
+    git(
+        repo,
+        "fetch",
+        "-q",
+        "origin",
+        step=Step.FETCH,
+        timeout=NETWORK_TIMEOUT,
+        ssh=ssh_command(repo, Step.FETCH),
+    )
 
 
 def push(repo: Path, branch: str, check: bool) -> subprocess.CompletedProcess[bytes]:
@@ -364,6 +393,7 @@ def push(repo: Path, branch: str, check: bool) -> subprocess.CompletedProcess[by
         step=Step.PUSH,
         check=check,
         timeout=NETWORK_TIMEOUT,
+        ssh=ssh_command(repo, Step.PUSH),
     )
 
 
@@ -380,37 +410,17 @@ def acquire(lock: IO[str], wait: float) -> bool:
 
 
 def sync(s: Settings, message: str | None) -> SyncState:
-    private_log_dir(s)
+    private_dir(s.log_dir)
     if not (s.repo / ".git").is_dir():
         return record(
             s,
             read_state(s),
-            SyncState(
-                time=now(),
-                ok=False,
-                exit_code=1,
-                step=Step.LOCK.value,
-                error=f"not a git repo: {s.repo / '.git'} is missing",
-                head=None,
-                pushed=None,
-                committed=False,
-                conflicts=[],
-                alerted=False,
-            ),
+            failed(Step.LOCK, f"not a git repo: {s.repo / '.git'} is missing"),
         )
     with open(s.repo / ".git" / "rig-sync.lock", "a") as lock:
         if not acquire(lock, s.lock_wait):
-            state = SyncState(
-                time=now(),
-                ok=False,
-                exit_code=EX_TEMPFAIL,
-                step=Step.LOCK.value,
-                error=f"lock wait timed out after {s.lock_wait:g} s",
-                head=None,
-                pushed=None,
-                committed=False,
-                conflicts=[],
-                alerted=False,
+            state = failed(
+                Step.LOCK, f"lock wait timed out after {s.lock_wait:g} s", exit_code=EX_TEMPFAIL
             )
             append_log(s, state)
             return state
@@ -443,15 +453,14 @@ def sync(s: Settings, message: str | None) -> SyncState:
                 if isinstance(e, SyncFailed)
                 else (Step.RECOVER, str(e), [])
             )
-            new = failed(step, error, s, committed, conflicts + copies)
+            new = failed(
+                step,
+                error,
+                head=head_or_none(s.repo),
+                committed=committed,
+                conflicts=conflicts + copies,
+            )
         return record(s, prev, new)
-
-
-def private_log_dir(s: Settings) -> None:
-    s.log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    log_stat = s.log_dir.stat()
-    if log_stat.st_uid == os.getuid() and stat.S_IMODE(log_stat.st_mode) != 0o700:
-        s.log_dir.chmod(0o700)
 
 
 def clear_stale_index_lock(repo: Path) -> None:
@@ -481,12 +490,7 @@ def recover_interrupted(s: Settings, conflicts: list[str]) -> None:
 
 def commit_all(s: Settings, message: str | None) -> bool:
     git(s.repo, "add", "-A", step=Step.COMMIT)
-    names = (
-        git(s.repo, "diff", "--cached", "--name-only", "-z", step=Step.COMMIT)
-        .stdout.decode()
-        .split("\0")
-    )
-    staged = [p for p in names if p]
+    staged = z_names(s.repo, "diff", "--cached", "--name-only", step=Step.COMMIT)
     if staged:
         git(s.repo, "commit", "-q", "-m", message or default_message(staged), step=Step.COMMIT)
     return bool(staged)
@@ -509,30 +513,33 @@ def push_with_retry(s: Settings, branch: str) -> list[str]:
     return copies
 
 
-def failed(step: Step, error: str, s: Settings, committed: bool, conflicts: list[str]) -> SyncState:
+def failed(
+    step: Step,
+    error: str,
+    exit_code: int = 1,
+    head: str | None = None,
+    committed: bool = False,
+    conflicts: list[str] | None = None,
+) -> SyncState:
     return SyncState(
         time=now(),
         ok=False,
-        exit_code=1,
+        exit_code=exit_code,
         step=step.value,
         error=error,
-        head=head_or_none(s.repo),
+        head=head,
         pushed=None,
         committed=committed,
-        conflicts=conflicts,
+        conflicts=conflicts or [],
         alerted=False,
     )
 
 
 def save_changes(s: Settings) -> list[str]:
-    names = (
-        git(s.repo, "diff", "--name-only", "-z", "HEAD", step=Step.RECOVER)
-        .stdout.decode()
-        .split("\0")
-    )
+    names = z_names(s.repo, "diff", "--name-only", "HEAD", step=Step.RECOVER)
     refs = ("HEAD", "MERGE_HEAD") if (s.repo / ".git" / "MERGE_HEAD").exists() else ("HEAD",)
     copies = []
-    for name in dict.fromkeys(n for n in names if n):
+    for name in dict.fromkeys(names):
         path = s.repo / name
         if path.is_symlink() or not path.is_file():
             continue
@@ -551,9 +558,10 @@ def save_changes(s: Settings) -> list[str]:
 
 def head_or_none(repo: Path) -> str | None:
     try:
-        return out(git(repo, "rev-parse", "HEAD", step=Step.RECOVER, check=False)) or None
+        r = git(repo, "rev-parse", "--verify", "-q", "HEAD", step=Step.RECOVER, check=False)
     except SyncFailed:
         return None
+    return out(r) or None
 
 
 def write_state(s: Settings, state: SyncState) -> None:
@@ -612,7 +620,7 @@ def git_out(cwd: Path, *args: str) -> str:
             check=False,
             capture_output=True,
             text=True,
-            env=git_env(),
+            env={**git_env(), "LC_ALL": "C"},
         )
     except OSError as e:
         raise GitError(str(e)) from None
@@ -622,8 +630,18 @@ def git_out(cwd: Path, *args: str) -> str:
 
 
 def main_checkout(cwd: Path) -> tuple[Path, Path]:
-    common = Path(git_out(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-    return common.parent, common
+    git_dir, common = git_out(
+        cwd, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"
+    ).splitlines()
+    if git_dir == common:
+        return Path(git_out(cwd, "rev-parse", "--show-toplevel")), Path(common)
+    # For a submodule, the first entry is the git dir. git reads the checkout from its config.
+    first = git_out(cwd, "worktree", "list", "--porcelain").splitlines()[0]
+    try:
+        top = git_out(Path(first.removeprefix("worktree ")), "rev-parse", "--show-toplevel")
+    except GitError as e:
+        raise GitError(f"{common} has no main checkout: {e}") from None
+    return Path(top), Path(common)
 
 
 def lines_of(path: Path) -> list[str]:
@@ -709,7 +727,7 @@ def plan_init(s: Settings, checkout: Path, common: Path) -> list[Action]:
     targets = link_targets(s, checkout.name)
     entries = sorted(folder.iterdir()) if folder.is_dir() else []
     planned: dict[Path, bytes] = {}
-    actions = [Action("remove", str(p), "not a link") for p in entries if p.name in REMOVED]
+    actions = [Action("remove", str(p), "no longer used") for p in entries if p.name in REMOVED]
     actions += [
         plan_move(s, p, targets["shared"] / p.name, planned)
         for p in entries
@@ -735,15 +753,19 @@ def plan_init(s: Settings, checkout: Path, common: Path) -> list[Action]:
     return actions
 
 
-def apply(a: Action) -> None:
+def apply(s: Settings, a: Action) -> None:
     path = Path(a.path)
-    if a.kind in ("link", "relink"):
+    if a.kind in ("absorb", "conflict"):
+        move_file(s, path, Path(a.detail))
+    elif a.kind in ("link", "relink"):
         Path(a.detail).mkdir(parents=True, exist_ok=True)
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.is_symlink():
             path.unlink()
         elif path.is_dir():
-            shutil.rmtree(path)
+            # rmdir fails on a note that was saved after the plan, and init can run again.
+            for folder, _, _ in path.walk(top_down=False):
+                folder.rmdir()
         path.symlink_to(a.detail)
     elif a.kind == "remove":
         if path.is_dir() and not path.is_symlink():
@@ -756,20 +778,6 @@ def apply(a: Action) -> None:
         path.write_text(text + ("" if text.endswith("\n") or not text else "\n") + a.detail + "\n")
 
 
-def run_actions(actions: list[Action], dry_run: bool, do: Callable[[Action], None]) -> list[Action]:
-    if not dry_run:
-        for a in actions:
-            do(a)
-    return actions
-
-
-def apply_init(s: Settings, a: Action) -> None:
-    if a.kind in ("absorb", "conflict"):
-        move_file(s, Path(a.path), Path(a.detail))
-    else:
-        apply(a)
-
-
 def require_work_tree(repo: Path) -> None:
     top = Path(git_out(repo, "rev-parse", "--show-toplevel"))
     if top.resolve() != repo.resolve() or not (repo / ".git").is_dir():
@@ -779,15 +787,22 @@ def require_work_tree(repo: Path) -> None:
 def init(s: Settings, cwd: Path, dry_run: bool) -> list[Action]:
     require_work_tree(s.repo)
     checkout, common = main_checkout(cwd)
-    return run_actions(plan_init(s, checkout, common), dry_run, lambda a: apply_init(s, a))
+    actions = plan_init(s, checkout, common)
+    if not dry_run:
+        for a in actions:
+            apply(s, a)
+    return actions
 
 
 def checkout_checks(s: Settings, cwd: Path) -> list[Check]:
     try:
         checkout, common = main_checkout(cwd)
         tracked = git_out(checkout, "ls-files", "thoughts").splitlines()
-    except GitError:
-        return []
+    except GitError as e:
+        # A broken link to the git dir gives the same words, but names that dir.
+        if "not a git repository (or any" in str(e):
+            return []
+        return [Check(name, False, str(e)) for name in ("links", "exclude", "tracked")]
     bad = [
         name
         for name, target in link_targets(s, checkout.name).items()
@@ -798,7 +813,7 @@ def checkout_checks(s: Settings, cwd: Path) -> list[Check]:
         Check(
             "links",
             not bad,
-            f"wrong or missing: {', '.join(bad)}" if bad else "all 3 links point to ~/thoughts",
+            f"wrong or missing: {', '.join(bad)}" if bad else f"all 3 links point to {s.repo}",
         ),
         Check("exclude", "/thoughts" in lines_of(exclude), str(exclude)),
         Check(
@@ -824,14 +839,15 @@ def repo_checks(s: Settings) -> list[Check]:
         changed = len(git_out(s.repo, "status", "--porcelain").splitlines())
         branch = git_out(s.repo, "symbolic-ref", "--short", "HEAD")
         ahead = git_out(s.repo, "rev-list", "--count", f"origin/{branch}..HEAD")
-        conflicts = git_out(s.repo, "ls-files", "*.conflict").splitlines()
+        unsynced = Check("unsynced", True, f"{changed} changed, {ahead} ahead")
     except GitError as e:
-        return [last, Check("unsynced", False, str(e)), Check("conflicts", False, str(e))]
-    return [
-        last,
-        Check("unsynced", True, f"{changed} changed, {ahead} ahead"),
-        Check("conflicts", True, ", ".join(conflicts) or "none"),
-    ]
+        unsynced = Check("unsynced", False, str(e))
+    try:
+        copies = git_out(s.repo, "ls-files", "*.conflict").splitlines()
+        conflicts = Check("conflicts", True, ", ".join(copies) or "none")
+    except GitError as e:
+        conflicts = Check("conflicts", False, str(e))
+    return [last, unsynced, conflicts]
 
 
 def status(s: Settings, cwd: Path) -> list[Check]:

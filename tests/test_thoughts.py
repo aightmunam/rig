@@ -1,7 +1,7 @@
 """Tests for rig thoughts."""
 
+import contextlib
 import fcntl
-import importlib
 import json
 import os
 import shlex
@@ -12,28 +12,18 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from types import ModuleType
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+from rig import thoughts
+from rig.checkout import git_env
+from tests.test_rig import run_rig
 
 
-def run_thoughts(*args: str, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
-    if "RIG_BIN" in os.environ:
-        cmd = shlex.split(os.environ["RIG_BIN"])
-    else:
-        cmd = [sys.executable, "-m", "rig"]
-        env = {**env, "PYTHONPATH": str(ROOT / "src")}
+def git(cwd: Path, *args: str, check: bool = True) -> str:
     return subprocess.run(
-        [*cmd, "thoughts", *args], check=False, cwd=cwd, env=env, capture_output=True, text=True
-    )
-
-
-def git(cwd: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True
+        ["git", "-C", str(cwd), *args], check=check, capture_output=True, text=True, env=git_env()
     ).stdout.strip()
 
 
@@ -43,26 +33,20 @@ def case_insensitive_tmp() -> bool:
         return (Path(d) / "A").exists()
 
 
+def init_repo(path: Path, branch: str) -> Path:
+    path.mkdir(parents=True)
+    git(path, "init", "-q", "-b", branch)
+    git(path, "config", "user.name", "t")
+    git(path, "config", "user.email", "t@t")
+    git(path, "config", "commit.gpgsign", "false")
+    git(path, "commit", "-q", "--allow-empty", "-m", "init")
+    return path
+
+
 class Remote:
     def __init__(self, root: Path):
         self.root = root
-        seed = root / "seed"
-        seed.mkdir(parents=True)
-        git(seed, "init", "-q", "-b", "master")
-        git(
-            seed,
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "init",
-        )
+        seed = init_repo(root / "seed", "master")
         self.bare = root / "remote.git"
         git(root, "clone", "-q", "--bare", str(seed), str(self.bare))
 
@@ -73,10 +57,6 @@ class Remote:
         git(path, "config", "user.email", f"{name}@test")
         git(path, "config", "commit.gpgsign", "false")
         return path
-
-
-def load_thoughts() -> ModuleType:
-    return importlib.import_module("rig.thoughts")
 
 
 class ThoughtsTest(unittest.TestCase):
@@ -102,14 +82,14 @@ class ThoughtsTest(unittest.TestCase):
         )
 
     def test_thoughts_help_runs_from_root_without_rig_toml(self):
-        r = run_thoughts("--help", cwd=Path("/"), env=self.env)
+        r = run_rig("thoughts", "--help", cwd=Path("/"), env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def sync(
         self, clone: Path, host: str = "testhost", **extra: str
     ) -> subprocess.CompletedProcess:
         env = {**self.env, "RIG_THOUGHTS_REPO": str(clone), "RIG_THOUGHTS_HOST": host, **extra}
-        return run_thoughts("sync", cwd=self.tmp, env=env)
+        return run_rig("thoughts", "sync", cwd=self.tmp, env=env)
 
     def sync_ok(self, clone: Path, host: str = "testhost", **extra: str) -> None:
         r = self.sync(clone, host, **extra)
@@ -192,6 +172,59 @@ class ThoughtsTest(unittest.TestCase):
         self.assertEqual((b / "n.bin").read_bytes(), b"\x00A")
         self.assertEqual((b / f"n.bin.hostB-{b_sha}.conflict").read_bytes(), b"\x00B")
 
+    def test_symlink_conflict_keeps_both_links_and_their_targets(self):
+        remote = Remote(self.tmp / "git")
+        a, b = remote.clone("a"), remote.clone("b")
+        for name in ("t", "x", "u"):
+            self.write(a / f"{name}.md", f"{name}\n")
+            self.write(a / f"dir-{name}" / "n.md", f"{name}\n")
+        links = {"l.md": "{}.md", "l-dir": "dir-{}"}
+
+        def link(clone: Path, name: str) -> None:
+            for path, target in links.items():
+                (clone / path).unlink(missing_ok=True)
+                (clone / path).symlink_to(target.format(name))
+
+        link(a, "t")
+        self.sync_ok(a)
+        self.sync_ok(b)
+        link(a, "x")
+        link(b, "u")
+        self.sync_ok(a)
+        self.sync_ok(b, host="hostB")
+        b_sha = git(b, "rev-parse", "--short=7", "HEAD^1")
+        for path, target in links.items():
+            self.assertEqual(os.readlink(b / path), target.format("x"))
+            self.assertEqual(os.readlink(b / f"{path}.hostB-{b_sha}.conflict"), target.format("u"))
+        self.assertEqual((b / "u.md").read_text(), "u\n")
+        self.assertEqual(git(b, "status", "--porcelain"), "")
+
+    def test_conflict_on_note_with_glob_name_leaves_other_conflicts_alone(self):
+        remote = Remote(self.tmp / "git")
+        a, b = remote.clone("a"), remote.clone("b")
+        for clone, text in ((a, "A\n"), (b, "B\n")):
+            for name in ("n*.md", "n1.md"):
+                (clone / name).write_text(text)
+        self.sync_ok(a)
+        self.sync_ok(b, host="hostB")
+        b_sha = git(b, "rev-parse", "--short=7", "HEAD^1")
+        for name in ("n*.md", "n1.md"):
+            self.assertEqual((b / name).read_text(), "A\n")
+            self.assertEqual((b / f"{name}.hostB-{b_sha}.conflict").read_text(), "B\n")
+
+    def test_conflict_copy_that_cannot_be_written_aborts_the_merge(self):
+        remote = Remote(self.tmp / "git")
+        a, b = remote.clone("a"), remote.clone("b")
+        name = "n" * 238
+        (a / name).write_text("A\n")
+        (b / name).write_text("B\n")
+        self.sync_ok(a)
+        r = self.sync(b)
+        self.assertEqual((r.returncode, self.sync_state().get("step")), (1, "merge"), r.stderr)
+        self.assertFalse((b / ".git" / "MERGE_HEAD").exists())
+        self.assertEqual((b / name).read_text(), "B\n")
+        self.assertEqual(git(b, "status", "--porcelain"), "")
+
     def test_second_sync_without_change_makes_no_commit(self):
         a = Remote(self.tmp / "git").clone("a")
         (a / "a.md").write_text("a\n")
@@ -251,12 +284,38 @@ class ThoughtsTest(unittest.TestCase):
         self.assertEqual(
             git(a, "ls-remote", "origin", "master").split()[0], git(a, "rev-parse", "HEAD")
         )
-        self.assertEqual(
-            subprocess.run(
-                ["git", "-C", str(a), "merge-base", "--is-ancestor", b_sha, "HEAD"], check=False
-            ).returncode,
-            0,
-        )
+        git(a, "merge-base", "--is-ancestor", b_sha, "HEAD")
+
+    def test_sync_adds_batch_mode_to_the_configured_ssh_command(self):
+        a = Remote(self.tmp / "git").clone("a")
+        git(a, "config", "remote.origin.url", "ssh://host.invalid/notes.git")
+        calls = self.tmp / "ssh calls"
+        ssh = self.tmp / "my ssh"
+        ssh.write_text(f'#!/bin/sh\necho "$@" >> {shlex.quote(str(calls))}\nexit 1\n')
+        ssh.chmod(0o755)
+        command = shlex.quote(str(ssh))
+        cases = [
+            ("host.invalid", None, {"GIT_SSH": str(ssh)}),
+            ("-i config", f"{command} -i config", {"GIT_SSH": "false"}),
+            ("-i env", "false", {"GIT_SSH_COMMAND": f"{command} -i env"}),
+        ]
+        for wanted, config, env in cases:
+            with self.subTest(wanted):
+                calls.write_text("")
+                if config:
+                    git(a, "config", "core.sshCommand", config)
+                self.assertEqual(self.sync(a, **env).returncode, 1)
+                last = (self.lines(calls) or [""])[-1]
+                self.assertIn("-o BatchMode=yes", last)
+                self.assertIn(wanted, last)
+
+    def test_state_of_repo_without_commit_has_no_head(self):
+        bare = self.tmp / "empty.git"
+        git(self.tmp, "init", "-q", "--bare", str(bare))
+        clone = self.tmp / "a"
+        git(self.tmp, "clone", "-q", str(bare), str(clone))
+        self.assertEqual(self.sync(clone).returncode, 1)
+        self.assertIsNone(self.sync_state()["head"])
 
     def test_push_rejected_by_hook_keeps_git_stderr(self):
         remote = Remote(self.tmp / "git")
@@ -345,33 +404,10 @@ class ThoughtsTest(unittest.TestCase):
     def test_parallel_syncs_both_succeed(self):
         a = Remote(self.tmp / "git").clone("a")
         (a / "a.md").write_text("a\n")
-        env = {**self.env, "RIG_THOUGHTS_REPO": str(a)}
-        if "RIG_BIN" in os.environ:
-            cmd = shlex.split(os.environ["RIG_BIN"])
-        else:
-            cmd = [sys.executable, "-m", "rig"]
-            env["PYTHONPATH"] = str(ROOT / "src")
-        procs = [
-            subprocess.Popen(
-                [*cmd, "thoughts", "sync"],
-                cwd=self.tmp,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-            for _ in range(2)
-        ]
-        codes = [p.wait(timeout=120) for p in procs]
-        for p in procs:
-            p.stdout.close()
-            p.stderr.close()
+        with ThreadPoolExecutor() as pool:
+            codes = [r.returncode for r in pool.map(self.sync, (a, a))]
         self.assertEqual(codes, [0, 0])
-        self.assertEqual(
-            subprocess.run(
-                ["git", "-C", str(a), "fsck", "--no-dangling"], check=False, capture_output=True
-            ).returncode,
-            0,
-        )
+        git(a, "fsck", "--no-dangling")
 
     def test_lock_wait_timeout_exits_75(self):
         a = Remote(self.tmp / "git").clone("a")
@@ -418,9 +454,7 @@ class ThoughtsTest(unittest.TestCase):
         git(b, "add", "n.md")
         git(b, "commit", "-q", "-m", "b")
         git(b, "fetch", "-q", "origin")
-        subprocess.run(
-            ["git", "-C", str(b), "merge", "origin/master"], check=False, capture_output=True
-        )
+        git(b, "merge", "origin/master", check=False)
         self.assertTrue((b / ".git" / "MERGE_HEAD").exists())
         self.sync_ok(b)
         self.assertFalse((b / ".git" / "MERGE_HEAD").exists())
@@ -438,9 +472,7 @@ class ThoughtsTest(unittest.TestCase):
             if n != "A":
                 git(clone, "push", "-q", "origin", "master")
         git(a, "fetch", "-q")
-        subprocess.run(
-            ["git", "-C", str(a), "merge", "origin/master"], check=False, capture_output=True
-        )
+        git(a, "merge", "origin/master", check=False)
         self.assertTrue((a / ".git" / "MERGE_HEAD").exists())
         return remote, a
 
@@ -453,12 +485,7 @@ class ThoughtsTest(unittest.TestCase):
         remote, a = self.stopped_merge()
         (a / "n.md").write_text("USER-EDIT-n\n")
         r = self.sync(a)
-        in_remote = (
-            subprocess.run(
-                ["git", "-C", str(remote.bare), "grep", "-q", "USER-EDIT-n", "HEAD"], check=False
-            ).returncode
-            == 0
-        )
+        in_remote = "USER-EDIT-n" in git(remote.bare, "grep", "USER-EDIT-n", "HEAD", check=False)
         self.assertEqual(
             (r.returncode, self.holds_text(a, "USER-EDIT-n"), in_remote), (0, True, True), r.stderr
         )
@@ -567,9 +594,7 @@ class ThoughtsTest(unittest.TestCase):
         git(b, "add", "n.md")
         git(b, "commit", "-q", "-m", "b")
         git(b, "fetch", "-q", "origin")
-        subprocess.run(
-            ["git", "-C", str(b), "merge", "origin/master"], check=False, capture_output=True
-        )
+        git(b, "merge", "origin/master", check=False)
         (b / "n.md").write_text("B\n")
         git(b, "rerere")
         git(b, "merge", "--abort")
@@ -578,14 +603,7 @@ class ThoughtsTest(unittest.TestCase):
         self.assertEqual((b / f"n.md.hostB-{b_sha}.conflict").read_text(), "B\n")
 
     def checkout(self, name: str = "code") -> Path:
-        path = self.tmp / name
-        path.mkdir()
-        git(path, "init", "-q", "-b", "main")
-        git(path, "config", "user.name", "t")
-        git(path, "config", "user.email", "t@t")
-        git(path, "config", "commit.gpgsign", "false")
-        git(path, "commit", "-q", "--allow-empty", "-m", "init")
-        return path
+        return init_repo(self.tmp / name, "main")
 
     def thoughts(
         self, *args: str, cwd: Path, repo: Path | None = None
@@ -595,7 +613,7 @@ class ThoughtsTest(unittest.TestCase):
             repo.mkdir(exist_ok=True)
             git(repo, "init", "-q")
         env = {**self.env, "RIG_THOUGHTS_REPO": str(repo), "USER": "tester"}
-        return run_thoughts(*args, cwd=cwd, env=env)
+        return run_rig("thoughts", *args, cwd=cwd, env=env)
 
     def init(self, cwd: Path, *args: str) -> list[dict]:
         r = self.thoughts("init", "--json", *args, cwd=cwd)
@@ -692,6 +710,35 @@ class ThoughtsTest(unittest.TestCase):
         )
         self.assertEqual(os.readlink(code / "thoughts/shared"), str(central))
 
+    def test_init_keeps_note_that_is_saved_after_the_plan(self):
+        code = self.checkout()
+        self.write(code / "thoughts/shared/old/a.md", "a\n")
+        late = code / "thoughts/shared/old/late.md"
+        central = self.tmp / "thoughts"
+        central.mkdir()
+        git(central, "init", "-q")
+        settings = thoughts.settings_from_env({**self.env, "RIG_THOUGHTS_REPO": str(central)})
+        plan = thoughts.plan_init
+
+        def plan_then_save(*args):
+            actions = plan(*args)
+            self.write(late, "late\n")
+            return actions
+
+        with (
+            unittest.mock.patch.object(thoughts, "plan_init", plan_then_save),
+            contextlib.suppress(OSError),
+        ):
+            thoughts.init(settings, code, False)
+        self.assertTrue(late.exists() and late.read_text() == "late\n")
+        self.init(code)
+        shared = central / "repos/code/shared"
+        self.assertEqual(
+            {p.name: p.read_text() for p in (shared / "old").iterdir()},
+            {"a.md": "a\n", "late.md": "late\n"},
+        )
+        self.assertEqual(os.readlink(code / "thoughts/shared"), str(shared))
+
     def test_init_keeps_loose_and_shared_file_of_same_name(self):
         code = self.checkout()
         central = self.tmp / "thoughts/repos/code/shared"
@@ -742,12 +789,12 @@ class ThoughtsTest(unittest.TestCase):
         ]
         self.assertEqual(
             (
-                r.returncode in (0, 1),
+                r.returncode,
                 "Traceback" in r.stderr,
                 notes.count("x\n"),
                 [p.name for p in (central / ".git").iterdir() if "rig-tmp" in p.name],
             ),
-            (True, False, 1, []),
+            (0, False, 1, []),
         )
 
     def test_init_never_deletes_source_when_dest_is_symlink_to_it(self):
@@ -839,7 +886,8 @@ class ThoughtsTest(unittest.TestCase):
         code = self.checkout()
         self.write(code / "thoughts/searchable/shared/x.md", "x\n")
         self.write(code / "thoughts/CLAUDE.md", "notes\n")
-        self.init(code)
+        details = {a["detail"] for a in self.init(code) if a["kind"] == "remove"}
+        self.assertEqual(details, {"no longer used"})
         self.assertEqual(
             (
                 sorted(os.listdir(code / "thoughts")),
@@ -863,6 +911,28 @@ class ThoughtsTest(unittest.TestCase):
             ),
             (str(self.tmp / "thoughts/repos/code/shared"), False, True),
         )
+
+    def test_init_in_submodule_targets_its_own_checkout(self):
+        code, lib = self.checkout("super"), self.checkout("lib")
+        git(code, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(lib), "lib")
+        tree = self.tmp / "lib-wt"
+        git(code / "lib", "worktree", "add", "-q", str(tree))
+        link = code / "lib/thoughts/shared"
+        for cwd in (code / "lib", tree):
+            with self.subTest(cwd=cwd.name):
+                self.init(cwd)
+                self.assertTrue(link.is_symlink())
+                self.assertEqual(os.readlink(link), str(self.tmp / "thoughts/repos/lib/shared"))
+                shutil.rmtree(code / "lib/thoughts")
+
+    def test_init_refuses_worktree_of_bare_repo(self):
+        remote = Remote(self.tmp / "git")
+        tree = self.tmp / "wt"
+        git(remote.bare, "worktree", "add", "-q", str(tree), "-b", "feature")
+        r = self.thoughts("init", cwd=tree)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("has no main checkout", r.stderr)
+        self.assertFalse((remote.root / "thoughts").exists())
 
     def test_init_dry_run_writes_nothing(self):
         code = self.checkout()
@@ -896,6 +966,8 @@ class ThoughtsTest(unittest.TestCase):
             (exit_code, list(checks), all(checks.values())),
             (0, ["links", "exclude", "tracked", "last_sync", "unsynced", "conflicts"], True),
         )
+        r = self.thoughts("status", cwd=code, repo=central)
+        self.assertIn(f"all 3 links point to {central}\n", r.stdout)
 
     def test_status_flags_tracked_thoughts(self):
         code, central = self.synced_checkout()
@@ -911,20 +983,48 @@ class ThoughtsTest(unittest.TestCase):
         exit_code, checks = self.status(plain, central)
         self.assertEqual((exit_code, list(checks)), (0, ["last_sync", "unsynced", "conflicts"]))
 
+    def test_status_fails_when_git_cannot_read_the_checkout(self):
+        code, central = self.synced_checkout()
+        tree = self.tmp / "wt"
+        git(code, "worktree", "add", "-q", str(tree), "-b", "feature")
+        shutil.rmtree(code / ".git/worktrees")
+        exit_code, checks = self.status(tree, central)
+        self.assertEqual(
+            (exit_code, [checks.get(name) for name in ("links", "exclude", "tracked")]),
+            (1, [False] * 3),
+        )
+
+    def test_status_lists_conflict_copies_on_unpushed_branch(self):
+        _, central = self.synced_checkout()
+        self.write(central / "n.md.h-1.conflict", "n\n")
+        git(central, "add", "-A")
+        git(central, "checkout", "-q", "-b", "topic")
+        r = self.thoughts("status", "--json", cwd=self.tmp, repo=central)
+        checks = {c["name"]: c for c in json.loads(r.stdout)}
+        self.assertEqual((r.returncode, checks["unsynced"]["ok"]), (1, False))
+        self.assertEqual(
+            checks["conflicts"], {"name": "conflicts", "ok": True, "detail": "n.md.h-1.conflict"}
+        )
+
+    def test_relative_thoughts_repo_makes_links_that_work(self):
+        code = self.checkout()
+        Remote(self.tmp / "git").clone("central")
+        r = self.thoughts("init", cwd=code, repo=Path("../git/central"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((code / "thoughts/shared").is_dir())
+
 
 class PureTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.t = load_thoughts()
-
     def test_default_message_one_path(self):
-        self.assertEqual(self.t.default_message(["b.md"]), "Update b.md")
+        self.assertEqual(thoughts.default_message(["b.md"]), "Update b.md")
 
     def test_default_message_many_paths(self):
-        self.assertEqual(self.t.default_message(["z.md", "a.md", "m.md"]), "Update a.md and 2 more")
+        self.assertEqual(
+            thoughts.default_message(["z.md", "a.md", "m.md"]), "Update a.md and 2 more"
+        )
 
     def state(self, ok: bool, alerted: bool):
-        return self.t.SyncState(
+        return thoughts.SyncState(
             time="2026-11-18T10:00:00+00:00",
             ok=ok,
             exit_code=0 if ok else 1,
@@ -941,13 +1041,13 @@ class PureTest(unittest.TestCase):
         failed = self.state(ok=False, alerted=False)
         failed_alerted = self.state(ok=False, alerted=True)
         ok = self.state(ok=True, alerted=False)
-        self.assertIs(self.t.should_alert(None, failed), True)
-        self.assertIs(self.t.should_alert(failed, failed), True)
-        self.assertIs(self.t.should_alert(failed_alerted, failed), False)
-        self.assertIs(self.t.should_alert(failed, ok), False)
+        self.assertIs(thoughts.should_alert(None, failed), True)
+        self.assertIs(thoughts.should_alert(failed, failed), True)
+        self.assertIs(thoughts.should_alert(failed_alerted, failed), False)
+        self.assertIs(thoughts.should_alert(failed, ok), False)
 
     def test_link_targets_are_absolute(self):
-        s = self.t.Settings(
+        s = thoughts.Settings(
             repo=Path("/h/thoughts"),
             user="alice",
             host="testhost",
@@ -956,7 +1056,7 @@ class PureTest(unittest.TestCase):
             notify=["notify"],
         )
         self.assertEqual(
-            self.t.link_targets(s, "rig"),
+            thoughts.link_targets(s, "rig"),
             {
                 "shared": Path("/h/thoughts/repos/rig/shared"),
                 "global": Path("/h/thoughts/global"),
@@ -965,7 +1065,7 @@ class PureTest(unittest.TestCase):
         )
 
     def test_settings_from_env_defaults(self):
-        s = self.t.settings_from_env(
+        s = thoughts.settings_from_env(
             {"HOME": "/h", "USER": "alice", "RIG_THOUGHTS_HOST": "testhost"}
         )
         self.assertEqual(
@@ -974,7 +1074,7 @@ class PureTest(unittest.TestCase):
         )
 
     def test_settings_from_env_empty_override_uses_default(self):
-        s = self.t.settings_from_env(
+        s = thoughts.settings_from_env(
             {
                 "HOME": "/h",
                 "USER": "u",
@@ -991,14 +1091,8 @@ class PureTest(unittest.TestCase):
         )
 
     def test_settings_from_env_without_user_lookup_raises_value_error(self):
-        for error in (KeyError("uid"), OSError("no passwd")):
-            with (
-                self.subTest(repr(error)),
-                unittest.mock.patch.object(self.t.getpass, "getuser", side_effect=error),
-                self.assertRaises(ValueError),
-            ):
-                self.t.settings_from_env({"HOME": "/h", "RIG_THOUGHTS_HOST": "h"})
-
-
-if __name__ == "__main__":
-    unittest.main()
+        with (
+            unittest.mock.patch.object(thoughts.getpass, "getuser", side_effect=OSError),
+            self.assertRaises(ValueError),
+        ):
+            thoughts.settings_from_env({"HOME": "/h", "RIG_THOUGHTS_HOST": "h"})
