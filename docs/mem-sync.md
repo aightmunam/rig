@@ -8,21 +8,23 @@
 - `profile.md`
 - `shared/`
 
-Set it up one time. Check first that the remote repo is private.
+Start with a new local Git repo and an empty private remote. Replace `<url>` with the remote URL.
+Push only `.gitignore` first. Then let `rig mem sync` check the paths before it uploads any notes or profile.
 
 ```sh
 git init ~/memory
-printf 'private/\n.DS_Store\n' > ~/memory/.gitignore
+printf 'private/\n.DS_Store\n' >> ~/memory/.gitignore
 cd ~/memory
-git add .gitignore profile.md shared
-git commit -m "Start the notes"
+git add .gitignore
+git commit -m "Start the notes" --only -- .gitignore
 git remote add origin <url>
 git push -u origin HEAD
+rig mem sync
 ```
 
 The `.gitignore` also ignores `.DS_Store`, a file that the macOS Finder makes in a folder, because `sync` refuses one in `~/memory`.
 
-Then run `rig mem sync`, for example each hour. It commits, fetches, merges and pushes like [`rig thoughts sync`](thoughts.md), with its own lock, state and log in `~/.local/state/rig/mem/sync/`.
+Repeat `rig mem sync`, for example each hour. It commits, fetches, merges and pushes like [`rig thoughts sync`](thoughts.md), with its own lock, state and log in `~/.local/state/rig/mem/sync/`.
 With no remote, it prints `no remote` and does nothing.
 
 `sync` refuses with exit code `2` when a tracked, changed, new or not yet pushed path is one of these:
