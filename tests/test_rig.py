@@ -635,6 +635,9 @@ class RigTest(unittest.TestCase):
             "time.sleep(60)"
         )
         argv = ["run", "t", "--cwd", "{run}", "--", "sh", "-c", f"python3 -c '{escape}' & sleep 60"]
+        # A shell starts a background job with SIGINT ignored, and rig would inherit that.
+        previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous)
         rig = subprocess.Popen(
             [*rig_cmd(), *argv],
             cwd=tree,
