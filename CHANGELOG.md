@@ -9,7 +9,7 @@ Each entry says what a user of rig sees. rig uses `MAJOR.MINOR.PATCH` versions.
 ### Added
 
 - `rig mem search` ranks the notes and pages that match your words. `-n` sets how many it prints.
-- `rig mem check` lists notes that name a missing path or have no index line, and `~/thoughts` pages that changed after their page map was checked.
+- `rig mem check` lists notes that name a missing path or have no index line. It also lists each Confluence page in `~/thoughts/global/*/page-map.md` that was edited after its "Checked" date. To read the date of the last edit, it needs the helper `~/.agents/bin/atl`.
 - `rig mem scope <note> shared|private` moves a note between the shared and the private side of `~/memory`.
 - A folder list, `~/memory/private/folders.txt`, sets what is `shared`, `private`, `scratch` or `exclude`. It decides which notes each folder sees.
 - `rig mem install` adds hooks to Claude, Codex and Gemini, and `rig mem uninstall` removes them. `--check` changes nothing.

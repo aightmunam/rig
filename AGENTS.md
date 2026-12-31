@@ -160,7 +160,7 @@ A pushed `v*` tag publishes the release: `.github/workflows/release.yml` runs th
 The workflow publishes no release when the suite, the check or the build fails. Read the log with `gh run view <run> --log-failed`.
 
 - For a failure that the tagged commit did not cause, such as a network error, run `gh run rerun <run> --failed`.
-- For a failure in the tagged commit, fix it on `main`. Then, with the user's OK, delete the tag (`git tag -d vX.Y.Z` and `git push origin :refs/tags/vX.Y.Z`) and do steps 6 to 9 again.
+- For a failure in the tagged commit, fix it on `main`. Then, with the user's OK, delete the tag (`git tag -d vX.Y.Z` and `git push origin :refs/tags/vX.Y.Z`) and do steps 6 to 9 again. A rerun of a run of the old tag stops in the `publish` job, because the tag is now on another commit.
 - When the `publish` job failed, run `gh release view vX.Y.Z` first. With the user's OK, delete a draft or a release with missing files (`gh release delete vX.Y.Z`), then rerun the failed job.
 
 Do not move or delete the tag of a release that users can download. Release a new `PATCH` version.

@@ -10,17 +10,26 @@ import argparse
 import re
 import sys
 import tomllib
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TAG = re.compile(r"v(\d+\.\d+\.\d+)")
 FLAKE_VERSION = re.compile(r'^\s*version\s*=\s*"([^"]*)"\s*;', re.M)
 INSTALL_PIN = re.compile(r"\brig[@/]v(\d+(?:\.\d+)*[0-9A-Za-z-]*)")
-# For each file with a version: how to find its versions, and how many it must have.
+
+
+@dataclass(frozen=True)
+class Versions:
+    find: Callable[[str], list[str]]
+    count: int
+
+
 VERSIONS = {
-    "pyproject.toml": (lambda text: [tomllib.loads(text)["project"]["version"]], 1),
-    "flake.nix": (FLAKE_VERSION.findall, 1),
-    "README.md": (INSTALL_PIN.findall, 3),
+    "pyproject.toml": Versions(find=lambda text: [tomllib.loads(text)["project"]["version"]], count=1),
+    "flake.nix": Versions(find=FLAKE_VERSION.findall, count=1),
+    "README.md": Versions(find=INSTALL_PIN.findall, count=3),
 }
 
 
@@ -44,15 +53,15 @@ def no_entry(version: str) -> str:
 
 def problems(version: str) -> list[str]:
     found = []
-    for name, (versions_of, count) in VERSIONS.items():
+    for name, expected in VERSIONS.items():
         try:
-            versions = versions_of(read(name))
+            versions = expected.find(read(name))
         except (OSError, ValueError, KeyError) as e:
             found.append(f"{name}: cannot read the version ({type(e).__name__})")
             continue
-        if versions != [version] * count:
+        if versions != [version] * expected.count:
             has = ", ".join(map(str, versions)) or "no version"
-            found.append(f"{name}: has {has}, needs {version} exactly {count} time(s)")
+            found.append(f"{name}: has {has}, needs {version} exactly {expected.count} time(s)")
     if not changelog_entry(version):
         found.append(no_entry(version))
     return found

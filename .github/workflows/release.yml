@@ -73,6 +73,16 @@ jobs:
           path: release
       - name: Check the checksums
         run: cd release/dist && sha256sum -c SHA256SUMS
+      - name: Check that the tag is still on the commit of this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "error: $TAG is on $tagged, but this run built $GITHUB_SHA" >&2
+            exit 1
+          fi
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
