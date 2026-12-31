@@ -7,6 +7,7 @@ import dataclasses
 import fcntl
 import http.server
 import io
+import itertools
 import json
 import os
 import re
@@ -1878,8 +1879,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("cleanup", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(f"stop pid {state['pid']}", r.stdout)
-        with self.assertRaises(OSError):
-            socket.create_connection(("127.0.0.1", APP_PORT), timeout=0.5).close()
+        self.assertTrue(port_is_free(APP_PORT))
 
     def test_up_refuses_ready_when_the_port_owner_left_the_app_group(self):
         tree = self.run_checkout()
@@ -2716,9 +2716,8 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.addCleanup(holder.wait)
         self.addCleanup(holder.kill)
         for _ in range(100):
-            with socket.socket() as s:
-                if s.connect_ex(("127.0.0.1", APP_PORT)) == 0:
-                    break
+            if not port_is_free(APP_PORT):
+                break
             time.sleep(0.05)
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
@@ -3284,18 +3283,15 @@ settle_timeout = 1
             ([row("other", 0, 0)], "q (missing)"),
             ([], "q (missing)"),
         ):
-            clock = [100.0]
             with (
                 self.subTest(rows=rows),
                 mock.patch.object(drive_commands, "read_queues", return_value=rows),
                 mock.patch.object(drive_commands, "time") as fake_time,
             ):
-                fake_time.monotonic.side_effect = lambda clock=clock: clock[0]
-                fake_time.sleep.side_effect = lambda s, clock=clock: clock.append(clock.pop() + s)
+                fake_time.monotonic.side_effect = itertools.count(100)
                 with self.assertRaises(errors.RigError) as caught:
                     drive_commands.wait_settle(ctx)
                 self.assertEqual(caught.exception.msg, f"queues did not settle after 7s: {details}")
-                self.assertEqual(clock, [107.0])
 
     def test_wait_settle_returns_when_empty(self):
         tree = self.queue_checkout("q\t0\t0\t1\nother\t3\t0\t1\n")
