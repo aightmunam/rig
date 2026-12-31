@@ -47,6 +47,7 @@ from rig import (
     run_commands,
     validate,
 )
+from rig.args import run_name
 from rig.cli import COMMANDS, build_parser, main
 from rig.domain import app as app_domain
 from rig.domain import run as run_domain
@@ -1220,6 +1221,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_domain_imports_nothing_that_does_io(self):
         pure = {"__future__", "dataclasses", "enum", "pathlib", "typing", "rig.errors"}
+        pure |= {"collections.abc", "itertools", "re", "unicodedata", "urllib.parse"}
         for path in (ROOT / "src" / "rig" / "domain").glob("*.py"):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 if isinstance(node, ast.Import):
@@ -2355,7 +2357,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("--run", r.stderr)
         for name in ("latest", "latest.tmp", ".x", "a/b", ""):
             with self.subTest(name=name), self.assertRaises(argparse.ArgumentTypeError):
-                checkout.run_name(name)
+                run_name(name)
 
     def detached_server(self, port: int, cwd: Path | None = None) -> int:
         out = subprocess.run(
@@ -2935,7 +2937,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     def test_missing_program_other_than_docker_gets_its_own_fix(self):
         error = FileNotFoundError(2, "No such file or directory", "lsof")
         with (
-            mock.patch.object(sys.modules["rig.cli"], "resolve_checkout", side_effect=error),
+            mock.patch.object(checkout, "resolve_checkout", side_effect=error),
             contextlib.redirect_stderr(io.StringIO()) as err,
         ):
             self.assertEqual(main(["info"]), 1)

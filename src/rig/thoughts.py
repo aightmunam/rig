@@ -3,18 +3,14 @@
 import argparse
 import fcntl
 import getpass
-import hashlib
 import json
 import math
 import os
 import shlex
-import shutil
-import socket
 import subprocess
 import sys
-import tempfile
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
@@ -33,6 +29,7 @@ class Settings:
     log_dir: Path
     lock_wait: float
     notify: list[str]
+    check: Callable[[], str | None] | None = None
 
 
 OSASCRIPT_NOTIFY = (
@@ -47,6 +44,8 @@ OSASCRIPT_NOTIFY = (
 
 
 def settings_from_env(env: Mapping[str, str]) -> Settings:
+    import socket
+
     if not env.get("HOME"):
         raise ValueError("HOME is not set")
     home = Path(env["HOME"])
@@ -117,11 +116,19 @@ class SyncState:
 
 
 class SyncFailed(Exception):
+    exit_code = 1
+
     def __init__(self, step: Step, error: str, conflicts: list[str] | None = None):
         super().__init__(f"{step.value}: {error}")
         self.step = step
         self.error = error
         self.conflicts = conflicts or []
+
+
+class SyncRefused(SyncFailed):
+    """Settings.check found a reason to stop."""
+
+    exit_code = 2
 
 
 @dataclass(frozen=True)
@@ -211,7 +218,16 @@ def conflict_name(path: str, host: str, sha: str) -> str:
 
 
 def should_alert(prev: SyncState | None, new: SyncState) -> bool:
-    return not new.ok and (prev is None or prev.ok or not prev.alerted)
+    if new.ok:
+        return False
+    refused_now = new.exit_code == SyncRefused.exit_code
+    return (
+        prev is None
+        or prev.ok
+        or not prev.alerted
+        or refused_now
+        and prev.exit_code != new.exit_code
+    )
 
 
 def link_targets(s: Settings, repo: str) -> dict[str, Path]:
@@ -382,9 +398,16 @@ def fetch(repo: Path) -> None:
     )
 
 
-def push(repo: Path, branch: str, check: bool) -> subprocess.CompletedProcess[bytes]:
+def run_check(s: Settings, step: Step) -> None:
+    error = s.check() if s.check else None
+    if error:
+        raise SyncRefused(step, error)
+
+
+def push(s: Settings, branch: str, check: bool) -> subprocess.CompletedProcess[bytes]:
+    run_check(s, Step.PUSH)
     return git(
-        repo,
+        s.repo,
         "push",
         "-q",
         "origin",
@@ -392,7 +415,7 @@ def push(repo: Path, branch: str, check: bool) -> subprocess.CompletedProcess[by
         step=Step.PUSH,
         check=check,
         timeout=NETWORK_TIMEOUT,
-        ssh=ssh_command(repo, Step.PUSH),
+        ssh=ssh_command(s.repo, Step.PUSH),
     )
 
 
@@ -430,6 +453,7 @@ def sync(s: Settings, message: str | None) -> SyncState:
             clear_stale_index_lock(s.repo)
             recover_interrupted(s, conflicts)
             branch = out(git(s.repo, "symbolic-ref", "--short", "HEAD", step=Step.RECOVER))
+            run_check(s, Step.COMMIT)
             committed = commit_all(s, message)
             fetch(s.repo)
             conflicts += merge(s, f"origin/{branch}")
@@ -447,17 +471,14 @@ def sync(s: Settings, message: str | None) -> SyncState:
                 alerted=False,
             )
         except (SyncFailed, OSError) as e:
-            step, error, copies = (
-                (e.step, e.error, e.conflicts)
-                if isinstance(e, SyncFailed)
-                else (Step.RECOVER, str(e), [])
-            )
+            failure = e if isinstance(e, SyncFailed) else SyncFailed(Step.RECOVER, str(e))
             new = failed(
-                step,
-                error,
-                head=head_or_none(s.repo),
-                committed=committed,
-                conflicts=conflicts + copies,
+                failure.step,
+                failure.error,
+                failure.exit_code,
+                head_or_none(s.repo),
+                committed,
+                conflicts + failure.conflicts,
             )
         return record(s, prev, new)
 
@@ -498,7 +519,7 @@ def commit_all(s: Settings, message: str | None) -> bool:
 def push_with_retry(s: Settings, branch: str) -> list[str]:
     upstream = f"origin/{branch}"
     ahead = int(out(git(s.repo, "rev-list", "--count", f"{upstream}..HEAD", step=Step.PUSH)))
-    first = push(s.repo, branch, check=False) if ahead else None
+    first = push(s, branch, check=False) if ahead else None
     if not (first and first.returncode):
         return []
     fetch(s.repo)
@@ -506,9 +527,9 @@ def push_with_retry(s: Settings, branch: str) -> list[str]:
         raise SyncFailed(Step.PUSH, stderr_tail(first))
     copies = merge(s, upstream)
     try:
-        push(s.repo, branch, check=True)
+        push(s, branch, check=True)
     except SyncFailed as e:
-        raise SyncFailed(e.step, e.error, copies) from None
+        raise type(e)(e.step, e.error, copies) from None
     return copies
 
 
@@ -648,6 +669,8 @@ def lines_of(path: Path) -> list[str]:
 
 
 def blob_sha(data: bytes) -> str:
+    import hashlib
+
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
@@ -690,6 +713,9 @@ def publish(tmp: Path, data: bytes, targets: list[Path]) -> bool:
 
 
 def move_file(s: Settings, src: Path, dest: Path) -> None:
+    import shutil
+    import tempfile
+
     data = src.read_bytes()
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(prefix="rig-tmp-", dir=s.repo / ".git")
@@ -770,6 +796,8 @@ def install_link(path: Path, target: Path) -> None:
 
 
 def apply(s: Settings, a: Action) -> None:
+    import shutil
+
     path = Path(a.path)
     if a.kind in ("absorb", "conflict"):
         move_file(s, path, Path(a.detail))

@@ -1,33 +1,20 @@
 import argparse
-import json
-import os
 import sys
-from pathlib import Path
 
 import rig
-from rig.checkout import current_lane, lane_name, resolve_checkout
-from rig.command import Command, Ctx, Group, Result, check_owner, emit
-from rig.config import cache_root, docker_bin, load_config, private_dir, verify_root
-from rig.drive_commands import (
-    call,
+from rig.args import (
     call_args,
-    db,
     db_args,
-    logs,
+    info_args,
+    lane_name,
     logs_args,
-    publish,
     publish_args,
-    queues,
-    routes,
     routes_args,
-    run,
     run_args,
-    wait_settle,
+    up_args,
     wait_settle_args,
 )
-from rig.errors import RigError
-from rig.lanes import Lane
-from rig.run_commands import check, cleanup, doctor, info, info_args, up, up_args
+from rig.command import Command, Ctx, Group, check_owner, emit, load
 
 COMMANDS: dict[str, Command] = {
     c.name: c
@@ -38,7 +25,7 @@ COMMANDS: dict[str, Command] = {
             "Start the scratch services and the app, then wait until it is ready.",
             "rig up --mode real --run login",
             True,
-            up,
+            "rig.run_commands:up",
             up_args,
             owner_check=False,
         ),
@@ -48,7 +35,7 @@ COMMANDS: dict[str, Command] = {
             "Check that the running app answers its doctor probes.",
             "rig doctor",
             False,
-            doctor,
+            "rig.run_commands:doctor",
         ),
         Command(
             "cleanup",
@@ -56,7 +43,7 @@ COMMANDS: dict[str, Command] = {
             "Stop the app and the scratch services. Keep the evidence.",
             "rig cleanup",
             True,
-            cleanup,
+            "rig.run_commands:cleanup",
         ),
         Command(
             "check",
@@ -64,7 +51,7 @@ COMMANDS: dict[str, Command] = {
             "Validate rig.toml: keys, placeholders, local hosts, ports, compose and deps.",
             "rig check",
             False,
-            check,
+            "rig.run_commands:check",
             owner_check=False,
         ),
         Command(
@@ -73,7 +60,7 @@ COMMANDS: dict[str, Command] = {
             "Show the checkout, the run state, the ports and the evidence dir.",
             "rig info evidence",
             False,
-            info,
+            "rig.run_commands:info",
             info_args,
             owner_check=False,
         ),
@@ -83,7 +70,7 @@ COMMANDS: dict[str, Command] = {
             "List the HTTP routes from the OpenAPI document.",
             "rig routes --grep items",
             False,
-            routes,
+            "rig.drive_commands:routes",
             routes_args,
         ),
         Command(
@@ -92,7 +79,7 @@ COMMANDS: dict[str, Command] = {
             "Run SQL in the scratch database service. Reads and writes.",
             "rig db 'select 1' --proof seed",
             True,
-            db,
+            "rig.drive_commands:db",
             db_args,
         ),
         Command(
@@ -102,7 +89,7 @@ COMMANDS: dict[str, Command] = {
             "Secret-named headers are masked; bodies are stored in clear.",
             "rig call items POST /items '{\"name\": \"a\"}' -H 'X-Trace: 1'",
             True,
-            call,
+            "rig.drive_commands:call",
             call_args,
         ),
         Command(
@@ -111,7 +98,7 @@ COMMANDS: dict[str, Command] = {
             "Run a command in the lane env of the running run and record it as proof.",
             "rig run seed -- python3 manage.py seed",
             True,
-            run,
+            "rig.drive_commands:run",
             run_args,
         ),
         Command(
@@ -120,7 +107,7 @@ COMMANDS: dict[str, Command] = {
             "Publish one message to the scratch broker.",
             "rig publish payload.json --proof ev",
             True,
-            publish,
+            "rig.drive_commands:publish",
             publish_args,
         ),
         Command(
@@ -129,7 +116,7 @@ COMMANDS: dict[str, Command] = {
             "Wait until the watched queues are empty.",
             "rig wait-settle",
             False,
-            wait_settle,
+            "rig.drive_commands:wait_settle",
             wait_settle_args,
         ),
         Command(
@@ -138,7 +125,7 @@ COMMANDS: dict[str, Command] = {
             "Print the app log of the current run.",
             "rig logs --grep error",
             False,
-            logs,
+            "rig.drive_commands:logs",
             logs_args,
         ),
         Command(
@@ -147,7 +134,7 @@ COMMANDS: dict[str, Command] = {
             "List the broker queues and their message counts.",
             "rig queues",
             False,
-            queues,
+            "rig.drive_commands:queues",
         ),
     )
 }
@@ -164,6 +151,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=rig.__doc__,
         epilog=groups
         + "\n\nNotes:\n  thoughts     Link, sync and check the ~/thoughts notes repo."
+        + "\n  mem          Search and keep the notes of your agents."
         + "\n\nRun 'rig <command> --help' for the options and an example.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -194,12 +182,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str]) -> int:
-    if argv[:1] == ["thoughts"]:
-        from rig import thoughts
-
-        return thoughts.main(argv[1:])
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
     args = build_parser().parse_args(argv)
+    import json
+    import os
+    from pathlib import Path
+
+    from rig.checkout import current_lane, resolve_checkout
+    from rig.config import cache_root, docker_bin, load_config, private_dir, verify_root
+    from rig.errors import RigError
+    from rig.lanes import Lane
+
     try:
         checkout = resolve_checkout(Path.cwd(), os.environ.get("RIG_REPO"))
         config = load_config(verify_root() / checkout.repo)
@@ -208,7 +202,7 @@ def main(argv: list[str]) -> int:
             private_dir(cache_root() / checkout.repo)
         if args.lane is None and args.command.owner_check:
             check_owner(checkout, Lane(config.repo, lane), args.command.name)
-        result: Result = args.command.run(Ctx(checkout, config, args, lane))
+        result = load(args.command.run)(Ctx(checkout, config, args, lane))
         try:
             emit(result, args.json)
             sys.stdout.flush()
@@ -232,7 +226,3 @@ def main(argv: list[str]) -> int:
         )
         print(text, file=sys.stderr)
         return 1
-
-
-def cli() -> None:
-    sys.exit(main(sys.argv[1:]))

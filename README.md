@@ -46,13 +46,13 @@ rig needs Python 3.14 or newer, `git` 2.31 or newer and `lsof`, and it runs on m
 
 ```sh
 # pipx
-pipx install git+https://github.com/aightmunam/rig@v0.4.0
+pipx install git+https://github.com/aightmunam/rig@v0.5.0
 
 # Nix
-nix profile install github:aightmunam/rig/v0.4.0
+nix profile install github:aightmunam/rig/v0.5.0
 ```
 
-For Home Manager, add the flake input `rig.url = "github:aightmunam/rig/v0.4.0";`, then add `inputs.rig.packages.${system}.default` to `home.packages`.
+For Home Manager, add the flake input `rig.url = "github:aightmunam/rig/v0.5.0";`, then add `inputs.rig.packages.${system}.default` to `home.packages`.
 
 > [!NOTE]
 > `pkgs.rig` in nixpkgs is a different tool with the same name.
@@ -118,6 +118,7 @@ Run `rig <command> --help` for the options and an example of each command.
 | `rig wait-settle` | Wait until the watched queues are empty. |
 | `rig logs` | Print the app log of the current run. |
 | `rig thoughts` | Link, sync and check the `~/thoughts` notes repo. |
+| `rig mem` | Search, hook up and sync the notes of your agents. See [docs/mem.md](docs/mem.md). |
 
 `rig up`, `rig call`, `rig run`, `rig db`, `rig publish` and `rig cleanup` take `--dry-run`, which prints what would run and runs nothing.
 
@@ -163,6 +164,9 @@ See [docs/thoughts.md](docs/thoughts.md) for the commands, the links, the confli
 | `RIG_VERIFY_DIR` | `~/.agents/verify` | The dir of the per-repo `rig.toml` files. |
 | `RIG_CACHE_DIR` | `~/.cache/rig` | The dir of the run state, the logs and the evidence. |
 | `RIG_DOCKER` | `docker` | The Docker binary for compose commands. |
+
+Install the commit hook with `uvx pre-commit install --allow-missing-config`.
+Complexipy checks staged Python files in `src/` with the same limit as CI.
 
 ## Contributing
 

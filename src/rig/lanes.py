@@ -8,16 +8,8 @@ from pathlib import Path
 
 from rig.config import cache_root
 from rig.domain.app import AppShape
-from rig.domain.run import (
-    MAIN_LANE,
-    Failure,
-    Phase,
-    RunState,
-    ServerRun,
-    ToolRun,
-    WorkerRun,
-    for_lane,
-)
+from rig.domain.lane import MAIN_LANE
+from rig.domain.run import Failure, Phase, RunState, ServerRun, ToolRun, WorkerRun, for_lane
 from rig.errors import RigError, StateError
 from rig.process import APP_PID, SETUP_PID, alive, is_recorded, owns_port, recorded_process
 

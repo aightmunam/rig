@@ -1,7 +1,7 @@
 # rig agent guide
 
-rig is a personal dev toolbox in Python. `rig up` and the other run commands start and drive one scratch instance of an app. `rig thoughts` syncs the `~/thoughts` notes repo.
-Read [README.md](README.md) for the commands, lanes and install. Read [docs/thoughts.md](docs/thoughts.md) for `rig thoughts`.
+rig is a personal dev toolbox in Python. `rig up` and the other run commands start and drive one scratch instance of an app. `rig thoughts` syncs the `~/thoughts` notes repo. `rig mem` keeps the notes of your agents.
+Read [README.md](README.md) for the commands, lanes and install. Read [docs/thoughts.md](docs/thoughts.md) for `rig thoughts` and [docs/mem.md](docs/mem.md) for `rig mem`.
 
 ## Run the code of this checkout
 
@@ -29,8 +29,8 @@ Keep this isolation in each new test. A test must not touch `~/.agents/verify`, 
 ## Run ruff, mypy and complexipy
 
 1. Install the pinned versions once: `uv venv --python 3.14 && uv pip install --group dev`.
-2. Lint `src` and `tests`: `.venv/bin/ruff check .`. Add `--fix` to apply the safe fixes.
-3. Format `src` and `tests`: `.venv/bin/ruff format .`.
+2. Lint `src`, `tests` and `tools`: `.venv/bin/ruff check .`. Add `--fix` to apply the safe fixes.
+3. Format `src`, `tests` and `tools`: `.venv/bin/ruff format .`.
 4. Type-check `src` in strict mode: `.venv/bin/mypy`.
 5. Check the complexity of `src`: `.venv/bin/complexipy`.
 
@@ -53,10 +53,15 @@ When `complexipy` fails, make the function simpler:
 
 | Path | Contents |
 |---|---|
-| `src/rig/__init__.py`, `src/rig/__main__.py` | The entry points: the package docstring and `cli`, and `python3 -m rig`. |
-| `src/rig/thoughts.py` | `rig thoughts`. `main()` in `cli.py` loads it only for that command. |
-| `tests/test_rig.py` | Tests for the modules of `src/rig/` except `thoughts.py`. |
+| `src/rig/__init__.py` | The entry point: the package docstring and `cli`. |
+| `src/rig/thoughts.py` | `rig thoughts`. `cli()` in `__init__.py` loads it only for that command. |
+| `src/rig/mem/` | `rig mem`. `cli()` in `__init__.py` loads it only for that command. |
+| `tools/` | Scripts that a developer runs by hand: `mem_eval.py` measures the recall, and `mem_probe.py` proves that hook text reaches a model. `release.py` checks the version of a release tag and prints its notes, also in the release workflow. |
+| `CHANGELOG.md` | The release notes of each version. |
+| `tests/test_rig.py`, `tests/test_rig_start.py` | Tests for the modules of `src/rig/` except `thoughts.py`, `mem/` and the domain modules of `rig mem`. |
 | `tests/test_thoughts.py` | Tests for `src/rig/thoughts.py`. |
+| `tests/test_mem*.py` | Tests for `rig mem`, its domain modules and the `mem_*.py` scripts in `tools/`. |
+| `tests/test_release.py` | Tests for `tools/release.py`. |
 | `tests/parallel.py` | The test runner: one process for each CPU, one task for each test. |
 | `tests/fixtures/rig/` | The `demo` config, the `fake-docker` script and the `serve.py` test server. |
 | `docs/` | Long reference pages. The README links to each page. |
@@ -65,23 +70,51 @@ The modules of `src/rig/`, in import order:
 
 1. `errors.py`: `RigError`, `ConfigError`, `StartFailed`, `StateError`.
 2. `domain/app.py`: `Config`, `Step`, `Mode`, `Deps`, the probe types and `AppShape`.
-3. `domain/run.py`: `Phase`, `Failure`, `RunState` (`ServerRun`, `WorkerRun` or `ToolRun`), and `move` with the allowed phase moves.
-4. `domain/slots.py`: the ports and compose project of a slot, `Lease`, and `lease_slot`.
-5. `config.py`: the `rig.toml` parsers, `load_config`, `expand`, and the paths to the config and cache directories.
-6. `checkout.py`: `Checkout`, `resolve_checkout`, and the lane name of a checkout.
-7. `process.py`: ports, pids, process stop, spawn, pid records and `run_step`.
-8. `lanes.py`: `Lane`, the state file, the checks that a run is live, and the start lock.
-9. `context.py`: placeholders, the app env, the compose argv and env, and the mode.
-10. `validate.py`: `check_config` and the template, URL, slot, compose and deps checks.
-11. `probes.py`: the call headers and the ready and doctor probes.
-12. `teardown.py`: `teardown_plan`, `tear_down`, `recover` and the evidence dir.
-13. `command.py`: `Result`, `emit`, `Group`, `Ctx`, `Command`, and the owner and run checks.
-14. `run_commands.py`: `check`, `up`, `doctor`, `cleanup` and `info`.
-15. `drive_commands.py`: `db`, `call`, `run`, `routes`, `publish`, `queues`, `wait-settle` and `logs`.
-16. `cli.py`: `COMMANDS`, `build_parser`, `main` and `cli`.
+3. `domain/lane.py`: `MAIN_LANE`, the lane of the main checkout.
+4. `domain/run.py`: `Phase`, `Failure`, `RunState` (`ServerRun`, `WorkerRun` or `ToolRun`), and `move` with the allowed phase moves.
+5. `domain/slots.py`: the ports and compose project of a slot, `Lease`, and `lease_slot`.
+6. `domain/notes.py`: `Note`, `Scope`, the project names, and the parse of a note.
+7. `domain/access.py`: `Folders`, `Folder`, the strictest scope of a note across folders, and `ACCESS` for each folder type.
+8. `domain/recall.py`: the words of a prompt that find a note, the order and cutoff of the notes, and the text that shows the notes.
+9. `domain/index.py`: index links, the parts of each line to keep, and references to deleted notes.
+10. `domain/guard.py`: the words of a tool call that can name a path, `RealRoots` with the rule which path is private, and the answer `Denied` or `Allowed`.
+11. `domain/link.py`: `Move` (`SharedMove` or `PrivateMove`), `Dropped` (what a run took out of the index files), and the result `Linked`.
+12. `domain/sync.py`: the rule which paths of ~/memory a push may carry.
+13. `args.py`: the arguments of each command, and the checks of a lane name and a run name.
+14. `config.py`: the `rig.toml` parsers, `load_config`, `expand`, and the paths to the config and cache directories.
+15. `checkout.py`: `Checkout`, `resolve_checkout`, and the lane name of a checkout.
+16. `process.py`: ports, pids, process stop, spawn, pid records and `run_step`.
+17. `lanes.py`: `Lane`, the state file, the checks that a run is live, and the start lock.
+18. `context.py`: placeholders, the app env, the compose argv and env, and the mode.
+19. `validate.py`: `check_config` and the template, URL, slot, compose and deps checks.
+20. `probes.py`: the call headers and the ready and doctor probes.
+21. `teardown.py`: `teardown_plan`, `tear_down`, `recover` and the evidence dir.
+22. `command.py`: `Result`, `emit`, `Group`, `Ctx`, `Command`, and the owner and run checks.
+23. `run_commands.py`: `check`, `up`, `doctor`, `cleanup` and `info`.
+24. `drive_commands.py`: `db`, `call`, `run`, `routes`, `publish`, `queues`, `wait-settle` and `logs`.
+25. `cli.py`: `COMMANDS`, `build_parser` and `main`.
 
 A module imports only from modules earlier in this list.
 The modules of `domain/` hold rules only. They do no I/O: no files, processes, sockets, clock or environment. A test checks their imports.
+The domain modules of `rig mem` (6 to 12) import nothing from the domain modules of a run (2 to 5).
+
+The modules of `src/rig/mem/`, in import order:
+
+1. `state.py`: the session data and the logs of the hooks, and the text of `status`.
+2. `notes.py`: the files of the notes, their scope, and the move of a note.
+3. `recall.py`: the notes that fit a prompt.
+4. `access.py`: the file of the folder list, and the kind of a folder.
+5. `cli.py`: the parser and the commands of `rig mem`.
+6. `guard.py`: the check of a tool call.
+7. `link.py`: `link` and `unlink`.
+8. `install.py`: `install` and `uninstall`.
+9. `sync.py`: the paths of a push, and `sync`. It uses `rig.thoughts`.
+10. `hooks.py`: the answers to the hooks.
+
+An import at the top of a module takes only from modules earlier in this list.
+`cli.py` loads modules per command. `state.py` loads modules for `status` on demand.
+`notes.py` loads `domain/index.py` when it reads an index.
+Each handler in `hooks.py` loads only the modules for its event. A test checks which modules each hook loads.
 
 The config of each repo is `~/.agents/verify/<repo>/rig.toml`, outside this repo.
 
@@ -116,30 +149,49 @@ rig uses `MAJOR.MINOR.PATCH`. While the major version is `0`:
 
 ### Release steps
 
+A pushed `v*` tag publishes the release: `.github/workflows/release.yml` runs the suite on the tagged commit, builds the files and creates the GitHub release.
+
 1. Run the full suite on the release tree. It must print `OK`.
 2. Set the same version in `flake.nix` (`version`), `pyproject.toml` (`version`) and the 3 install lines of `README.md` (`vX.Y.Z`).
-3. Commit with the subject `Release X.Y.Z`.
-4. Tag the commit `vX.Y.Z`, then push `main` and the tag. Get the user's OK before the push to `main`.
-5. Wait for the `test` workflow on the release commit to pass.
-6. Run `nix build "git+ssh://git@github.com/aightmunam/rig?ref=refs/tags/vX.Y.Z"`, then run `result/bin/rig --help`.
-7. Write the release notes (see below) in a file outside the repo.
-8. Run `gh release create vX.Y.Z --title X.Y.Z --notes-file <notes> --verify-tag`.
-9. Update each downstream pin, for example a home-manager flake input, to the new tag.
+3. Add the `CHANGELOG.md` entry of the version, with the date of the release (see below).
+4. Run `python3 tools/release.py check vX.Y.Z`. It must print `ok vX.Y.Z`. Then run `nix build` and `result/bin/rig mem --help`: the release workflow does not test the nix build.
+5. Commit with the subject `Release X.Y.Z`.
+6. Merge to `main`. Get the user's OK before the push to `main`.
+7. Make an annotated tag on the release commit on `main`: `git tag -a vX.Y.Z -m X.Y.Z <commit>`.
+8. Push the tag: `git push origin vX.Y.Z`. This publishes the release, so get the user's OK for it.
+9. Wait for the `release` workflow to pass.
+10. In a new empty dir, run `gh release download vX.Y.Z -R aightmunam/rig`, then `shasum -a 256 -c SHA256SUMS`.
+11. Install the downloaded wheel in a clean Python 3.14 venv, then run `rig --help` and `rig mem --help` with the `rig` of that venv.
+12. Run `nix build "git+ssh://git@github.com/aightmunam/rig?ref=refs/tags/vX.Y.Z"`, then run `result/bin/rig --help`.
+13. Update each downstream pin, for example a home-manager flake input, to the new tag.
+
+### When the release workflow fails
+
+The workflow publishes no release when the suite, the check or the build fails. Read the log with `gh run view <run> --log-failed`.
+
+- For a failure that the tagged commit did not cause, such as a network error, run `gh run rerun <run> --failed`.
+- For a failure in the tagged commit, fix it on `main`. Then, with the user's OK, delete the tag (`git tag -d vX.Y.Z` and `git push origin :refs/tags/vX.Y.Z`) and do steps 6 to 9 again. A rerun of a run of the old tag stops in the `publish` job, because the tag is now on another commit.
+- When the `publish` job failed, run `gh release view vX.Y.Z` first. With the user's OK, delete a draft or a release with missing files (`gh release delete vX.Y.Z`), then rerun the failed job.
+
+Do not move or delete the tag of a release that users can download. Release a new `PATCH` version.
 
 ### Write the release notes
 
+The notes of a release are its entry in `CHANGELOG.md`. The newest entry comes first. The workflow publishes the text below the heading.
+
+- Write the heading as `## X.Y.Z - YYYY-MM-DD`.
 - Start with one sentence that says what the release lets a user do.
 - Use these sections, in this order. Leave out a section that is empty.
-  - `## Added`: new commands, flags, config keys, probe kinds and app shapes.
-  - `## Changed`: a change to a behavior that the last release had.
-  - `## Fixed`: a bug of the last release that this release fixes.
-  - `## Compatibility`: say if a config or the run state of the last release still works. Give the steps to move to the new release when it does not.
+  - `### Added`: new commands, flags, config keys, probe kinds and app shapes.
+  - `### Changed`: a change to a behavior that the last release had.
+  - `### Fixed`: a bug of the last release that this release fixes.
+  - `### Compatibility`: say if a config or the run state of the last release still works. Give the steps to move to the new release when it does not.
 - Write one line for each change. Name the command, the flag or the config key in backticks.
 - List only what a user sees. Leave out refactors, tests and changes to `AGENTS.md`.
 - Put a feature that is new in this release under `Added`, also its details. Do not put it under `Changed`.
-- Read `git log vPREV..vX.Y.Z` to find each change. Check each line against the code or the docs of the tag before you publish.
+- Read `git log vPREV..HEAD` to find each change. Check each line against the code or the docs before you commit.
 - Link a docs page at the tag, for example `https://github.com/aightmunam/rig/blob/vX.Y.Z/docs/config.md`, not at `main`.
-- To fix the notes after you publish, run `gh release edit vX.Y.Z --notes-file <notes>`.
+- To fix the notes after the release, edit `CHANGELOG.md` on `main`, save the output of `python3 tools/release.py notes vX.Y.Z` to a file outside the repo, and run `gh release edit vX.Y.Z --notes-file <file>`.
 
 ## Write commits
 

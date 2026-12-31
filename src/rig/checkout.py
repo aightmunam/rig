@@ -4,7 +4,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from rig.domain.run import MAIN_LANE
+from rig.args import lane_name
+from rig.domain.lane import MAIN_LANE
 from rig.errors import RigError
 
 
@@ -98,20 +99,6 @@ def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
         main=git_dir.resolve() == common.resolve(),
         worktree_id=git_dir.name if git_dir.parent.name == "worktrees" else None,
     )
-
-
-def lane_name(name: str) -> str:
-    if not name or "/" in name or name.startswith("."):
-        raise argparse.ArgumentTypeError(f"{name!r} must be one dir name, and not start with a dot")
-    return name
-
-
-def run_name(name: str) -> str:
-    if name in ("latest", "latest.tmp"):
-        raise argparse.ArgumentTypeError(
-            f"{name!r} names the link to the last evidence dir, so pick another name"
-        )
-    return lane_name(name)
 
 
 def current_lane(checkout: Checkout, flag: str | None) -> str:
