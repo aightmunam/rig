@@ -59,7 +59,8 @@ The link in the line is the path from the folder of that `MEMORY.md`, for exampl
 ## Index lines
 
 When `scope` or `link` moves a note to the other side, it takes the note out of each `MEMORY.md` that the note leaves.
-These stay as they are, with no message: a `MEMORY.md` below an `exclude` path, a `MEMORY.md` that is a link to a private file, and a private `MEMORY.md` when you run `link`, or `scope` in a folder that does not see private notes.
+These stay as they are, with no message: a `MEMORY.md` below an `exclude` path, a private `MEMORY.md` that is a link to any file, and a private `MEMORY.md` when you run `link`, or `scope` in a folder that does not see private notes.
+A `MEMORY.md` that is a link to a private file is private.
 A line that links only this note goes.
 A line that also links other notes, such as `- Trees: [oak](oak.md) needs sun; [elm](elm.md)`, keeps them when all of these are true:
 
