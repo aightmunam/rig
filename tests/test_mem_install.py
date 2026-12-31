@@ -48,6 +48,9 @@ class InstallCase(MemCase):
         self.rig("exit 0")
 
     def rig(self, body):
+        """Put a rig with this shell body in the profile, or remove it when body is None."""
+        if body is None:
+            return (self.home / ".nix-profile/bin/rig").unlink()
         path = self.write(".nix-profile/bin/rig", f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
         return path
@@ -221,10 +224,7 @@ class FailureTest(InstallCase):
     def test_rig_without_mem_is_refused(self):
         for name, body in (("old", "exit 2"), ("missing", None)):
             with self.subTest(name):
-                if body is None:
-                    (self.home / ".nix-profile/bin/rig").unlink()
-                else:
-                    self.rig(body)
+                self.rig(body)
                 r = self.run_install("install", code=2)
                 self.assertIn("fix:", r.stderr)
                 self.assertEqual([self.config(cli) for cli in FILES], [None, None, None])
@@ -377,10 +377,7 @@ class CommandTest(InstallCase):
     def test_hook_command_exits_0_with_an_old_rig(self):
         self.run_install("install")
         for name, body in (("old", "exit 2"), ("missing", None)):
-            if body is None:
-                (self.home / ".nix-profile/bin/rig").unlink()
-            else:
-                self.rig(body)
+            self.rig(body)
             for cli, events in WORDS.items():
                 for event in events:
                     with self.subTest((name, cli, event)):
