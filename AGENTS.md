@@ -11,7 +11,7 @@ The `verify` skill (`.claude/skills/verify`, a link to `~/.agents/verify/rig`) d
 
 ## Run the tests
 
-1. Run the full suite in parallel: `python3 -m tests.parallel`. Add `-j N` to set the number of processes, and `--slowest N` to list the slowest tests.
+1. Run the full suite in parallel: `python3 -m tests.parallel`. Add `-j N` to set the number of processes.
 2. Run one file: `python3 -m tests.parallel tests.test_rig`. `python3 -m unittest` also works, and runs one test at a time.
 3. To test a nix build, run `nix build`, then set `RIG_BIN=$PWD/result/bin/rig` before step 1.
 
