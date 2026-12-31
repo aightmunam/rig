@@ -3652,16 +3652,9 @@ settle_timeout = 1
         tree = self.queue_checkout()
         for first_busy in (False, True):
             with self.subTest(first_busy=first_busy):
-                counter = self.tmp / "blocked-polls.txt"
-                counter.unlink(missing_ok=True)
-                self.queue_docker.write_text(
-                    "#!/usr/bin/env python3\nimport time\nfrom pathlib import Path\n"
-                    f"counter = Path({str(counter)!r})\n"
-                    "n = int(counter.read_text()) if counter.exists() else 0\n"
-                    "counter.write_text(str(n + 1))\n"
-                    f"if not ({first_busy!r} and n == 0):\n    time.sleep(30)\n"
-                    'print("q\\t1\\t0\\t1")\n'
-                )
+                polled = self.tmp / f"polled-{first_busy}"
+                first = f"mkdir '{polled}' && echo 'q\t1\t0\t1' && exit\n" if first_busy else ""
+                self.script("queue-docker", first + "exec sleep 30")
                 start = time.monotonic()
                 r = run_rig("wait-settle", "--timeout", "0.75", cwd=tree, env=self.env)
                 self.assertLess(time.monotonic() - start, HANG_LIMIT, r.stdout + r.stderr)
