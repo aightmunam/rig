@@ -37,11 +37,17 @@ def recover(cfg: Config, lane: Lane, state: RunState) -> None:
     }
     print(f"previous run: recovering {why[state.phase]}", file=sys.stderr)
     kept = Path(state.evidence) / "run"
-    shutil.copytree(
-        lane.run_dir, kept, dirs_exist_ok=True, ignore=shutil.ignore_patterns("state.json*")
-    )
+    shutil.copytree(lane.run_dir, kept, dirs_exist_ok=True, ignore=not_kept)
     tear_down(cfg, lane, state)
     print(f"previous run: logs kept at {kept}", file=sys.stderr)
+
+
+def not_kept(folder: str, names: list[str]) -> set[str]:
+    """The state files, and what copytree cannot copy: a socket, a pipe or a dangling link."""
+    paths = [Path(folder, name) for name in names]
+    return {
+        p.name for p in paths if p.name.startswith("state.json") or not (p.is_file() or p.is_dir())
+    }
 
 
 def evidence_kept(lane: Lane, state: RunState | None) -> Path:

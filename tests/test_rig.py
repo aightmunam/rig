@@ -2193,9 +2193,17 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     def test_up_recovers_a_run_whose_app_died(self):
         tree = self.run_checkout()
         self.write_state_file("UP", 99999)
+        run_dir = self.state_file.parent
+        os.mkfifo(run_dir / "app.pipe")
+        (run_dir / "dangling").symlink_to("gone")
+        (run_dir / "sub").mkdir()
+        (run_dir / "sub" / "x.log").write_text("x")
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(self.state_file.read_text())["phase"], "UP")
+        kept = self.tmp / "cache" / "demo" / "evidence" / "r1" / "run"
+        self.assertEqual([p.name for p in kept.iterdir()], ["sub"])
+        self.assertEqual((kept / "sub" / "x.log").read_text(), "x")
 
     def test_up_without_ready_waits_for_the_app_port(self):
         tree = self.run_checkout(
