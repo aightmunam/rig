@@ -243,8 +243,7 @@ class RigTest(unittest.TestCase):
 
     def worker_up(self, text: str = WORKER) -> tuple[Path, int]:
         tree = self.worker_checkout(text)
-        r = run_rig("up", cwd=tree, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.up_ok(tree)
         pid = int(run_rig("info", "pid", cwd=tree, env=self.env).stdout)
         self.addCleanup(kill_quietly, pid)
         return tree, pid
@@ -399,8 +398,7 @@ class RigTest(unittest.TestCase):
         tree = self.worker_checkout(
             self.TOOL + 'doctor = [{ name = "d", host_cmd = ["echo", "no"], contains = "yes" }]\n'
         )
-        r = run_rig("up", cwd=tree, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.up_ok(tree)
         r = run_rig("doctor", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("doctor probes failed: {'d': 'no\\n'}", r.stderr)
@@ -419,8 +417,7 @@ class RigTest(unittest.TestCase):
 
     def rig_run_up(self) -> Path:
         tree = self.worker_checkout(self.RUN_TOOL)
-        r = run_rig("up", cwd=tree, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.up_r1(tree)
         return tree
 
     def test_rig_run_env_placeholders_cwd_and_errors(self):
@@ -460,9 +457,7 @@ class RigTest(unittest.TestCase):
             env=self.env,
         )
         self.assertEqual((r.returncode, r.stdout), (3, "out\n"), r.stderr)
-        proof = (
-            Path(run_rig("info", "evidence", cwd=tree, env=self.env).stdout.strip()) / "seed.txt"
-        ).read_text()
+        proof = self.proof("seed")
         self.assertEqual(
             proof.count("""--- run: python3 -c 'import sys; print('"'"'out'"'"'); sys.exit(3)'"""),
             1,
@@ -502,9 +497,7 @@ class RigTest(unittest.TestCase):
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout, "\ufffdok\n")
-        proof = (
-            Path(run_rig("info", "evidence", cwd=tree, env=self.env).stdout.strip()) / "b.txt"
-        ).read_text()
+        proof = self.proof("b")
         self.assertIn("\ufffdok\nEXIT: 0\n", proof)
 
     def test_rig_run_proof_puts_the_exit_on_its_own_line(self):
@@ -522,9 +515,7 @@ class RigTest(unittest.TestCase):
         tree = self.rig_run_up()
         r = run_rig("run", "s", "--", "sh", "-c", "kill -TERM $$", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 143, r.stdout + r.stderr)
-        proof = (
-            Path(run_rig("info", "evidence", cwd=tree, env=self.env).stdout.strip()) / "s.txt"
-        ).read_text()
+        proof = self.proof("s")
         self.assertIn("EXIT: 143\n", proof)
 
     def test_rig_run_timeout_stops_group(self):
@@ -548,9 +539,7 @@ class RigTest(unittest.TestCase):
         self.addCleanup(kill_quietly, child)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("error: run timed out after 1 s", r.stderr)
-        proof = (
-            Path(run_rig("info", "evidence", cwd=tree, env=self.env).stdout.strip()) / "t.txt"
-        ).read_text()
+        proof = self.proof("t")
         self.assertIn("TIMEOUT after 1 s", proof)
         deadline = time.monotonic() + 12
         while process.alive(child) and time.monotonic() < deadline:
@@ -581,9 +570,7 @@ class RigTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout, "done\n")
         self.assertLess(elapsed, HANG_LIMIT)
-        proof = (
-            Path(run_rig("info", "evidence", cwd=tree, env=self.env).stdout.strip()) / "bg.txt"
-        ).read_text()
+        proof = self.proof("bg")
         self.assertIn("done\nEXIT: 0\n", proof)
         self.assertFalse(process.alive(child))
 
@@ -617,9 +604,7 @@ class RigTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("Traceback", r.stderr)
         self.assertLess(elapsed, HANG_LIMIT)
-        proof = (
-            Path(run_rig("info", "evidence", cwd=tree, env=self.env).stdout.strip()) / "t.txt"
-        ).read_text()
+        proof = self.proof("t")
         self.assertIn(
             "<output held open by a process outside the run's process group>\nEXIT: 0\n", proof
         )
@@ -659,8 +644,7 @@ class RigTest(unittest.TestCase):
 
     def test_host_cmd_probe_gets_app_env(self):
         tree = self.worker_checkout(self.HOST_CMD)
-        r = run_rig("up", cwd=tree, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.up_ok(tree)
 
     def test_check_host_cmd_needs_no_compose(self):
         tree = self.worker_checkout(self.HOST_CMD)
@@ -1213,8 +1197,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_evidence_latest_is_per_lane(self):
         lane_a = self.make_worktree(self.run_checkout(), "lane-a")
-        r = run_rig("up", "--run", "r1", cwd=lane_a, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.up_r1(lane_a)
         evidence = self.tmp / "cache" / "demo" / "lanes" / "lane-a" / "evidence"
         self.assertEqual((evidence / "latest").resolve(), (evidence / "r1").resolve())
         self.assertFalse((self.tmp / "cache" / "demo" / "evidence" / "latest").exists())
@@ -1223,8 +1206,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         lane_a = self.make_worktree(
             self.run_checkout('env = { PYTHONUNBUFFERED = "1" }\n'), "lane-a"
         )
-        r = run_rig("up", cwd=lane_a, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.up_ok(lane_a)
         self.assertTrue(
             (self.tmp / "cache" / "demo" / "lanes" / "lane-a" / "run" / "app.log").is_file()
         )
@@ -1831,8 +1813,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("lane main is busy", r.stderr)
         self.assertIn("fix: wait for it to finish, then rig up", r.stderr)
         cleanup.wait(timeout=30)
-        r = run_rig("up", cwd=tree, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.up_ok(tree)
 
     def test_up_does_not_reclaim_starting_lane(self):
         _, lane_b = self.two_lanes("max_runs = 1\n")
@@ -2214,8 +2195,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             'venv = ".venv"\n'
             'deps = { check = ["test", "-d", ".venv"], sync = ["mkdir", ".venv"] }\n'
         )
-        r = run_rig("up", cwd=tree, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.up_ok(tree)
         self.assertTrue((tree / ".venv").is_dir())
         self.assertEqual(json.loads(self.state_file.read_text())["phase"], "UP")
 
@@ -2269,8 +2249,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         (run_dir / "dangling").symlink_to("gone")
         (run_dir / "sub").mkdir()
         (run_dir / "sub" / "x.log").write_text("x")
-        r = run_rig("up", cwd=tree, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.up_ok(tree)
         self.assertEqual(json.loads(self.state_file.read_text())["phase"], "UP")
         kept = self.tmp / "cache" / "demo" / "evidence" / "r1" / "run"
         self.assertEqual([p.name for p in kept.iterdir()], ["sub"])
@@ -2285,8 +2264,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                 self.SERVE_CMD: app,
             }
         )
-        r = run_rig("up", cwd=tree, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.up_ok(tree)
         self.assertEqual(json.loads(self.state_file.read_text())["phase"], "UP")
 
     def test_not_ready_error_shows_the_last_probe_body(self):
@@ -2669,9 +2647,8 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         for sql in ("insert into t values (1)", "select count(*) from t"):
             r = run_rig("db", "--proof", "seed", sql, cwd=tree, env=self.env)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        proof = self.tmp / "cache" / "demo" / "evidence" / "r1" / "seed.txt"
         self.assertEqual(
-            [line for line in proof.read_text().splitlines() if line.startswith("--- ")],
+            [line for line in self.proof("seed").splitlines() if line.startswith("--- ")],
             ["--- sql: insert into t values (1)", "--- sql: select count(*) from t"],
         )
 
@@ -3193,8 +3170,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         tree = self.recording_checkout(
             'call = { header_cmd = ["python3", "-c", "print(\'X-Test: 1\')"] }\n'
         )
-        r = run_rig("up", "--run", "r1", cwd=tree, env=self.env)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.up_r1(tree)
         headers = self.tmp / "cache" / "demo" / "evidence" / "r1" / "headers.txt"
         self.assertIn("X-Test: 1", headers.read_text())
         headers.write_text("")
