@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import socketserver
 import stat
@@ -584,6 +585,33 @@ class RigTest(unittest.TestCase):
         self.assertIn(
             "<output held open by a process outside the run's process group>\nEXIT: 0\n", proof
         )
+
+    def test_rig_run_interrupt_ends_with_an_escaped_output_holder(self):
+        tree = self.rig_run_up()
+        pid_file = self.state_file.parent / "esc.pid"
+        escape = (
+            'import os,time; os.setsid(); open("esc.pid","w").write(str(os.getpid())); '
+            "time.sleep(60)"
+        )
+        argv = ["run", "t", "--cwd", "{run}", "--", "sh", "-c", f"python3 -c '{escape}' & sleep 60"]
+        rig = subprocess.Popen(
+            [*rig_cmd(), *argv],
+            cwd=tree,
+            env=rig_env(self.env),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(kill_quietly, rig.pid)
+        deadline = time.monotonic() + 10
+        while not pid_file.is_file() or not pid_file.read_text():
+            self.assertLess(time.monotonic(), deadline, "the escaped child did not start")
+            time.sleep(0.1)
+        self.addCleanup(kill_quietly, int(pid_file.read_text()))
+        rig.send_signal(signal.SIGINT)
+        try:
+            rig.wait(timeout=HANG_LIMIT)
+        except subprocess.TimeoutExpired:
+            self.fail("rig run did not end after an interrupt")
 
     HOST_CMD = (
         TOOL + 'env = { GREETING = "hi-{port.db}" }\n'

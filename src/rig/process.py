@@ -133,18 +133,12 @@ def stop_group(pid: int) -> None:
         stop(pid, group=True)
 
 
-def stop_reaping(proc: subprocess.Popen[str]) -> str:
+def stop_reaping(proc: subprocess.Popen[str]) -> None:
+    """Stop the group of proc and reap proc. The group is gone only after the reap."""
     stopper = threading.Thread(target=stop_group, args=(proc.pid,))
     stopper.start()
     proc.wait()
     stopper.join()
-    try:
-        output: str = proc.communicate(timeout=DRAIN_WAIT)[0]
-    except subprocess.TimeoutExpired:
-        if proc.stdout is not None:
-            proc.stdout.close()
-        return HELD_OPEN
-    return output
 
 
 def wait_group(proc: subprocess.Popen[str], timeout: float) -> tuple[str, bool]:
@@ -161,13 +155,8 @@ def wait_group(proc: subprocess.Popen[str], timeout: float) -> tuple[str, bool]:
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
-    except KeyboardInterrupt:
+    finally:
         stop_reaping(proc)
-        raise
-    stopper = threading.Thread(target=stop_group, args=(proc.pid,))
-    stopper.start()
-    proc.wait()
-    stopper.join()
     reader.join(DRAIN_WAIT)
     output = "".join(chunks)
     return (output + HELD_OPEN if reader.is_alive() else output), timed_out
