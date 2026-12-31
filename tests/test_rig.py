@@ -2509,6 +2509,46 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                 self.assertIn("fix: check the app with rig doctor", r.stderr)
                 self.assertNotIn("Traceback", r.stderr)
 
+    def answering_run(self, answers: dict[str, tuple[int, list[tuple[str, str]]]]) -> Path:
+        """A demo checkout whose run is a server that gives one answer for each path."""
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                status, headers = answers[self.path]
+                self.send_response(status)
+                for header in headers:
+                    self.send_header(*header)
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *args):
+                pass
+
+        tree = self.demo_checkout()
+        server = QuickHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.write_state_file("UP", None, port=server.server_port)
+        return tree
+
+    def test_call_follows_only_a_local_redirect(self):
+        tree = self.answering_run(
+            {
+                "/": (200, []),
+                "/local": (302, [("Location", "/")]),
+                "/remote": (302, [("Location", "http://verify.invalid/x")]),
+            }
+        )
+        r = run_rig("call", "p", "GET", "/local", cwd=tree, env=self.env)
+        self.assertEqual((r.returncode, r.stdout), (0, "ok\n"), r.stderr)
+        r = run_rig("call", "p", "GET", "/remote", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("redirects to http://verify.invalid/x, which is not local", r.stderr)
+        self.assertIn("\nfix: make the app redirect to 127.0.0.1 or localhost", r.stderr)
+
     def test_call_appends_to_existing_proof(self):
         tree = self.run_checkout()
         self.up_r1(tree)
