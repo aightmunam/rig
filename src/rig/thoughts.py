@@ -751,7 +751,9 @@ def apply(a: Action) -> None:
         if path.is_symlink():
             path.unlink()
         elif path.is_dir():
-            shutil.rmtree(path)
+            # rmdir fails on a note that was saved after the plan, and init can run again.
+            for folder, _, _ in path.walk(top_down=False):
+                folder.rmdir()
         path.symlink_to(a.detail)
     elif a.kind == "remove":
         if path.is_dir() and not path.is_symlink():

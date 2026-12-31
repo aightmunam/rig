@@ -1,5 +1,6 @@
 """Tests for rig thoughts."""
 
+import contextlib
 import fcntl
 import json
 import os
@@ -719,6 +720,35 @@ class ThoughtsTest(unittest.TestCase):
             [("a.md", "a\n"), ("b.md", "b\n")],
         )
         self.assertEqual(os.readlink(code / "thoughts/shared"), str(central))
+
+    def test_init_keeps_note_that_is_saved_after_the_plan(self):
+        code = self.checkout()
+        self.write(code / "thoughts/shared/old/a.md", "a\n")
+        late = code / "thoughts/shared/old/late.md"
+        central = self.tmp / "thoughts"
+        central.mkdir()
+        git(central, "init", "-q")
+        settings = thoughts.settings_from_env({**self.env, "RIG_THOUGHTS_REPO": str(central)})
+        plan = thoughts.plan_init
+
+        def plan_then_save(*args):
+            actions = plan(*args)
+            self.write(late, "late\n")
+            return actions
+
+        with (
+            unittest.mock.patch.object(thoughts, "plan_init", plan_then_save),
+            contextlib.suppress(OSError),
+        ):
+            thoughts.init(settings, code, False)
+        self.assertTrue(late.exists() and late.read_text() == "late\n")
+        self.init(code)
+        shared = central / "repos/code/shared"
+        self.assertEqual(
+            {p.name: p.read_text() for p in (shared / "old").iterdir()},
+            {"a.md": "a\n", "late.md": "late\n"},
+        )
+        self.assertEqual(os.readlink(code / "thoughts/shared"), str(shared))
 
     def test_init_keeps_loose_and_shared_file_of_same_name(self):
         code = self.checkout()
