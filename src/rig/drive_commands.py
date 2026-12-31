@@ -132,8 +132,9 @@ def run(ctx: Ctx) -> Result:
         )
     except OSError as e:
         raise RigError(
-            f"run: {argv[0]} could not start: {e.strerror}",
-            "check the command path, or rig run --dry-run <proof> -- <command> to see the command",
+            f"run: {argv[0]} could not start: {e.strerror}: {e.filename}",
+            "check the command path and --cwd, "
+            "or rig run --dry-run <proof> -- <command> to see the command",
         ) from e
     head = f"--- run: {shlex.join(argv)} (cwd {cwd})\n"
     output, timed_out = wait_group(proc, args.timeout)

@@ -414,6 +414,10 @@ class RigTest(unittest.TestCase):
                 self.assertEqual((r.returncode, r.stdout), (0, stdout), r.stderr)
         for args, error in (
             (("--", "/nonexistent/x"), "error: run: /nonexistent/x could not start"),
+            (
+                ("--cwd", "/nonexistent/d", "--", "true"),
+                "No such file or directory: /nonexistent/d",
+            ),
             (("--timeout", "0", "--", "true"), "error: run --timeout must be more than 0"),
         ):
             with self.subTest(args=args):
