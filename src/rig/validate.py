@@ -238,7 +238,9 @@ def deps_problems(cfg: Config, checkout: Checkout, lane: Lane) -> list[str]:
     step = cfg.deps.check
     argv, cwd = [expand(t, ctx) for t in step.cmd], expand(step.cwd, ctx)
     try:
-        r = subprocess.run(argv, check=False, cwd=cwd, capture_output=True, text=True)
+        r = subprocess.run(
+            argv, check=False, cwd=cwd, capture_output=True, text=True, errors="replace"
+        )
     except OSError as e:
         return [f"deps.check: {shlex.join(argv)} did not start: {e}"]
     if r.returncode == 0:

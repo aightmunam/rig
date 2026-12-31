@@ -2163,6 +2163,13 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("deps.check", r.stderr)
         self.assertIn("{venv}", r.stderr)
 
+    def test_check_reads_deps_output_that_is_not_utf8(self):
+        tree = self.run_checkout(
+            """deps = { check = ["sh", "-c", "printf '\\\\377'"], sync = ["true"] }\n"""
+        )
+        r = run_rig("check", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_up_recovers_a_run_whose_app_died(self):
         tree = self.run_checkout()
         self.write_state_file("UP", 99999)
