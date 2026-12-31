@@ -32,10 +32,6 @@ def session() -> tuple[Path, Folders, Access]:
     return home, folders, ACCESS[kind]
 
 
-def shown(path: Path | str, home: Path | str) -> str:
-    return str(path).replace(str(home), "~", 1)
-
-
 def label(scope: Scope, access: Access) -> str:
     return "" if scope in access.recall else f" [{scope.value}]"
 
@@ -80,7 +76,7 @@ def search(args: argparse.Namespace) -> int:
     import re
 
     from rig.errors import RigError
-    from rig.mem.notes import best_paths, load_notes, read_text
+    from rig.mem.notes import best_paths, load_notes, read_text, shown
     from rig.mem.state import log_event
 
     query = " ".join(args.words)
@@ -144,7 +140,7 @@ def check(args: argparse.Namespace) -> int:
     from pathlib import Path
 
     from rig.domain.notes import Scope
-    from rig.mem.notes import index_links, load_notes, location, read_text, scope_of
+    from rig.mem.notes import index_links, load_notes, location, read_text, scope_of, shown
 
     home, folders, access = session()
     for note in sorted(load_notes(home, folders), key=lambda n: n.path):

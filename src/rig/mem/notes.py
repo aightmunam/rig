@@ -59,6 +59,10 @@ def shared_note(place: str, home: Path, folders: Folders) -> bool:
     return bool(project) and shared_project(project, folders)
 
 
+def shown(path: Path | str, home: Path | str) -> str:
+    return str(path).replace(str(home), "~", 1)
+
+
 def scope_by(
     path: Path,
     home: Path,
@@ -301,17 +305,18 @@ def unlisted(index: Path, names: Iterable[str]) -> list[str]:
     return [name for name in names if name not in linked]
 
 
-def printable(index: Path, home: Path) -> str:
-    return str(index).replace(str(home), "~", 1).encode(errors="replace").decode()
+def printable(text: str) -> str:
+    """The text with "?" for each byte of a file name that is not UTF-8."""
+    return text.encode(errors="replace").decode()
 
 
 def lost_lines(dropped: Dropped, home: Path) -> Iterator[str]:
     """Yield what to tell the user about each index that lost the line of a note that stays."""
     for index, others in dropped.lost.items():
         if names := unlisted(index, others):
-            listed = ", ".join(names).encode(errors="replace").decode()
+            listed = printable(", ".join(names))
             yield (
-                f"{printable(index, home)}: removed a line that also linked "
+                f"{printable(shown(index, home))}: removed a line that also linked "
                 f"{listed}. Add a line for each of them again"
             )
 
@@ -333,7 +338,8 @@ def telling_messages(dropped: Dropped, home: Path, folders: Folders) -> Iterator
             numbers = telling_lines(lines, names, dropped.below.get(index, set()))
             if numbers:
                 word, them = ("line", "it") if len(numbers) == 1 else ("lines", "them")
+                name = printable(shown(index, home))
                 yield (
-                    f"{printable(index, home)}: {word} {', '.join(map(str, numbers))} can still "
+                    f"{name}: {word} {', '.join(map(str, numbers))} can still "
                     f"tell about a note that went to the private side. Correct {them}"
                 )

@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Any
 from rig.domain.access import ACCESS
 from rig.domain.notes import claude_name
 from rig.mem.access import folder_of, mem_home, read_folders
-from rig.mem.cli import shown as short_path
 from rig.mem.notes import load_notes, read_text
+from rig.mem.notes import shown as short_path
 from rig.mem.state import (
     CLIS,
     PROFILE_CHARS,

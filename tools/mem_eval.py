@@ -26,9 +26,8 @@ try:
     from rig.domain.recall import recall_text
     from rig.errors import RigError
     from rig.mem.access import mem_home, read_folders
-    from rig.mem.cli import shown
     from rig.mem.hooks import repo_name
-    from rig.mem.notes import below, load_notes
+    from rig.mem.notes import below, load_notes, shown
     from rig.mem.recall import recall
 except Exception:
     if __name__ != "__main__":

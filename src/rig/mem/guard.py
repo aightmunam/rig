@@ -10,8 +10,7 @@ from rig.domain.access import ACCESS, expand, private_roots
 from rig.domain.guard import Allowed, Denied, RealRoots, path_words, with_tilde
 from rig.domain.notes import INDEX_NAMES, Scope
 from rig.mem.access import folder_of
-from rig.mem.cli import shown
-from rig.mem.notes import below, claude_project, location, scope_of
+from rig.mem.notes import below, claude_project, location, scope_of, shown
 
 if TYPE_CHECKING:
     from rig.domain.access import Folders
