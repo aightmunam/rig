@@ -10,8 +10,9 @@ import tempfile
 import time
 from contextlib import suppress
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any
 
 from rig.errors import RigError
 from rig.mem.state import CLIS, state_dir
@@ -20,7 +21,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
 
-class Entry(NamedTuple):
+@dataclass(frozen=True)
+class Entry:
     event: str
     matcher: str | None
     word: str
@@ -55,7 +57,8 @@ NO_OP = {"type": "command", "command": "true"}
 CHECK_TIMEOUT = 10
 
 
-class Wanted(NamedTuple):
+@dataclass(frozen=True)
+class Wanted:
     event: str
     key: str
     matcher: str | None

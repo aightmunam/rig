@@ -315,10 +315,15 @@ class DomainTest(unittest.TestCase):
     """The rules of rig.domain that need no home."""
 
     def test_each_type_is_a_frozen_dataclass_or_an_enum(self):
-        for name in sorted(path.stem for path in (ROOT / "src/rig/domain").glob("[!_]*.py")):
-            module = importlib.import_module(f"rig.domain.{name}")
+        files = [
+            f for part in ("domain", "mem") for f in (ROOT / "src/rig" / part).glob("[!_]*.py")
+        ]
+        for name in sorted(f"{path.parent.name}.{path.stem}" for path in files):
+            module = importlib.import_module(f"rig.{name}")
             for kind in vars(module).values():
                 if not isinstance(kind, type) or kind.__module__ != module.__name__:
+                    continue
+                if issubclass(kind, Exception):
                     continue
                 with self.subTest(module=name, kind=kind.__name__):
                     frozen = getattr(kind, "__dataclass_params__", None)

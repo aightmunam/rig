@@ -7,8 +7,9 @@ import signal
 import sys
 import time
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any
 
 from rig.domain.access import ACCESS
 from rig.domain.guard import Denied
@@ -40,7 +41,8 @@ if TYPE_CHECKING:
 TIME_LIMIT = 0.9
 
 
-class Call(NamedTuple):
+@dataclass(frozen=True)
+class Call:
     home: Path
     folders: Folders
     kind: Folder
