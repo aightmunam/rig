@@ -270,7 +270,7 @@ def drop_notes(leaving: list, project: Path, lost: dict, place: Path, skip=()) -
     A line that also links another note keeps that one, or goes as a whole. For a line that goes, lost gets the
     other notes that no line links now, by the path of the index below place.
     """
-    names = [path.stem for path in leaving if path.name not in INDEX_NAMES]
+    names = [path.stem for path in leaving]
     apart = {str(path).casefold() for path in leaving}
     for folder in dict.fromkeys(parent for path in leaving for parent in path.parents):
         index = project / folder / "MEMORY.md"

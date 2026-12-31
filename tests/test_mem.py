@@ -673,13 +673,6 @@ class IndexLineTest(MemCase):
         out = self.scope(b"- [oak](oak.md) sun; [elm](elm.md), [fir](fir.md) tall\n", "fir.md")
         self.assertEqual(out, (b"", "moved to private\n" + lost("oak.md, elm.md")))
 
-    def test_a_part_that_also_links_a_file_that_leaves_is_named(self):
-        notes = importlib.import_module("rig.mem.notes")
-        index = self.write("app/MEMORY.md", "- [oak](oak.md) sun; [elm](elm.md) by [t](table.csv)\n")
-        gone = {}
-        notes.drop_notes([Path("oak.md"), Path("table.csv")], index.parent, gone, index.parent)
-        self.assertEqual((index.read_text(), gone), ("", {index: {"elm.md": None}}))
-
     def test_a_line_without_another_note_is_removed_without_a_message(self):
         out = self.scope(b"- [oak](oak.md) sun, see [site](https://x.net/a.md)\n")
         self.assertEqual(out, (b"", "moved to private\n"))

@@ -384,6 +384,20 @@ class JoinedLineTest(LinkTools, MemCase):
         self.index('- [s](secret.md) hush; [elm](elm.md) by [h](hidden.md "mum")\n')
         self.assertEqual(self.linked(), ("", self.lost("elm.md")))
 
+    def test_a_part_that_links_a_readme_that_goes_private_is_unclear(self):
+        self.folder_list(FOLDERS + f"private {self.folder()}/sub\n")
+        self.memory("sub/secret.md", "s\n")
+        self.memory("sub/README.md", "r\n")
+        self.index("- [s](sub/secret.md) hush; [d](sub/readme.md) mum; [elm](elm.md)\n")
+        self.assertEqual(self.linked(), ("", self.lost("elm.md")))
+
+    def test_a_part_that_links_another_file_that_goes_private_is_unclear(self):
+        self.folder_list(FOLDERS + f"private {self.folder()}/sub\n")
+        self.memory("sub/secret.md", "s\n")
+        self.memory("sub/table.csv", "t\n")
+        self.index("- [s](sub/secret.md) hush; [elm](elm.md) by [t](sub/table.csv)\n")
+        self.assertEqual(self.linked(), ("", self.lost("elm.md")))
+
     def private_sub(self):
         """A subfolder that is private with its index. Return the text of that index."""
         self.folder_list(FOLDERS + f"private {self.folder()}/sub\n")

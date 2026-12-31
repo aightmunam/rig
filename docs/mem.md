@@ -64,7 +64,7 @@ A line that also links other notes, such as `- Trees: [oak](oak.md) needs sun; [
 
 - `; ` splits the line into parts, and each part links exactly one note.
 - Each part after the first starts with the link of its note.
-- The parts that stay do not have the file name of a note that leaves, without `.md`, as a word.
+- The parts that stay do not have the name of a file that leaves, without its extension, as a word.
 
 `rig mem` then removes the parts of the note that leaves. It also removes the text before the first link (`Trees: `), because that text can be about any of the notes.
 The line above becomes `- [elm](elm.md)` when `oak.md` moves.
