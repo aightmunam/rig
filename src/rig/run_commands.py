@@ -134,11 +134,10 @@ def down_leftover(cfg: Config, slot: int) -> None:
     if project is None:
         return
     compose, env = compose_argv(cfg, "up", slot), compose_env(slot_ports(cfg, slot))
-    fix = f"check docker, then run {shlex.join(compose)} down"
-    try:
-        r = run_bounded([*compose, "ps", "-a", "-q"], "compose ps", COMPOSE_TIMEOUT, fix, env=env)
-    except OSError:
-        return
+    fix = "check docker and the compose project, then retry rig up"
+    r = run_bounded([*compose, "ps", "-a", "-q"], "compose ps", COMPOSE_TIMEOUT, fix, env=env)
+    if r.returncode != 0:
+        raise RigError(exit_text("compose ps", r), fix)
     if r.stdout.strip():
         if not compose_mark(cfg.repo, project).is_file():
             raise RigError(
@@ -146,6 +145,7 @@ def down_leftover(cfg: Config, slot: int) -> None:
                 "change compose.project in rig.toml, or stop them yourself: "
                 f"{shlex.join(compose)} down",
             )
+        fix = f"check docker, then run {shlex.join(compose)} down"
         r = run_bounded(
             [*compose, "down", "-v", "--remove-orphans"],
             "compose down",

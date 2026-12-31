@@ -1844,6 +1844,20 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn("compose.project", r.stderr)
         self.assertFalse(self.state_file.exists())
 
+    def test_up_requires_a_successful_compose_inspection(self):
+        tree = self.run_checkout()
+        docker = self.script(
+            "ps-fails",
+            'echo "$*" >> "$FAKE_DOCKER_LOG"\ncase " $* " in *" ps "*) exit 7;; esac',
+        )
+        self.env["RIG_DOCKER"] = str(docker)
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("compose ps exited 7", r.stderr)
+        self.assertNotIn(" down", r.stderr)
+        self.assertEqual([line for line in self.docker_lines() if " ps " not in line], [])
+        self.assertFalse(self.state_file.exists())
+
     def test_up_skips_down_when_no_leftover(self):
         tree = self.run_checkout()
         self.env.pop("FAKE_DOCKER_PS", None)
@@ -2900,7 +2914,8 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             '"from pathlib import Path; '
             "Path('{tree}/setup-started').write_text('started')\"] } ]\n"
         )
-        missing = str(self.tmp / "missing-docker")
+        # Docker disappears after the project check, before compose up.
+        missing = str(self.script("missing-docker", 'rm "$0"'))
         broken_env = {**self.env, "RIG_DOCKER": missing}
         setup_marker = tree / "setup-started"
         evidence = self.tmp / "cache" / "demo" / "evidence" / "r1"
