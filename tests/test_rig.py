@@ -1408,6 +1408,31 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("up lanes: lane-a", r.stderr)
 
+    def test_error_fixes_name_a_lane_other_than_main(self):
+        tree = self.run_checkout()
+        self.addCleanup(run_rig, "cleanup", "--lane", "b", cwd=tree, env=self.env)
+        r = run_rig("doctor", "--lane", "b", cwd=tree, env=self.env)
+        self.assertIn("fix: rig up --lane b\n", r.stderr)
+        r = run_rig("up", "--lane", "b", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = run_rig("up", "--lane", "b", cwd=tree, env=self.env)
+        self.assertIn("fix: rig cleanup --lane b\n", r.stderr)
+        path = self.tmp / "cache" / "demo" / "lanes" / "b" / "run" / "state.json"
+        state = json.loads(path.read_text())
+        for args, changes, fix in (
+            (("doctor",), {"phase": "FAILED"}, "then rig up --lane b"),
+            (("doctor",), {"phase": "STARTING"}, "rig up --lane b (it recovers"),
+            (("doctor",), {"pid": 99999}, "rig cleanup --lane b and rig up --lane b"),
+            (("run", "p", "--", "true"), {"phase": "FAILED"}, "fix: rig cleanup --lane b, then"),
+        ):
+            with self.subTest(args=args, changes=changes):
+                path.write_text(json.dumps({**state, **changes}), encoding="utf-8")
+                name, *rest = args
+                r = run_rig(name, "--lane", "b", *rest, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(fix, r.stderr)
+        path.write_text(json.dumps(state), encoding="utf-8")
+
     def test_require_up_names_up_lanes(self):
         lane_a, _ = self.two_lanes()
         self.up_ok(lane_a)

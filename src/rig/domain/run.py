@@ -96,6 +96,11 @@ RUN_TYPES: dict[AppShape, type[ServerRun | WorkerRun | ToolRun]] = {
 }
 
 
+def for_lane(command: str, lane: str) -> str:
+    """The rig command as a fix prints it. Without --lane it can act on another lane."""
+    return command if lane == MAIN_LANE else f"{command} --lane {lane}"
+
+
 def phase_name(phase: Phase | None) -> str:
     return phase.value if phase else "DOWN"
 

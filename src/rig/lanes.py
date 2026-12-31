@@ -10,7 +10,16 @@ from pathlib import Path
 
 from rig.config import cache_root
 from rig.domain.app import AppShape
-from rig.domain.run import MAIN_LANE, Failure, Phase, RunState, ServerRun, ToolRun, WorkerRun
+from rig.domain.run import (
+    MAIN_LANE,
+    Failure,
+    Phase,
+    RunState,
+    ServerRun,
+    ToolRun,
+    WorkerRun,
+    for_lane,
+)
 from rig.errors import RigError, StateError
 from rig.process import APP_PID, SETUP_PID, alive, is_recorded, owns_port, recorded_process
 
@@ -76,8 +85,9 @@ def read_state(lane: Lane) -> RunState | None:
                     raise TypeError(f"pid {pid} is set, and a run with no app has no pid")
                 return ToolRun(**fields)
     except (ValueError, TypeError, KeyError) as e:
-        fix = "run rig cleanup" if lane.name == MAIN_LANE else f"run rig cleanup --lane {lane.name}"
-        raise StateError(f"{path} is not a run state: {e}", fix) from e
+        raise StateError(
+            f"{path} is not a run state: {e}", f"run {for_lane('rig cleanup', lane.name)}"
+        ) from e
 
 
 def write_state(lane: Lane, state: RunState) -> None:
@@ -106,10 +116,11 @@ def write_state(lane: Lane, state: RunState) -> None:
 
 
 def already_up(state: RunState, tree: Path) -> RigError:
+    cleanup = for_lane("rig cleanup", state.lane)
     fix = (
-        "rig cleanup"
+        cleanup
         if Path(state.tree).resolve() == tree.resolve()
-        else f"pass --lane NAME, or rig cleanup in {state.tree}"
+        else f"pass --lane NAME, or {cleanup} in {state.tree}"
     )
     pid = [f"pid {state.pid}"] if state.pid is not None else []
     port = [f"port {state.ports['app']}"] if "app" in state.ports else []

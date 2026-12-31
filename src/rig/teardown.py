@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 from rig.context import compose_argv, compose_cmd, compose_env
 from rig.domain.app import Config
-from rig.domain.run import Phase, RunState, move
+from rig.domain.run import Phase, RunState, for_lane, move
 from rig.domain.slots import slot_project
 from rig.errors import RigError
 from rig.lanes import Lane, compose_mark, holds_app, running_setup, stateless_slot
@@ -115,6 +115,7 @@ def pid_line(
 def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
     setup, pid, project, compose_down, lines = teardown_plan(cfg, lane, state)
     run_dir = lane.run_dir
+    cleanup = for_lane("rig cleanup", lane.name)
     denied = []
     if setup:
         try:
@@ -132,11 +133,11 @@ def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
             compose_down,
             "compose down",
             COMPOSE_TIMEOUT,
-            "check docker, then rig cleanup",
+            f"check docker, then {cleanup}",
             env=compose_env(state.ports if state else cfg.ports),
         )
         if r.returncode != 0:
-            raise RigError(exit_text("compose down", r), "fix it, then rig cleanup")
+            raise RigError(exit_text("compose down", r), f"fix it, then {cleanup}")
     if project:
         compose_mark(cfg.repo, project).unlink(missing_ok=True)
     if state is not None:
@@ -147,6 +148,6 @@ def tear_down(cfg: Config, lane: Lane, state: RunState | None) -> list[str]:
             f"no permission to stop {' and '.join(f'{what} {n}' for what, _, n in denied)}; "
             f"compose is down and {run_dir} is removed",
             f"stop it as its owner (sudo kill -- {' '.join(arg for _, arg, _ in denied)}), "
-            "then rig cleanup",
+            f"then {cleanup}",
         )
     return lines

@@ -35,6 +35,7 @@ from rig.domain.run import (
     ServerRun,
     ToolRun,
     WorkerRun,
+    for_lane,
     move,
     phase_name,
 )
@@ -83,9 +84,10 @@ def check(ctx: Ctx) -> Result:
         and not ctx.args.json
     ):
         sync = shlex.join(deps.sync.cmd)
+        rig_up = for_lane("rig up", ctx.lane)
         raise RigError(
             f"dependencies of {ctx.config.repo} are not ready:\n  " + "\n  ".join(problems),
-            f"rig up (it runs deps.sync: {sync}), or run {sync} yourself",
+            f"{rig_up} (it runs deps.sync: {sync}), or run {sync} yourself",
         )
     if problems and not ctx.args.json:
         raise invalid(ctx.config, problems)
@@ -125,7 +127,7 @@ def up(ctx: Ctx) -> Result:
             held.enter_context(start_lease(lane, checkout.tree))
             state, base_ctx = claim(cfg, checkout, lane, mode, evidence)
         try:
-            prepare_deps(cfg, base_ctx)
+            prepare_deps(cfg, base_ctx, lane.name)
             return start(cfg, lane, state, launch(cfg, checkout, lane, state), run)
         except (RigError, OSError) as e:
             record_failure(lane, e)
@@ -304,12 +306,13 @@ def run_dep(step: Step, ctx: dict[str, str]) -> tuple[int, Path, list[str], str]
     return run_step(step, argv, cwd, dict(os.environ), log), log, argv, cwd
 
 
-def prepare_deps(cfg: Config, ctx: dict[str, str]) -> None:
+def prepare_deps(cfg: Config, ctx: dict[str, str], lane: str) -> None:
     if cfg.deps is None:
         return
     code, log, check_argv, cwd = run_dep(cfg.deps.check, ctx)
     if code == 0:
         return
+    rig_up = for_lane("rig up", lane)
     sync_argv = [expand(t, ctx) for t in cfg.deps.sync.cmd]
     print(
         f"dependencies: check exited {code}, syncing in {cwd}: {shlex.join(sync_argv)}",
@@ -320,7 +323,7 @@ def prepare_deps(cfg: Config, ctx: dict[str, str]) -> None:
         raise StartFailed(
             f"dependency sync in {cwd} exited {code}: {shlex.join(sync_argv)}\n"
             f"last lines of {log}:\n{tail(log, LOG_TAIL_LINES)}",
-            "fix the lock file or deps.sync in rig.toml, then rig up",
+            f"fix the lock file or deps.sync in rig.toml, then {rig_up}",
             "deps.sync",
             code,
             log,
@@ -330,7 +333,7 @@ def prepare_deps(cfg: Config, ctx: dict[str, str]) -> None:
         raise StartFailed(
             f"dependencies in {cwd} still fail after sync: {shlex.join(check_argv)} exited {code}\n"
             f"last lines of {log}:\n{tail(log, LOG_TAIL_LINES)}",
-            "fix the dependency or deps.check in rig.toml, then rig up",
+            f"fix the dependency or deps.check in rig.toml, then {rig_up}",
             "deps.check",
             code,
             log,
@@ -362,7 +365,7 @@ def start(cfg: Config, lane: Lane, state: RunState, plan: LaunchPlan, run: str) 
     run_dir = Path(plan.subs["run"])
     run_dir.mkdir(parents=True, exist_ok=True)
     link_latest(Path(state.evidence), run)
-    run_setup(plan, run_dir)
+    run_setup(plan, run_dir, state.lane)
     if plan.app is None or isinstance(state, ToolRun):
         wait_probes(cfg, state, plan)
     else:
@@ -380,6 +383,7 @@ def fields_text(data: Mapping[str, object], keys: Iterable[str]) -> str:
 def start_compose(plan: LaunchPlan, state: RunState) -> None:
     if not plan.compose_up:
         return
+    rig_up = for_lane("rig up", state.lane)
     if state.compose_project:
         mark = compose_mark(state.repo, state.compose_project)
         mark.parent.mkdir(parents=True, exist_ok=True)
@@ -388,12 +392,12 @@ def start_compose(plan: LaunchPlan, state: RunState) -> None:
         plan.compose_up,
         "compose up",
         COMPOSE_TIMEOUT,
-        "check docker and the compose services, then rig up",
+        f"check docker and the compose services, then {rig_up}",
         env=compose_env(state.ports),
     )
     if r.returncode != 0:
         raise StartFailed(
-            exit_text("compose up", r), "fix it, then rig up", "compose", r.returncode
+            exit_text("compose up", r), f"fix it, then {rig_up}", "compose", r.returncode
         )
 
 
@@ -406,7 +410,7 @@ def link_latest(evidence: Path, run: str) -> None:
     os.replace(latest_tmp, latest)
 
 
-def run_setup(plan: LaunchPlan, run_dir: Path) -> None:
+def run_setup(plan: LaunchPlan, run_dir: Path, lane: str) -> None:
     for step, argv, cwd in plan.setup:
         log = run_dir / f"{step.name}.log"
         code = run_step(step, argv, cwd, plan.env, log)
@@ -414,7 +418,7 @@ def run_setup(plan: LaunchPlan, run_dir: Path) -> None:
             raise StartFailed(
                 f"setup step {step.name} exited {code}, last lines of {log}:\n"
                 f"{tail(log, LOG_TAIL_LINES)}",
-                "fix the step, then rig up",
+                f"fix the step, then {for_lane('rig up', lane)}",
                 step.name,
                 code,
                 log,
@@ -455,7 +459,7 @@ def wait_probes(cfg: Config, state: RunState, plan: LaunchPlan) -> None:
         if time.monotonic() >= deadline:
             raise StartFailed(
                 f"not ready after {cfg.ready_timeout}s, failing: {failing}",
-                f"read the logs in {plan.subs['run']}, then rig up",
+                f"read the logs in {plan.subs['run']}, then {for_lane('rig up', state.lane)}",
                 "ready",
             )
         time.sleep(next(delays))
@@ -464,7 +468,7 @@ def wait_probes(cfg: Config, state: RunState, plan: LaunchPlan) -> None:
 def wait_ready(
     cfg: Config, state: RunState, proc: subprocess.Popen[bytes], plan: LaunchPlan, app: Step
 ) -> None:
-    app_log = Path(plan.subs["run"]) / "app.log"
+    app_log, rig_up = Path(plan.subs["run"]) / "app.log", for_lane("rig up", state.lane)
     deadline = time.monotonic() + cfg.ready_timeout
     headers = call_headers(cfg, plan.subs, deadline - time.monotonic())
     delays = ready_delays()
@@ -473,7 +477,7 @@ def wait_ready(
             raise StartFailed(
                 f"app exited {proc.returncode} during startup, last lines of {app_log}:\n"
                 f"{tail(app_log, APP_LOG_TAIL_LINES)}\nready probes failing: {failing}",
-                "fix the app start, then rig up",
+                f"fix the app start, then {rig_up}",
                 app.name,
                 proc.returncode,
                 app_log,
@@ -482,7 +486,7 @@ def wait_ready(
             raise StartFailed(
                 f"app not ready after {cfg.ready_timeout}s, failing: {failing}\n"
                 f"{tail(app_log, APP_LOG_TAIL_LINES)}",
-                "read the app log, then rig up",
+                f"read the app log, then {rig_up}",
                 app.name,
                 None,
                 app_log,
@@ -498,7 +502,7 @@ def wait_ready(
             f"app exited {proc.returncode} after its ready probes passed, "
             f"last lines of {app_log}:\n"
             f"{tail(app_log, APP_LOG_TAIL_LINES)}",
-            f"make the app cmd of {app.name} run in the foreground, then rig up",
+            f"make the app cmd of {app.name} run in the foreground, then {rig_up}",
             app.name,
             proc.returncode,
             app_log,
@@ -508,7 +512,8 @@ def wait_ready(
             f"port {port} is ready, but neither app pid {proc.pid} nor its process group owns it:\n"
             f"{port_owner(port)}",
             f"make the app cmd of {app.name} run the server in the foreground "
-            "(no daemon, no setsid), then stop the process above and rig cleanup",
+            "(no daemon, no setsid), then stop the process above and "
+            f"{for_lane('rig cleanup', state.lane)}",
             app.name,
             None,
             app_log,
@@ -524,6 +529,7 @@ def mark_up(lane: Lane, state: RunState) -> RunState:
 
 def doctor(ctx: Ctx) -> Result:
     cfg, lane = ctx.config, ctx.paths
+    rig_up, rig_cleanup = (for_lane(c, lane.name) for c in ("rig up", "rig cleanup"))
     current = read_state(lane)
     if current is not None and current.phase is Phase.FAILED:
         raise failed_start(current)
@@ -533,7 +539,7 @@ def doctor(ctx: Ctx) -> Result:
                 f"the start of {current.repo} was interrupted: "
                 f"rig up pid {current.rig_pid} no longer holds {lane.start_lock}\n"
                 f"log: {lane.run_dir}",
-                "rig up (it recovers the interrupted run)",
+                f"{rig_up} (it recovers the interrupted run)",
             )
         raise RigError(
             f"the run of {current.repo} is still starting (rig up pid {current.rig_pid})",
@@ -543,7 +549,8 @@ def doctor(ctx: Ctx) -> Result:
     port = state.ports.get("app")
     if not isinstance(state, ToolRun) and (state.pid is None or not alive(state.pid)):
         raise RigError(
-            f"app pid {state.pid} is not running", "read run/app.log, then rig cleanup and rig up"
+            f"app pid {state.pid} is not running",
+            f"read run/app.log, then {rig_cleanup} and {rig_up}",
         )
     if (
         isinstance(state, ServerRun)
@@ -552,11 +559,11 @@ def doctor(ctx: Ctx) -> Result:
     ):
         raise RigError(
             f"port {app_port} is not owned by app pid {state.pid}:\n{port_owner(app_port)}",
-            "rig cleanup, then rig up",
+            f"{rig_cleanup}, then {rig_up}",
         )
     if isinstance(state, WorkerRun) and not holds_app(lane, state):
         raise RigError(
-            f"app pid {state.pid} is not the process rig started", "rig cleanup, then rig up"
+            f"app pid {state.pid} is not the process rig started", f"{rig_cleanup}, then {rig_up}"
         )
     dctx = run_ctx(cfg, state)
     failing = failing_probes(
@@ -584,12 +591,13 @@ def doctor(ctx: Ctx) -> Result:
 
 def cleanup(ctx: Ctx) -> Result:
     cfg, lane = ctx.config, ctx.paths
+    rig_cleanup = for_lane("rig cleanup", lane.name)
 
     def busy(state: RunState | None) -> RigError:
         return RigError(
             f"the run of {cfg.repo} is still starting "
             f"(rig up pid {state.rig_pid if state else '?'})",
-            "wait for rig up to finish, or stop that pid, then rig cleanup",
+            f"wait for rig up to finish, or stop that pid, then {rig_cleanup}",
         )
 
     with hold_lane(lane, busy):
@@ -609,7 +617,10 @@ def clean_lane(ctx: Ctx, state: RunState | None) -> Result:
     kept = evidence_kept(lane, state)
     text = [*lines, *busy, f"evidence kept at {kept}"]
     if busy:
-        raise RigError("\n".join(text), "stop each process that lsof names above, then rig cleanup")
+        raise RigError(
+            "\n".join(text),
+            f"stop each process that lsof names above, then {for_lane('rig cleanup', lane.name)}",
+        )
     return Result(0, {"steps": lines, "evidence": str(kept)}, "\n".join(text))
 
 
