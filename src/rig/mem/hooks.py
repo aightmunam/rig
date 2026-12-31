@@ -80,7 +80,7 @@ def main_checkout(cwd: Path) -> Path | None:
         dot_git = folder / ".git"
         if dot_git.is_dir():
             return folder
-        text = read_text(dot_git)
+        text = read_text(dot_git) if dot_git.is_file() else None
         if text and text.startswith("gitdir:"):
             return checkout_of(folder, text.removeprefix("gitdir:").strip())
     return None

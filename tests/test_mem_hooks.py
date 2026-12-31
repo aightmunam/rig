@@ -110,6 +110,7 @@ class RecallTest(HookCase):
         (self.home / "Developer/app/.git/worktrees/x").mkdir(parents=True)
         self.write("wt/app/x/.git", f"gitdir: {self.home}/Developer/app/.git/worktrees/x\n")
         (self.home / "wt/app/x/sub").mkdir()
+        os.mkfifo(self.home / "wt/app/x/sub/.git")
         first = self.lines(self.prompt(cwd=self.home / "wt/app/x/sub"))[:1]
         self.assertIn("projects/Developer-app/reload.md", "".join(first))
 
