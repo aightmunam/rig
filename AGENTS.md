@@ -44,7 +44,7 @@ The modules of `src/rig/`, in import order:
 
 1. `errors.py`: `RigError`, `ConfigError`, `StartFailed`, `StateError`.
 2. `domain/app.py`: `Config`, `Step`, `Mode`, `Deps`, the probe types and `AppShape`.
-3. `domain/run.py`: `Phase`, `RunState`, `Failure`, and `move` with the allowed phase moves.
+3. `domain/run.py`: `Phase`, `Failure`, `RunState` (`ServerRun`, `WorkerRun` or `ToolRun`), and `move` with the allowed phase moves.
 4. `domain/slots.py`: the ports and compose project of a slot, `Lease`, and `lease_slot`.
 5. `config.py`: the `rig.toml` parsers, `load_config`, `expand`, and the verify and cache roots.
 6. `checkout.py`: `Checkout`, `resolve_checkout`, and the lane name of a checkout.

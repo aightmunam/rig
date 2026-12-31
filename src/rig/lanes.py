@@ -10,7 +10,7 @@ from pathlib import Path
 
 from rig.config import cache_root
 from rig.domain.app import AppShape
-from rig.domain.run import MAIN_LANE, Failure, Phase, RunState
+from rig.domain.run import MAIN_LANE, Failure, Phase, RunState, ServerRun, ToolRun, WorkerRun
 from rig.errors import RigError, StateError
 from rig.process import APP_PID, SETUP_PID, alive, is_recorded, owns_port, recorded_process
 
@@ -50,24 +50,26 @@ def read_state(lane: Lane) -> RunState | None:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise TypeError(f"{type(data).__name__} is not a JSON object")
-        failure = data.get("failure")
-        state = RunState(
-            **{
-                **data,
-                "phase": Phase(data["phase"]),
-                "shape": AppShape(data.get("shape", "server")),
-                "failure": None if failure is None else Failure(**failure),
-            }
-        )
-        if not (state.pid is None or type(state.pid) is int):
-            raise TypeError(f"pid {state.pid!r} is not an integer")
-        if not (
-            isinstance(state.ports, dict) and all(type(v) is int for v in state.ports.values())
-        ):
-            raise TypeError(f"ports {state.ports!r} is not a table of integer ports")
-        if state.shape is AppShape.SERVER and "app" not in state.ports:
-            raise TypeError(f"ports {state.ports!r} has no integer app port")
-        return state
+        shape = AppShape(data.pop("shape", "server"))
+        pid, ports, failure = data.pop("pid"), data["ports"], data.get("failure")
+        if not (pid is None or type(pid) is int):
+            raise TypeError(f"pid {pid!r} is not an integer")
+        if not (isinstance(ports, dict) and all(type(v) is int for v in ports.values())):
+            raise TypeError(f"ports {ports!r} is not a table of integer ports")
+        fields = {
+            **data,
+            "phase": Phase(data["phase"]),
+            "failure": None if failure is None else Failure(**failure),
+        }
+        match shape:
+            case AppShape.SERVER:
+                return ServerRun(**fields, pid=pid)
+            case AppShape.WORKER:
+                return WorkerRun(**fields, pid=pid)
+            case AppShape.TOOL:
+                if pid is not None:
+                    raise TypeError(f"pid {pid} is set, and a run with no app has no pid")
+                return ToolRun(**fields)
     except (ValueError, TypeError, KeyError) as e:
         fix = "run rig cleanup" if lane.name == MAIN_LANE else f"run rig cleanup --lane {lane.name}"
         raise StateError(f"{path} is not a run state: {e}", fix) from e
@@ -77,14 +79,19 @@ def write_state(lane: Lane, state: RunState) -> None:
     path = lane.state_path
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name("state.json.tmp")
-    data = {**asdict(state), "phase": state.phase.value, "shape": state.shape.value}
+    data = {
+        **asdict(state),
+        "phase": state.phase.value,
+        "pid": state.pid,
+        "shape": state.shape.value,
+    }
     # Lane main at slot 0 drops lane and slot.
     # So a 0.2.1 rig can read a state with no compose project.
     if state.lane == MAIN_LANE:
         del data["lane"]
     if state.slot == 0:
         del data["slot"]
-    if state.shape is AppShape.SERVER:
+    if isinstance(state, ServerRun):
         del data["shape"]
     for key in ("compose_project", "compose_file"):
         if data[key] is None:
@@ -198,11 +205,11 @@ def is_live(lane: Lane, state: RunState) -> bool:
     return False
 
 
-def server_holds(lane: Lane, state: RunState) -> bool:
-    return state.pid is not None and alive(state.pid) and owns_port(state.pid, state.ports["app"])
+def server_holds(state: ServerRun) -> bool:
+    return state.pid is not None and alive(state.pid) and owns_port(state.pid, state.app_port)
 
 
-def worker_holds(lane: Lane, state: RunState) -> bool:
+def worker_holds(lane: Lane, state: WorkerRun) -> bool:
     record = recorded_process(lane.run_dir / APP_PID)
     return (
         state.pid is not None
@@ -213,12 +220,11 @@ def worker_holds(lane: Lane, state: RunState) -> bool:
     )
 
 
-HOLDS: dict[AppShape, Callable[[Lane, RunState], bool]] = {
-    AppShape.SERVER: server_holds,
-    AppShape.WORKER: worker_holds,
-    AppShape.TOOL: lambda lane, state: True,
-}
-
-
 def holds_app(lane: Lane, state: RunState) -> bool:
-    return HOLDS[state.shape](lane, state)
+    match state:
+        case ServerRun():
+            return server_holds(state)
+        case WorkerRun():
+            return worker_holds(lane, state)
+        case ToolRun():
+            return True
