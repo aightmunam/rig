@@ -446,6 +446,16 @@ class DomainTest(unittest.TestCase):
             with self.subTest(name=name[-6:], project=project[-6:], cut_alike=cut_alike):
                 self.assertIs(project_below(project, (name,), cut_alike), expected)
 
+    def test_removing_a_link_preserves_the_original_set_of_indented_lines(self):
+        from rig.domain.index import take_out
+
+        line = b"  - [oak](oak.md); [elm](elm.md)"
+        rest = b"  - [elm](elm.md)"
+        below = {line}
+        result = take_out([line], [b"oak.md"], ["oak"], {b"elm.md"}, below)
+        self.assertEqual(below, {line})
+        self.assertEqual(result, ([rest], [], {line, rest}))
+
     def test_index_line_table(self):
         from rig.domain.index import link_to, split_line
 

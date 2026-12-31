@@ -136,7 +136,7 @@ def telling_lines(lines: list[bytes], names: Iterable[str], below: Collection[by
 
 def with_decoded(text: bytes) -> bytes:
     """The text as written, and once more without its percent codes."""
-    from urllib.parse import unquote_to_bytes  # slow to import, and each hook loads this module
+    from urllib.parse import unquote_to_bytes
 
     return text + b"\n" + unquote_to_bytes(text)
 
@@ -194,14 +194,14 @@ def take_out(
     names: list[str],
     there: Collection[bytes],
     below: set[bytes],
-) -> tuple[list[bytes], list[bytes]]:
+) -> tuple[list[bytes], list[bytes], set[bytes]]:
     """Take the links to the paths of own out of the lines of an index.
 
-    Return the lines that stay, and the other notes of the lines that go as a whole. names has
-    the name of each note that leaves, and there the paths that a part that stays may link. A
-    line of below that changes is in below in its new form too.
+    Return the lines that stay, the other notes of the lines that go as a whole, and a copy
+    of below that includes each changed line in its new form too.
     """
     link = link_to(own)
+    tracked = below.copy()
     kept, gone = [], []
     for line in lines:
         if not link.search(with_decoded(line)):
@@ -211,6 +211,6 @@ def take_out(
         gone += lost
         if rest:
             kept.append(rest)
-            if line.rstrip(b"\r\n") in below:
-                below.add(rest.rstrip(b"\r\n"))
-    return kept, gone
+            if line.rstrip(b"\r\n") in tracked:
+                tracked.add(rest.rstrip(b"\r\n"))
+    return kept, gone, tracked

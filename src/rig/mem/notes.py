@@ -285,10 +285,11 @@ def drop_notes(
         own, of_notes = (paths_from(folder, paths) for paths in (leaving, notes))
         lines = index.read_bytes().splitlines(keepends=True)
         named_index = place / folder / "MEMORY.md"
-        under = dropped.below.setdefault(named_index, set())
-        under.update(below_links(lines, of_notes))
+        under = below_links(lines, of_notes)
+        under.update(dropped.below.get(named_index, ()))
         there = seen_below(project / folder, visible, home, folders)
-        kept, others = take_out(lines, own, names, there, under)
+        kept, others, tracked = take_out(lines, own, names, there, under)
+        dropped.below[named_index] = tracked
         gone = list(map(os.fsdecode, others))
         if kept != lines:
             write_index(index, kept)
