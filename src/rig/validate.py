@@ -222,11 +222,8 @@ def invalid(config: Config, problems: list[str]) -> RigError:
     )
 
 
-def deps_problems(cfg: Config, checkout: Checkout, lane: Lane) -> list[str]:
-    if cfg.deps is None:
-        return []
+def deps_problems(cfg: Config, step: Step, checkout: Checkout, lane: Lane) -> list[str]:
     ctx = placeholders(cfg, checkout, lane, venv=False)
-    step = cfg.deps.check
     argv, cwd = [expand(t, ctx) for t in step.cmd], expand(step.cwd, ctx)
     try:
         r = subprocess.run(

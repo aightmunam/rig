@@ -80,7 +80,7 @@ def check(ctx: Ctx) -> Result:
     if (
         not problems
         and deps
-        and (problems := deps_problems(ctx.config, ctx.checkout, ctx.paths))
+        and (problems := deps_problems(ctx.config, deps.check, ctx.checkout, ctx.paths))
         and not ctx.args.json
     ):
         sync = shlex.join(deps.sync.cmd)
