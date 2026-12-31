@@ -133,3 +133,85 @@ def telling_lines(lines: list[bytes], names: Iterable[str], below: Collection[by
         for number, line in enumerate(lines, 1)
         if line.rstrip(b"\r\n") in below or any(map(name.search, written_forms(line)))
     ]
+
+
+def with_decoded(text: bytes) -> bytes:
+    """The text as written, and once more without its percent codes."""
+    from urllib.parse import unquote_to_bytes  # slow to import, and each hook loads this module
+
+    return text + b"\n" + unquote_to_bytes(text)
+
+
+def holds(text: bytes, names: list[str]) -> bool:
+    """Whether the text has one of the names as a whole word."""
+    both = with_decoded(text).decode(errors="surrogateescape")
+    return any(
+        re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", both, re.IGNORECASE) for name in names
+    )
+
+
+def without_notes(
+    line: bytes, own: list[bytes], names: list[str], there: Collection[bytes]
+) -> bytes | None:
+    """The line without the parts that leave, or None when rig is not sure which text is about
+    which note.
+
+    own has the paths of the notes that leave. A part that stays links a file of there and holds
+    none of the names.
+    """
+    parted = split_line(line)
+    if parted is None:
+        return None
+    stay = parted.without(own)
+    if holds(stay.body, names) or any(p.target not in there for p in stay.parts):
+        return None
+    return stay.text
+
+
+def below_links(lines: list[bytes], paths: list[bytes]) -> set[bytes]:
+    """The lines that are indented below a line that links one of the paths."""
+    if not paths:
+        return set()
+    link = link_to(paths)
+    taken = {n for n, line in enumerate(lines) if link.search(with_decoded(line))}
+    return indented_below(lines, taken)
+
+
+def rest_of(
+    line: bytes, own: list[bytes], names: list[str], there: Collection[bytes]
+) -> tuple[bytes, list[bytes]]:
+    """What stays of a line that links a note that leaves, and the other notes that go with it.
+
+    The line goes as a whole when it links no other note, or when without_notes is not sure.
+    """
+    others = [path for path in link_targets(line) if not holds(path, names)]
+    rest = without_notes(line, own, names, there) if others else b""
+    return (b"", others) if rest is None else (rest, [])
+
+
+def take_out(
+    lines: list[bytes],
+    own: list[bytes],
+    names: list[str],
+    there: Collection[bytes],
+    below: set[bytes],
+) -> tuple[list[bytes], list[bytes]]:
+    """Take the links to the paths of own out of the lines of an index.
+
+    Return the lines that stay, and the other notes of the lines that go as a whole. names has
+    the name of each note that leaves, and there the paths that a part that stays may link. A
+    line of below that changes is in below in its new form too.
+    """
+    link = link_to(own)
+    kept, gone = [], []
+    for line in lines:
+        if not link.search(with_decoded(line)):
+            kept.append(line)
+            continue
+        rest, lost = rest_of(line, own, names, there)
+        gone += lost
+        if rest:
+            kept.append(rest)
+            if line.rstrip(b"\r\n") in below:
+                below.add(rest.rstrip(b"\r\n"))
+    return kept, gone

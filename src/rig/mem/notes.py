@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import stat
 import time
 from pathlib import Path
@@ -14,7 +13,7 @@ from rig.domain.notes import INDEX_NAMES, Note, Scope, claude_name, note_from, p
 from rig.errors import RigError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
 
     from rig.domain.access import Folders
     from rig.domain.link import Dropped
@@ -238,48 +237,6 @@ def write_index(index: Path, lines: list[bytes]) -> None:
     os.replace(new, index)
 
 
-def note_links(text: bytes) -> list[str]:
-    """The path of each note that the text links."""
-    from rig.domain.index import link_targets
-
-    return list(map(os.fsdecode, link_targets(text)))
-
-
-def with_decoded(text: bytes) -> bytes:
-    """The text as written, and once more without its percent codes."""
-    from urllib.parse import unquote_to_bytes  # slow to import, and each hook loads this module
-
-    return text + b"\n" + unquote_to_bytes(text)
-
-
-def holds(text: bytes, names: list[str]) -> bool:
-    """Whether the text has one of the names as a whole word."""
-    both = os.fsdecode(with_decoded(text))
-    return any(
-        re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", both, re.IGNORECASE) for name in names
-    )
-
-
-def without_notes(
-    line: bytes, own: list[str], names: list[str], there: Collection[str]
-) -> bytes | None:
-    """The line without the parts that leave, or None when rig is not sure which text is about
-    which note.
-
-    own has the paths of the notes that leave. A part that stays links a file of there and holds
-    none of the names.
-    """
-    from rig.domain.index import split_line
-
-    parted = split_line(line)
-    if parted is None:
-        return None
-    stay = parted.without([os.fsencode(path) for path in own])
-    if holds(stay.body, names) or any(os.fsdecode(p.target) not in there for p in stay.parts):
-        return None
-    return stay.text
-
-
 def may_change(index: Path, visible: tuple[Scope, ...], home: Path, folders: Folders) -> bool:
     """Whether a run that sees these scopes may read an index and write it again.
 
@@ -287,6 +244,22 @@ def may_change(index: Path, visible: tuple[Scope, ...], home: Path, folders: Fol
     """
     scope = scope_of(index, home, folders)
     return scope in visible and (scope is Scope.SHARED or not index.is_symlink())
+
+
+def seen_below(
+    folder: Path, visible: tuple[Scope, ...], home: Path, folders: Folders
+) -> set[bytes]:
+    """The path from a folder of each note below it that a run with these scopes sees."""
+    return {
+        os.fsencode(path.relative_to(folder))
+        for path in folder.rglob("*.md")
+        if path.is_file() and scope_of(path, home, folders) in visible
+    }
+
+
+def paths_from(folder: Path, paths: list[Path]) -> list[bytes]:
+    """The paths that are below a folder, each as a link from that folder writes it."""
+    return [os.fsencode(path.relative_to(folder)) for path in paths if path.is_relative_to(folder)]
 
 
 def drop_notes(
@@ -306,7 +279,7 @@ def drop_notes(
     dropped.lost gets the other notes that no line links now, by the path of the index below place,
     but no name of a note that leaves.
     """
-    from rig.domain.index import indented_below, link_to
+    from rig.domain.index import below_links, take_out
 
     names = [path.stem for path in leaving]
     notes = [p for p in leaving if p.suffix == ".md" and p.name not in INDEX_NAMES]
@@ -314,34 +287,14 @@ def drop_notes(
         index = project / folder / "MEMORY.md"
         if not index.is_file() or not may_change(index, visible, home, folders):
             continue
-        own = [str(path.relative_to(folder)) for path in leaving if path.is_relative_to(folder)]
-        link = link_to(map(os.fsencode, own))
-        of_notes = [str(p.relative_to(folder)) for p in notes if p.is_relative_to(folder)]
+        own, of_notes = (paths_from(folder, paths) for paths in (leaving, notes))
         lines = index.read_bytes().splitlines(keepends=True)
         named_index = place / folder / "MEMORY.md"
         under = dropped.below.setdefault(named_index, set())
-        if of_notes:
-            to_note = link_to(map(os.fsencode, of_notes))
-            taken = {n for n, line in enumerate(lines) if to_note.search(with_decoded(line))}
-            under.update(indented_below(lines, taken))
-        there = {
-            str(path.relative_to(project / folder))
-            for path in (project / folder).rglob("*.md")
-            if path.is_file() and scope_of(path, home, folders) in visible
-        }
-        kept, gone = [], []
-        for line in lines:
-            if not link.search(with_decoded(line)):
-                kept.append(line)
-                continue
-            others = [name for name in note_links(line) if not holds(os.fsencode(name), names)]
-            rest = without_notes(line, own, names, there) if others else b""
-            if rest is None:
-                gone += others
-            elif rest:
-                kept.append(rest)
-                if line.rstrip(b"\r\n") in under:
-                    under.add(rest.rstrip(b"\r\n"))
+        under.update(below_links(lines, of_notes))
+        there = seen_below(project / folder, visible, home, folders)
+        kept, others = take_out(lines, own, names, there, under)
+        gone = list(map(os.fsdecode, others))
         if kept != lines:
             write_index(index, kept)
         if may_change(named_index, visible, home, folders) and (gone := unlisted(index, gone)):
@@ -350,7 +303,9 @@ def drop_notes(
 
 def unlisted(index: Path, names: Iterable[str]) -> list[str]:
     """The names that no line of the index links. All of them when there is no index to read."""
-    linked = note_links(index.read_bytes()) if index.is_file() else []
+    from rig.domain.index import link_targets
+
+    linked = list(map(os.fsdecode, link_targets(index.read_bytes()))) if index.is_file() else []
     return [name for name in names if name not in linked]
 
 
