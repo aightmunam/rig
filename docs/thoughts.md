@@ -1,7 +1,7 @@
 # rig thoughts
 
 `rig thoughts` keeps the notes of each checkout in one git repo, `~/thoughts`.
-Run each command from inside a checkout. Add `--json` for machine-readable output.
+Run `init` from inside a checkout. `sync` and `status` work in any dir. Add `--json` for machine-readable output.
 
 ```sh
 rig thoughts init      # link thoughts/ of this checkout to ~/thoughts
@@ -48,7 +48,7 @@ These env vars change the defaults:
 | Variable | Default |
 |---|---|
 | `RIG_THOUGHTS_REPO` | `~/thoughts` |
-| `USER` | none, it must be set |
+| `USER` | the login name of the current account |
 | `RIG_THOUGHTS_HOST` | the short host name |
 | `RIG_THOUGHTS_LOG_DIR` | `~/Library/Logs/rig` |
 | `RIG_THOUGHTS_LOCK_WAIT` | `300` (seconds) |
