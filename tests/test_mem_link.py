@@ -246,20 +246,21 @@ class LinkTest(LinkTools, MemCase):
     def test_two_links_at_once_keep_all_notes(self):
         for project in ("Developer/a", "Developer/b"):
             self.memory("n.md", "x\n", project)
-        from rig.domain.link import LinkBusy, Linked
+        from rig.domain.link import Linked
 
         link, folders = self.load()
-        real, second = os.rename, []
+        real, refused = os.rename, []
 
         def rename(source, target):
-            if not second:
-                second.append(None)
-                second[0] = link.link_all(self.home, folders)
+            if not refused:
+                refused.append(True)
+                with self.assertRaises(link.LinkBusy):
+                    link.link_all(self.home, folders)
             real(source, target)
 
         with mock.patch.object(link.os, "rename", rename):
             first = link.link_all(self.home, folders)
-        self.assertEqual((first, second), (Linked(), [LinkBusy()]))
+        self.assertEqual((first, refused), (Linked(), [True]))
         for project in ("a", "b"):
             self.assertEqual(files(self.folder(f"Developer/{project}")), {"n.md": "x\n"})
 
@@ -734,6 +735,17 @@ class StartHookTest(LinkTools, HookCase):
             (True, {"MEMORY.md": "- [[secret]]\n"}),
         )
         self.assertEqual(self.errors(), [])
+
+    def test_start_hook_says_nothing_while_another_link_runs(self):
+        self.write("memory/profile.md", "I like short answers.\n")
+        self.memory("n.md", "x\n")
+        link = importlib.import_module("rig.mem.link")
+        with link.locked(self.home):
+            out = self.start(env={"RIG_MEM_HOME": str(self.home)})
+        self.assertEqual(
+            json.loads(out)["hookSpecificOutput"]["additionalContext"], "I like short answers."
+        )
+        self.assertEqual((self.folder().is_symlink(), self.errors()), (False, []))
 
     def test_start_hook_works_with_a_link_of_a_folder_that_is_no_longer_shared(self):
         self.write("memory/profile.md", "I like short answers.\n")

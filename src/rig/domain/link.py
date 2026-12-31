@@ -40,8 +40,3 @@ class Linked:
 
     kept: tuple[tuple[Path, Path], ...] = ()
     failures: tuple[tuple[Path, OSError], ...] = ()
-
-
-@dataclass(frozen=True)
-class LinkBusy:
-    """Another link, unlink or scope runs."""

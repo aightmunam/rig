@@ -10,7 +10,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from rig.domain.link import LinkBusy, Linked, Move, PrivateMove, SharedMove
+from rig.domain.link import Linked, Move, PrivateMove, SharedMove
 from rig.domain.notes import INDEX_NAMES, Scope, claude_name, project_name
 from rig.errors import RigError
 from rig.mem.notes import (
@@ -213,28 +213,32 @@ def link_folder(
     return []
 
 
+class LinkBusy(RigError):
+    def __init__(self) -> None:
+        super().__init__(
+            "another rig mem link, unlink or scope runs now", "wait, then run this again"
+        )
+
+
 @contextmanager
-def locked(home: Path) -> Iterator[bool]:
-    """Yield False when another link, unlink or scope runs."""
+def locked(home: Path) -> Iterator[None]:
+    """Hold the lock of link, unlink and scope. Raise LinkBusy when another process holds it."""
     path = state_dir(home) / "link.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            yield False
-        else:
-            yield True
+            raise LinkBusy() from None
+        yield
 
 
-def link_all(home: Path, folders: Folders, dropped: Dropped | None = None) -> Linked | LinkBusy:
+def link_all(home: Path, folders: Folders, dropped: Dropped | None = None) -> Linked:
     """Link each note folder that has a note."""
     dropped = Dropped() if dropped is None else dropped
     if not folder_list(home).is_file():
         return Linked()
-    with locked(home) as mine:
-        if not mine:
-            return LinkBusy()
+    with locked(home):
         kept, failures = [], []
         for move in plan(home, folders):
             try:
@@ -242,10 +246,6 @@ def link_all(home: Path, folders: Folders, dropped: Dropped | None = None) -> Li
             except OSError as e:
                 failures.append((move.folder, e))
     return Linked(tuple(kept), tuple(failures))
-
-
-def busy() -> RigError:
-    return RigError("another rig mem link, unlink or scope runs now", "wait, then run this again")
 
 
 def report(result: Linked) -> int:
@@ -300,8 +300,6 @@ def link(home: Path, folders: Folders, dry_run: bool) -> int:
         return report_unshared(home, folders)
     dropped = Dropped()
     result = link_all(home, folders, dropped)
-    if isinstance(result, LinkBusy):
-        raise busy()
     for line in lost_lines(dropped, home):
         print(line)
     code = max(report(result), report_unshared(home, folders))
@@ -373,9 +371,7 @@ def unlink(home: Path, folders: Folders) -> int:
             "restore ~/memory/private/folders.txt, then run this again",
         )
     kept, failures, stayed = [], [], 0
-    with locked(home) as mine:
-        if not mine:
-            raise busy()
+    with locked(home):
         known = known_projects(home)
         found = [
             (folder, project)

@@ -80,7 +80,7 @@ The modules of `src/rig/`, in import order:
 8. `domain/recall.py`: the words of a prompt that find a note, the order and cutoff of the notes, and the text that shows the notes.
 9. `domain/index.py`: the links of an index such as MEMORY.md, which parts of a line stay, and which lines can still tell about a note that left.
 10. `domain/guard.py`: the words of a tool call that can name a path, `RealRoots` with the rule which path is private, and the answer `Denied` or `Allowed`.
-11. `domain/link.py`: `Move` (`SharedMove` or `PrivateMove`), and the result `Linked` or `LinkBusy`.
+11. `domain/link.py`: `Move` (`SharedMove` or `PrivateMove`), and the result `Linked`.
 12. `domain/sync.py`: the rule which paths of ~/memory a push may carry.
 13. `args.py`: the arguments of each command, and the checks of a lane name and a run name.
 14. `config.py`: the `rig.toml` parsers, `load_config`, `expand`, and the verify and cache roots.

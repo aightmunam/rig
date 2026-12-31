@@ -190,7 +190,7 @@ def scope(args: argparse.Namespace) -> int:
     from rig.domain.access import expand
     from rig.domain.notes import Scope
     from rig.errors import RigError
-    from rig.mem.link import busy, locked
+    from rig.mem.link import locked
     from rig.mem.notes import Dropped, NoSuchNote, lost_lines, move_note, telling_messages
 
     home, folders, access = session()
@@ -204,9 +204,7 @@ def scope(args: argparse.Namespace) -> int:
         raise NoSuchNote() from None
     dropped = Dropped()
     try:
-        with locked(home) as mine:
-            if not mine:
-                raise busy()
+        with locked(home):
             moved = move_note(real, side, home, folders, access.search, dropped)
     except OSError as e:
         for line in lost_lines(dropped, home):

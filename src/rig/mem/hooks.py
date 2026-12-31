@@ -144,9 +144,10 @@ def check_call(call: Call) -> dict[str, str]:
 
 
 def link_new_notes(home: Path, folders: Folders) -> None:
-    from rig.mem.link import link_all
+    from rig.mem.link import LinkBusy, link_all
 
-    link_all(home, folders)
+    with suppress(LinkBusy):
+        link_all(home, folders)
 
 
 def adds_context(handler: Callable[[Call], str]) -> Callable[[Call], dict[str, str]]:
