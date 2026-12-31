@@ -22,10 +22,11 @@ Keep this isolation in each new test. A test must not touch `~/.agents/verify`, 
 
 1. Install the pinned versions once: `uv venv --python 3.14 && uv pip install --group dev`.
 2. Lint `src` and `tests`: `.venv/bin/ruff check .`. Add `--fix` to apply the safe fixes.
-3. Type-check `src` in strict mode: `.venv/bin/mypy`.
+3. Format `src` and `tests`: `.venv/bin/ruff format .`.
+4. Type-check `src` in strict mode: `.venv/bin/mypy`.
 
-The `lint` job in CI runs both. The versions are in the `dev` group of `pyproject.toml`.
-Do not run `ruff format`. The code does not follow its style.
+The `lint` job in CI runs all three. The versions are in the `dev` group of `pyproject.toml`.
+A line has at most 100 characters. `ruff format` does not split a long string or comment, so split it by hand.
 Fix a type error in the code. Do not add `cast` or `# type: ignore` to hide it.
 
 ## Code map

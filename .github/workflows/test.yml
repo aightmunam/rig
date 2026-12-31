@@ -15,6 +15,7 @@ jobs:
           python-version: '3.14'
       - run: pip install --group dev
       - run: ruff check --output-format=github .
+      - run: ruff format --check .
       - run: mypy
 
   test:

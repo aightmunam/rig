@@ -34,40 +34,131 @@ from rig.run_commands import check, cleanup, doctor, info, info_args, up, up_arg
 COMMANDS: dict[str, Command] = {
     c.name: c
     for c in (
-        Command("up", Group.HEALTH, "Start the scratch services and the app, then wait until it is ready.",
-                "rig up --mode real --run login", True, up, up_args, owner_check=False),
-        Command("doctor", Group.HEALTH, "Check that the running app answers its doctor probes.",
-                "rig doctor", False, doctor),
-        Command("cleanup", Group.HEALTH, "Stop the app and the scratch services. Keep the evidence.",
-                "rig cleanup", True, cleanup),
-        Command("check", Group.HEALTH, "Validate rig.toml: keys, placeholders and local hosts only.",
-                "rig check", False, check, owner_check=False),
-        Command("info", Group.INSPECT, "Show the checkout, the run state, the ports and the evidence dir.",
-                "rig info evidence", False, info, info_args, owner_check=False),
-        Command("routes", Group.INSPECT, "List the HTTP routes from the OpenAPI document.",
-                "rig routes --grep items", False, routes, routes_args),
-        Command("db", Group.INSPECT, "Run SQL in the scratch database service. Reads and writes.",
-                "rig db 'select 1' --proof seed", True, db, db_args),
-        Command("call", Group.INTERACT, "Send an HTTP request to the running app and record it as proof. "
-                "Secret-named headers are masked; bodies are stored in clear.",
-                "rig call items POST /items '{\"name\": \"a\"}' -H 'X-Trace: 1'", True, call, call_args),
-        Command("run", Group.INTERACT, "Run a command in the lane env of the running run and record it as proof.",
-                "rig run seed -- python3 manage.py seed", True, run, run_args),
-        Command("publish", Group.INTERACT, "Publish one message to the scratch broker.",
-                "rig publish payload.json --proof ev", True, publish, publish_args),
-        Command("wait-settle", Group.INTERACT, "Wait until the watched queues are empty.",
-                "rig wait-settle", False, wait_settle, wait_settle_args),
-        Command("logs", Group.STREAM, "Print the app log of the current run.",
-                "rig logs --grep error", False, logs, logs_args),
-        Command("queues", Group.STREAM, "List the broker queues and their message counts.",
-                "rig queues", False, queues),
+        Command(
+            "up",
+            Group.HEALTH,
+            "Start the scratch services and the app, then wait until it is ready.",
+            "rig up --mode real --run login",
+            True,
+            up,
+            up_args,
+            owner_check=False,
+        ),
+        Command(
+            "doctor",
+            Group.HEALTH,
+            "Check that the running app answers its doctor probes.",
+            "rig doctor",
+            False,
+            doctor,
+        ),
+        Command(
+            "cleanup",
+            Group.HEALTH,
+            "Stop the app and the scratch services. Keep the evidence.",
+            "rig cleanup",
+            True,
+            cleanup,
+        ),
+        Command(
+            "check",
+            Group.HEALTH,
+            "Validate rig.toml: keys, placeholders and local hosts only.",
+            "rig check",
+            False,
+            check,
+            owner_check=False,
+        ),
+        Command(
+            "info",
+            Group.INSPECT,
+            "Show the checkout, the run state, the ports and the evidence dir.",
+            "rig info evidence",
+            False,
+            info,
+            info_args,
+            owner_check=False,
+        ),
+        Command(
+            "routes",
+            Group.INSPECT,
+            "List the HTTP routes from the OpenAPI document.",
+            "rig routes --grep items",
+            False,
+            routes,
+            routes_args,
+        ),
+        Command(
+            "db",
+            Group.INSPECT,
+            "Run SQL in the scratch database service. Reads and writes.",
+            "rig db 'select 1' --proof seed",
+            True,
+            db,
+            db_args,
+        ),
+        Command(
+            "call",
+            Group.INTERACT,
+            "Send an HTTP request to the running app and record it as proof. "
+            "Secret-named headers are masked; bodies are stored in clear.",
+            "rig call items POST /items '{\"name\": \"a\"}' -H 'X-Trace: 1'",
+            True,
+            call,
+            call_args,
+        ),
+        Command(
+            "run",
+            Group.INTERACT,
+            "Run a command in the lane env of the running run and record it as proof.",
+            "rig run seed -- python3 manage.py seed",
+            True,
+            run,
+            run_args,
+        ),
+        Command(
+            "publish",
+            Group.INTERACT,
+            "Publish one message to the scratch broker.",
+            "rig publish payload.json --proof ev",
+            True,
+            publish,
+            publish_args,
+        ),
+        Command(
+            "wait-settle",
+            Group.INTERACT,
+            "Wait until the watched queues are empty.",
+            "rig wait-settle",
+            False,
+            wait_settle,
+            wait_settle_args,
+        ),
+        Command(
+            "logs",
+            Group.STREAM,
+            "Print the app log of the current run.",
+            "rig logs --grep error",
+            False,
+            logs,
+            logs_args,
+        ),
+        Command(
+            "queues",
+            Group.STREAM,
+            "List the broker queues and their message counts.",
+            "rig queues",
+            False,
+            queues,
+        ),
     )
 }
 
 
 def build_parser() -> argparse.ArgumentParser:
     groups = "\n\n".join(
-        f"{g.value}:\n" + "\n".join(f"  {c.name:<13}{c.help}" for c in COMMANDS.values() if c.group is g)
+        f"{g.value}:\n"
+        + "\n".join(f"  {c.name:<13}{c.help}" for c in COMMANDS.values() if c.group is g)
         for g in Group
     )
     parser = argparse.ArgumentParser(
@@ -80,9 +171,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", help="print machine-readable JSON")
-    common.add_argument("--lane", type=lane_name, help="the run identity (default: main in the main checkout, else git's worktree id, which is "
-                             "the worktree dir name with a number added when two worktrees share a dir name; "
-                             "rig info lane prints it)")
+    common.add_argument(
+        "--lane",
+        type=lane_name,
+        help="the run identity (default: main in the main checkout, else git's worktree id, "
+        "which is the worktree dir name with a number added when two worktrees share a dir name; "
+        "rig info lane prints it)",
+    )
     sub = parser.add_subparsers(metavar="<command>", required=True)
     for c in COMMANDS.values():
         p = sub.add_parser(
@@ -93,7 +188,9 @@ def build_parser() -> argparse.ArgumentParser:
             formatter_class=argparse.RawDescriptionHelpFormatter,
         )
         if c.destructive:
-            p.add_argument("--dry-run", action="store_true", help="print what would run, and run nothing")
+            p.add_argument(
+                "--dry-run", action="store_true", help="print what would run, and run nothing"
+            )
         c.add_args(p)
         p.set_defaults(command=c)
     return parser
@@ -123,10 +220,15 @@ def main(argv: list[str] | None = None) -> int:
         if isinstance(e, OSError):
             e = RigError(
                 f"{args.command.name} failed: {e}",
-                "check the path and permissions in the error (for Docker, install it or fix RIG_DOCKER); "
+                "check the path and permissions in the error "
+                "(for Docker, install it or fix RIG_DOCKER); "
                 "then rig cleanup and retry",
             )
-        text = json.dumps({"error": e.msg, "fix": e.fix}) if args.json else f"error: {e.msg}\nfix: {e.fix}"
+        text = (
+            json.dumps({"error": e.msg, "fix": e.fix})
+            if args.json
+            else f"error: {e.msg}\nfix: {e.fix}"
+        )
         print(text, file=sys.stderr)
         return 1
 

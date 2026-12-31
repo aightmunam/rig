@@ -27,17 +27,39 @@ def _git(cwd: Path, *args: str) -> str | None:
 
 def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
     start = Path(override).expanduser() if override else cwd
-    # Without a commit, git fails on HEAD after it printed the three paths, so read the lines and not the exit code.
-    lines = subprocess.run(["git", "-C", str(start), "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir",
-                            "--absolute-git-dir", "--short", "HEAD"], check=False, capture_output=True, text=True).stdout.strip().split("\n")
+    # Without a commit, git fails on HEAD after it printed the three paths.
+    # So read the lines and not the exit code.
+    lines = (
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(start),
+                "rev-parse",
+                "--path-format=absolute",
+                "--show-toplevel",
+                "--git-common-dir",
+                "--absolute-git-dir",
+                "--short",
+                "HEAD",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        .stdout.strip()
+        .split("\n")
+    )
     if lines == [""]:
         raise RigError(
             f"{start} is not inside a git checkout",
             "cd into a checkout of the repo (main or a worktree), or set RIG_REPO to its path",
         )
     if len(lines) not in (3, 4):
-        raise RigError(f"git printed unexpected paths for {start}: {lines}",
-                       "use git 2.31 or newer, and a checkout path without a newline")
+        raise RigError(
+            f"git printed unexpected paths for {start}: {lines}",
+            "use git 2.31 or newer, and a checkout path without a newline",
+        )
     tree, common, git_dir = lines[0], lines[1], Path(lines[2])
     return Checkout(
         tree=Path(tree),
@@ -51,7 +73,9 @@ def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
 
 def run_name(name: str) -> str:
     if not name or "/" in name or name.startswith(".") or name in ("latest", "latest.tmp"):
-        raise argparse.ArgumentTypeError(f"{name!r} must be one dir name, not latest, and not start with a dot")
+        raise argparse.ArgumentTypeError(
+            f"{name!r} must be one dir name, not latest, and not start with a dot"
+        )
     return name
 
 
@@ -70,8 +94,13 @@ def current_lane(checkout: Checkout, flag: str | None) -> str:
     try:
         name = lane_name(source)
     except argparse.ArgumentTypeError as e:
-        raise RigError(f"worktree {checkout.tree} (git id {source}): {e}", "pass --lane NAME") from e
+        raise RigError(
+            f"worktree {checkout.tree} (git id {source}): {e}", "pass --lane NAME"
+        ) from e
     if name == MAIN_LANE:
-        raise RigError(f"worktree {checkout.tree} has git id {MAIN_LANE}, the name of the main checkout's lane",
-                       "pass --lane NAME")
+        raise RigError(
+            f"worktree {checkout.tree} has git id {MAIN_LANE}, "
+            "the name of the main checkout's lane",
+            "pass --lane NAME",
+        )
     return name

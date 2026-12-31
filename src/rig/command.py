@@ -11,7 +11,16 @@ from typing import Any
 from rig.checkout import MAIN_LANE, Checkout
 from rig.config import Config
 from rig.errors import RigError, StateError
-from rig.lanes import Failure, Lane, Phase, RunState, is_live, read_state, readable_lane_states, stateless_slot
+from rig.lanes import (
+    Failure,
+    Lane,
+    Phase,
+    RunState,
+    is_live,
+    read_state,
+    readable_lane_states,
+    stateless_slot,
+)
 
 
 @dataclass
@@ -62,29 +71,43 @@ class Command:
 
 
 def check_owner(checkout: Checkout, lane: Lane, command: str) -> None:
-    """Refuse to act on a run that another checkout started, e.g. a second clone of the repo that also uses lane main."""
+    """Refuse to act on a run that another checkout started.
+
+    An example is a second clone of the repo that also uses lane main.
+    """
     try:
         state = read_state(lane)
     except StateError:
         return
     if state is None or Path(state.tree).resolve() == checkout.tree.resolve():
         return
-    raise RigError(f"lane {lane.name} of {lane.repo} belongs to {state.tree}, not to this checkout {checkout.tree}",
-                   f"to act on that run: rig {command} --lane {lane.name}. "
-                   f"To start a separate run here: rig up --lane NAME, then pass --lane NAME to each command")
+    raise RigError(
+        f"lane {lane.name} of {lane.repo} belongs to {state.tree}, "
+        f"not to this checkout {checkout.tree}",
+        f"to act on that run: rig {command} --lane {lane.name}. "
+        f"To start a separate run here: rig up --lane NAME, then pass --lane NAME to each command",
+    )
 
 
 def require_up(ctx: Ctx) -> RunState:
     lane = ctx.paths
     state = read_state(lane)
     if state is None:
-        names = [other.name for other, s in readable_lane_states(lane.repo) if other != lane and is_live(other, s)]
+        names = [
+            other.name
+            for other, s in readable_lane_states(lane.repo)
+            if other != lane and is_live(other, s)
+        ]
         if not names:
             raise RigError(f"no run of {lane.repo} is up", "rig up")
-        raise RigError(f"no run of {lane.repo} is up in lane {lane.name} (up lanes: {', '.join(names)})",
-                       "rig up, or " + ", or ".join(f"pass --lane {name}" for name in names))
+        raise RigError(
+            f"no run of {lane.repo} is up in lane {lane.name} (up lanes: {', '.join(names)})",
+            "rig up, or " + ", or ".join(f"pass --lane {name}" for name in names),
+        )
     if state.phase is not Phase.UP:
-        raise RigError(f"the run of {lane.repo} is {state.phase.value}, not UP", "rig cleanup, then rig up")
+        raise RigError(
+            f"the run of {lane.repo} is {state.phase.value}, not UP", "rig cleanup, then rig up"
+        )
     return state
 
 
@@ -99,5 +122,7 @@ def failed_start(state: RunState) -> RigError:
     where = f"step {f.step}" if f.step else "startup"
     code = f" (exit {f.exit_code})" if f.exit_code is not None else ""
     log = f"\nlog: {f.log}" if f.log else ""
-    return RigError(f"the run of {state.repo} FAILED at {where}{code}:\n{f.error}{log}",
-                    "fix the cause, then rig up (it recovers the failed run)")
+    return RigError(
+        f"the run of {state.repo} FAILED at {where}{code}:\n{f.error}{log}",
+        "fix the cause, then rig up (it recovers the failed run)",
+    )

@@ -15,10 +15,13 @@ from rig.config import Step
 from rig.errors import RigError
 
 
-def run_bounded(argv: list[str], what: str, timeout: float, fix: str,
-                env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+def run_bounded(
+    argv: list[str], what: str, timeout: float, fix: str, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env, check=False)
+        return subprocess.run(
+            argv, capture_output=True, text=True, timeout=timeout, env=env, check=False
+        )
     except subprocess.TimeoutExpired:
         raise RigError(f"{what} timed out after {round(timeout, 1):g} s", fix) from None
 
@@ -32,16 +35,29 @@ def exit_text(what: str, r: subprocess.CompletedProcess[str]) -> str:
     return f"{what} exited {r.returncode}:\n{(r.stdout + r.stderr)[-OUTPUT_TAIL:]}"
 
 
-def run_checked(argv: list[str], what: str, fix: str, cwd: str | None = None,
-                env: dict[str, str] | None = None, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
-    r = subprocess.run(argv, capture_output=True, text=True, cwd=cwd, env=env, timeout=timeout, check=False)
+def run_checked(
+    argv: list[str],
+    what: str,
+    fix: str,
+    cwd: str | None = None,
+    env: dict[str, str] | None = None,
+    timeout: float | None = None,
+) -> subprocess.CompletedProcess[str]:
+    r = subprocess.run(
+        argv, capture_output=True, text=True, cwd=cwd, env=env, timeout=timeout, check=False
+    )
     if r.returncode != 0:
         raise RigError(exit_text(what, r), fix)
     return r
 
 
 def port_owner(port: int) -> str | None:
-    r = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"], check=False, capture_output=True, text=True)
+    r = subprocess.run(
+        ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
     table = r.stdout.strip()
     if not table:
         return None
@@ -50,8 +66,12 @@ def port_owner(port: int) -> str | None:
 
 
 def process_cwd(pid: str) -> str:
-    r = subprocess.run(["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"], check=False, capture_output=True, text=True)
-    return next((line[1:] for line in r.stdout.splitlines() if line.startswith("n")), "an unknown directory")
+    r = subprocess.run(
+        ["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"], check=False, capture_output=True, text=True
+    )
+    return next(
+        (line[1:] for line in r.stdout.splitlines() if line.startswith("n")), "an unknown directory"
+    )
 
 
 def owns_port(pid: int, port: int) -> bool:
@@ -60,14 +80,21 @@ def owns_port(pid: int, port: int) -> bool:
     rig starts each app in a new session, so the app pid leads its group. A wrapper such as npm run,
     cargo run or go run starts the server as a child in that group.
     """
-    r = subprocess.run(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], check=False, capture_output=True, text=True)
-    return any(int(listener) == pid or group_of(int(listener)) == pid for listener in r.stdout.split())
+    r = subprocess.run(
+        ["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return any(
+        int(listener) == pid or group_of(int(listener)) == pid for listener in r.stdout.split()
+    )
 
 
 def group_of(pid: int) -> int | None:
     try:
         return os.getpgid(pid)
-    except (ProcessLookupError, PermissionError):
+    except ProcessLookupError, PermissionError:
         return None
 
 
@@ -158,16 +185,29 @@ def leads_group(pid: int) -> bool:
 
 
 def tail(path: Path, n: int) -> str:
-    lines = path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else []
+    lines = (
+        path.read_text(encoding="utf-8", errors="replace").splitlines() if path.is_file() else []
+    )
     return "\n".join(lines[-n:])
 
 
-def spawn(step: Step, argv: list[str], cwd: str, env: dict[str, str], out: IO[str]) -> subprocess.Popen[bytes]:
+def spawn(
+    step: Step, argv: list[str], cwd: str, env: dict[str, str], out: IO[str]
+) -> subprocess.Popen[bytes]:
     try:
-        return subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
-                                stderr=subprocess.STDOUT, start_new_session=True)
+        return subprocess.Popen(
+            argv,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
     except OSError as e:
-        raise RigError(f"step {step.name} did not start: {e}", f"fix the cmd or cwd of {step.name} in rig.toml") from e
+        raise RigError(
+            f"step {step.name} did not start: {e}", f"fix the cmd or cwd of {step.name} in rig.toml"
+        ) from e
 
 
 SETUP_PID = "setup.pid"
@@ -175,8 +215,17 @@ APP_PID = "app.pid"
 
 
 def process_started(pid: int) -> str | None:
-    """The start time of pid, as ps prints it, or None. With the pid it names one process, also after pid reuse."""
-    r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], check=False, capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+    """The start time of pid, as ps prints it, or None.
+
+    With the pid it names one process, also after pid reuse.
+    """
+    r = subprocess.run(
+        ["ps", "-o", "lstart=", "-p", str(pid)],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={**os.environ, "LC_ALL": "C"},
+    )
     return " ".join(r.stdout.split()) or None if r.returncode == 0 else None
 
 
@@ -188,27 +237,37 @@ class PidRecord:
 
 
 def record_process(path: Path, pid: int, name: str) -> None:
-    path.write_text(json.dumps(asdict(PidRecord(pid, name, process_started(pid)))), encoding="utf-8")
+    path.write_text(
+        json.dumps(asdict(PidRecord(pid, name, process_started(pid)))), encoding="utf-8"
+    )
 
 
 def recorded_process(path: Path) -> PidRecord | None:
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     if not isinstance(record, dict) or type(record.get("pid")) is not int:
         return None
     started = record.get("started")
-    return PidRecord(record["pid"], str(record.get("name", "?")), None if started is None else str(started))
+    return PidRecord(
+        record["pid"], str(record.get("name", "?")), None if started is None else str(started)
+    )
 
 
 def is_recorded(record: PidRecord) -> bool:
-    """True when the recorded pid still runs the process that rig started, not a later process with the same pid."""
+    """True when the recorded pid still runs the process that rig started.
+
+    A later process with the same pid gives False.
+    """
     return record.started is None or process_started(record.pid) == " ".join(record.started.split())
 
 
 def run_step(step: Step, argv: list[str], cwd: str, env: dict[str, str], log: Path) -> int:
-    """Run one step to its end. Until then run/setup.pid names its process group, so a teardown after a crash stops it."""
+    """Run one step to its end.
+
+    Until then run/setup.pid names its process group, so a teardown after a crash stops it.
+    """
     record = log.parent / SETUP_PID
     with log.open("w") as out:
         proc = spawn(step, argv, cwd, env, out)

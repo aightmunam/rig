@@ -28,12 +28,16 @@ def routes_args(parser: argparse.ArgumentParser) -> None:
 
 def db_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("sql", help="the SQL, passed as the last argument of the db step")
-    parser.add_argument("--proof", type=run_name, help="append the SQL and its output to evidence/<run>/<proof>.txt")
+    parser.add_argument(
+        "--proof", type=run_name, help="append the SQL and its output to evidence/<run>/<proof>.txt"
+    )
 
 
 def url_path(path: str) -> str:
     if not path.startswith("/"):
-        raise argparse.ArgumentTypeError(f"{path!r} must start with /, it is appended to the base URL")
+        raise argparse.ArgumentTypeError(
+            f"{path!r} must start with /, it is appended to the base URL"
+        )
     return path
 
 
@@ -45,48 +49,87 @@ def header_arg(value: str) -> tuple[str, str]:
 
 
 def call_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("proof", type=run_name, help="append the exchange to evidence/<run>/<proof>.txt")
+    parser.add_argument(
+        "proof", type=run_name, help="append the exchange to evidence/<run>/<proof>.txt"
+    )
     parser.add_argument("method", help="the HTTP method, for example GET")
-    parser.add_argument("path", type=url_path, help="the path after the base URL, for example /items")
+    parser.add_argument(
+        "path", type=url_path, help="the path after the base URL, for example /items"
+    )
     parser.add_argument("body", nargs="?", help="the request body, sent as application/json")
-    parser.add_argument("-H", "--header", type=header_arg, action="append", default=[], help="an extra 'Name: value' header")
+    parser.add_argument(
+        "-H",
+        "--header",
+        type=header_arg,
+        action="append",
+        default=[],
+        help="an extra 'Name: value' header",
+    )
 
 
 RUN_TIMEOUT = 600
 
 
 def run_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("proof", type=run_name, help="append the command and its output to evidence/<run>/<proof>.txt")
-    parser.add_argument("--cwd", default="{tree}", help="the working dir; placeholders expand (default: {tree})")
-    parser.add_argument("--timeout", type=float, default=RUN_TIMEOUT, help=f"stop the command after this many seconds (default: {RUN_TIMEOUT})")
+    parser.add_argument(
+        "proof",
+        type=run_name,
+        help="append the command and its output to evidence/<run>/<proof>.txt",
+    )
+    parser.add_argument(
+        "--cwd", default="{tree}", help="the working dir; placeholders expand (default: {tree})"
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=RUN_TIMEOUT,
+        help=f"stop the command after this many seconds (default: {RUN_TIMEOUT})",
+    )
     parser.add_argument("argv", nargs="+", help="the command, after --")
 
 
 def run(ctx: Ctx) -> Result:
     cfg, args = ctx.config, ctx.args
     if not args.timeout > 0:
-        raise RigError("run --timeout must be more than 0", f"rig run --timeout {RUN_TIMEOUT} <proof> -- <command>")
+        raise RigError(
+            "run --timeout must be more than 0",
+            f"rig run --timeout {RUN_TIMEOUT} <proof> -- <command>",
+        )
     if args.dry_run:
         tctx = placeholders(cfg, ctx.checkout, ctx.paths, slot=lane_slot(ctx))
-        command = f"cd {expand(args.cwd, tctx)} && {shlex.join(expand_known(t, tctx) for t in args.argv)}"
+        command = (
+            f"cd {expand(args.cwd, tctx)} && {shlex.join(expand_known(t, tctx) for t in args.argv)}"
+        )
         return Result(0, {"commands": [command]}, command)
     state = require_up(ctx)
     tctx = run_ctx(cfg, state)
     argv = [expand_known(t, tctx) for t in args.argv]
     cwd = expand(args.cwd, tctx)
     try:
-        proc = subprocess.Popen(argv, cwd=cwd, env=app_env(cfg, pick_mode(cfg, state.mode), tctx), stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-                                start_new_session=True)
+        proc = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            env=app_env(cfg, pick_mode(cfg, state.mode), tctx),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+            start_new_session=True,
+        )
     except OSError as e:
-        raise RigError(f"run: {argv[0]} could not start: {e.strerror}",
-                       "check the command path, or rig run --dry-run <proof> -- <command> to see the command") from e
+        raise RigError(
+            f"run: {argv[0]} could not start: {e.strerror}",
+            "check the command path, or rig run --dry-run <proof> -- <command> to see the command",
+        ) from e
     head = f"--- run: {shlex.join(argv)} (cwd {cwd})\n"
     output, timed_out = wait_group(proc, args.timeout)
     if timed_out:
         append_proof(state, args.proof, f"{head}{output}TIMEOUT after {args.timeout:g} s\n")
-        raise RigError(f"run timed out after {args.timeout:g} s",
-                       "raise --timeout, or rig run --dry-run <proof> -- <command> to see the command")
+        raise RigError(
+            f"run timed out after {args.timeout:g} s",
+            "raise --timeout, or rig run --dry-run <proof> -- <command> to see the command",
+        )
     code = exit_code(proc.returncode)
     append_proof(state, args.proof, f"{head}{output}EXIT: {code}\n")
     return Result(code, {"exit_code": code, "output": output}, output.rstrip("\n"))
@@ -102,7 +145,10 @@ def append_proof(state: RunState, name: str, text: str) -> None:
 def db(ctx: Ctx) -> Result:
     cfg, sql, proof = ctx.config, ctx.args.sql, ctx.args.proof
     if cfg.db is None:
-        raise RigError("rig.toml has no db step", "add db = { name, cmd } to rig.toml; cmd is the args after compose")
+        raise RigError(
+            "rig.toml has no db step",
+            "add db = { name, cmd } to rig.toml; cmd is the args after compose",
+        )
     slot = lane_slot(ctx)
     tctx = placeholders(cfg, ctx.checkout, ctx.paths, slot=slot)
     argv = [*compose_argv(cfg, "db", slot), *(expand(t, tctx) for t in cfg.db.cmd), sql]
@@ -110,14 +156,25 @@ def db(ctx: Ctx) -> Result:
         return Result(0, {"commands": [shlex.join(argv)]}, shlex.join(argv))
     state = require_up(ctx) if proof else None
     try:
-        r = subprocess.run(argv, check=False, capture_output=True, text=True, env=compose_env(slot_ports(cfg, slot)))
+        r = subprocess.run(
+            argv,
+            check=False,
+            capture_output=True,
+            text=True,
+            env=compose_env(slot_ports(cfg, slot)),
+        )
     except OSError as e:
-        raise RigError(f"db step {cfg.db.name} could not start: {e}",
-                       f"check the executable {argv[0]} and start the scratch services with rig up") from e
+        raise RigError(
+            f"db step {cfg.db.name} could not start: {e}",
+            f"check the executable {argv[0]} and start the scratch services with rig up",
+        ) from e
     if state is not None:
         append_proof(state, proof, f"--- sql: {sql}\n{r.stdout}{r.stderr}")
     if r.returncode != 0:
-        raise RigError(exit_text(f"db step {cfg.db.name}", r), "fix the SQL, or start the scratch services with rig up")
+        raise RigError(
+            exit_text(f"db step {cfg.db.name}", r),
+            "fix the SQL, or start the scratch services with rig up",
+        )
     return Result(0, {"output": r.stdout}, r.stdout.rstrip("\n"))
 
 
@@ -130,7 +187,10 @@ def send(request: urllib.request.Request) -> tuple[int, list[tuple[str, str]], b
         with response:
             return response.status, list(response.headers.items()), response.read()
     except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
-        raise RigError(f"{request.get_method()} {request.full_url} failed: {e}", "check the app with rig doctor") from e
+        raise RigError(
+            f"{request.get_method()} {request.full_url} failed: {e}",
+            "check the app with rig doctor",
+        ) from e
 
 
 def parsed(body: str) -> object:
@@ -152,8 +212,11 @@ def header_block(headers: list[tuple[str, str]]) -> str:
 
 
 def no_base(cfg: Config) -> RigError:
-    return RigError(f"the run of {cfg.repo} has no base URL",
-                    "add app = <port> to [ports] in rig.toml, and base_url if the app does not serve http://127.0.0.1:{port.app}")
+    return RigError(
+        f"the run of {cfg.repo} has no base URL",
+        "add app = <port> to [ports] in rig.toml, "
+        "and base_url if the app does not serve http://127.0.0.1:{port.app}",
+    )
 
 
 def call(ctx: Ctx) -> Result:
@@ -165,15 +228,28 @@ def call(ctx: Ctx) -> Result:
         command = f"{args.method.upper()} {state.base}{args.path}"
         return Result(0, {"commands": [command]}, command)
     json_type = {"Content-Type": "application/json"} if args.body is not None else {}
-    headers = header_dict([*json_type.items(), *call_headers(cfg, run_ctx(cfg, state), HTTP_TIMEOUT).items(), *args.header])
+    headers = header_dict(
+        [
+            *json_type.items(),
+            *call_headers(cfg, run_ctx(cfg, state), HTTP_TIMEOUT).items(),
+            *args.header,
+        ]
+    )
     data = args.body.encode() if args.body is not None else None
-    request = urllib.request.Request(state.base + args.path, data=data, headers=headers, method=args.method.upper())
+    request = urllib.request.Request(
+        state.base + args.path, data=data, headers=headers, method=args.method.upper()
+    )
     status, response_headers, raw = send(request)
     body = raw.decode("utf-8", "replace")
     masked = mask_headers(response_headers)
-    append_proof(state, args.proof, f"--- {request.method} {args.path}\nREQUEST HEADERS:\n{header_block(mask_headers(list(headers.items())))}"
-                 f"REQUEST BODY:\n{args.body or ''}\nSTATUS: {status}\n"
-                 f"RESPONSE HEADERS:\n{header_block(masked)}RESPONSE BODY:\n{body}")
+    append_proof(
+        state,
+        args.proof,
+        f"--- {request.method} {args.path}\nREQUEST HEADERS:\n"
+        f"{header_block(mask_headers(list(headers.items())))}"
+        f"REQUEST BODY:\n{args.body or ''}\nSTATUS: {status}\n"
+        f"RESPONSE HEADERS:\n{header_block(masked)}RESPONSE BODY:\n{body}",
+    )
     return Result(0, {"status": status, "headers": dict(masked), "body": parsed(body)}, body)
 
 
@@ -186,14 +262,21 @@ def routes(ctx: Ctx) -> Result:
     if "base" not in tctx:
         raise no_base(cfg)
     url = tctx["base"] + expand(cfg.openapi, tctx)
-    status, _, body = send(urllib.request.Request(url, headers=call_headers(cfg, tctx, HTTP_TIMEOUT)))
+    status, _, body = send(
+        urllib.request.Request(url, headers=call_headers(cfg, tctx, HTTP_TIMEOUT))
+    )
     try:
         paths = json.loads(body)["paths"] if status == 200 else None
-    except (ValueError, KeyError, TypeError):
+    except ValueError, KeyError, TypeError:
         paths = None
     if not isinstance(paths, dict) or any(not isinstance(item, dict) for item in paths.values()):
-        raise RigError(f"{url} answered {status} with invalid OpenAPI paths", "check openapi in rig.toml, and that the app is up")
-    lines = [f"{m.upper()} {path}" for path, item in paths.items() for m in item if m in OPENAPI_METHODS]
+        raise RigError(
+            f"{url} answered {status} with invalid OpenAPI paths",
+            "check openapi in rig.toml, and that the app is up",
+        )
+    lines = [
+        f"{m.upper()} {path}" for path, item in paths.items() for m in item if m in OPENAPI_METHODS
+    ]
     if ctx.args.grep:
         lines = [line for line in lines if ctx.args.grep in line]
     return Result(0, lines, "\n".join(lines))
@@ -205,7 +288,9 @@ def logs_args(parser: argparse.ArgumentParser) -> None:
 
 
 def wait_settle_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--timeout", type=float, help="seconds to wait (default: settle_timeout in rig.toml)")
+    parser.add_argument(
+        "--timeout", type=float, help="seconds to wait (default: settle_timeout in rig.toml)"
+    )
 
 
 def publish_args(parser: argparse.ArgumentParser) -> None:
@@ -216,7 +301,9 @@ def publish_args(parser: argparse.ArgumentParser) -> None:
 def publish(ctx: Ctx) -> Result:
     cfg, args = ctx.config, ctx.args
     if cfg.publish is None:
-        raise RigError("publish: rig.toml has no publish step", "add publish = { name, cmd } to rig.toml")
+        raise RigError(
+            "publish: rig.toml has no publish step", "add publish = { name, cmd } to rig.toml"
+        )
     state = require_up(ctx)
     tctx = run_ctx(cfg, state)
     payload = Path(args.file).expanduser().resolve()
@@ -227,18 +314,30 @@ def publish(ctx: Ctx) -> Result:
     try:
         body = payload.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as e:
-        raise RigError(f"publish cannot read {payload}: {e}", "use a readable UTF-8 payload file") from e
+        raise RigError(
+            f"publish cannot read {payload}: {e}", "use a readable UTF-8 payload file"
+        ) from e
     try:
-        r = subprocess.run(argv, check=False, cwd=expand(cfg.publish.cwd, tctx),
-                           env=app_env(cfg, pick_mode(cfg, state.mode), tctx), capture_output=True, text=True)
+        r = subprocess.run(
+            argv,
+            check=False,
+            cwd=expand(cfg.publish.cwd, tctx),
+            env=app_env(cfg, pick_mode(cfg, state.mode), tctx),
+            capture_output=True,
+            text=True,
+        )
     except OSError as e:
-        raise RigError(f"publish step {cfg.publish.name} could not start: {e}",
-                       "fix publish.cmd or publish.cwd in rig.toml") from e
+        raise RigError(
+            f"publish step {cfg.publish.name} could not start: {e}",
+            "fix publish.cmd or publish.cwd in rig.toml",
+        ) from e
     if args.proof:
         append_proof(state, args.proof, f"--- publish: {payload}\n{body}\n{r.stdout}{r.stderr}")
     if r.returncode != 0:
-        raise RigError(exit_text(f"publish step {cfg.publish.name}", r),
-                       "check publish in rig.toml and the scratch broker with rig doctor")
+        raise RigError(
+            exit_text(f"publish step {cfg.publish.name}", r),
+            "check publish in rig.toml and the scratch broker with rig doctor",
+        )
     return Result(0, {"output": r.stdout}, r.stdout.rstrip("\n"))
 
 
@@ -259,15 +358,21 @@ def parse_queues(text: str) -> list[QueueRow]:
             name, ready, unacked, consumers = line.split("\t")
             rows.append(QueueRow(name, int(ready), int(unacked), int(consumers)))
         except ValueError as e:
-            raise RigError(f"queues output has an invalid row: {line!r}",
-                           "check queues.cmd returns name, messages_ready, messages_unacknowledged, consumers as tab-separated fields") from e
+            raise RigError(
+                f"queues output has an invalid row: {line!r}",
+                "check queues.cmd returns name, messages_ready, messages_unacknowledged, "
+                "consumers as tab-separated fields",
+            ) from e
     return rows
 
 
 def read_queues(ctx: Ctx, deadline: float | None = None) -> list[QueueRow]:
     cfg = ctx.config
     if cfg.queues is None:
-        raise RigError("rig.toml has no queues step", "add queues = { name, cmd } to rig.toml; cmd is the args after compose")
+        raise RigError(
+            "rig.toml has no queues step",
+            "add queues = { name, cmd } to rig.toml; cmd is the args after compose",
+        )
     state = require_up(ctx)
     tctx = run_ctx(cfg, state, deadline=deadline)
     argv = [*compose_argv(cfg, "queues", state.slot), *(expand(t, tctx) for t in cfg.queues.cmd)]
@@ -275,13 +380,19 @@ def read_queues(ctx: Ctx, deadline: float | None = None) -> list[QueueRow]:
     if timeout is not None and timeout <= 0:
         raise subprocess.TimeoutExpired(argv, timeout)
     try:
-        r = run_checked(argv, f"queues step {cfg.queues.name}",
-                        "check queues in rig.toml and start the scratch services with rig up",
-                        cwd=expand(cfg.queues.cwd, tctx), env=app_env(cfg, pick_mode(cfg, state.mode), tctx),
-                        timeout=timeout)
+        r = run_checked(
+            argv,
+            f"queues step {cfg.queues.name}",
+            "check queues in rig.toml and start the scratch services with rig up",
+            cwd=expand(cfg.queues.cwd, tctx),
+            env=app_env(cfg, pick_mode(cfg, state.mode), tctx),
+            timeout=timeout,
+        )
     except OSError as e:
-        raise RigError(f"queues step {cfg.queues.name} could not start: {e}",
-                       "fix queues.cmd or queues.cwd in rig.toml and check docker is installed") from e
+        raise RigError(
+            f"queues step {cfg.queues.name} could not start: {e}",
+            "fix queues.cmd or queues.cwd in rig.toml and check docker is installed",
+        ) from e
     return parse_queues(r.stdout)
 
 
@@ -295,7 +406,9 @@ def wait_settle(ctx: Ctx) -> Result:
     cfg = ctx.config
     timeout = cfg.settle_timeout if ctx.args.timeout is None else ctx.args.timeout
     if not 0 <= timeout < float("inf"):
-        raise RigError("wait-settle timeout must be finite and nonnegative", "use rig wait-settle --timeout 10")
+        raise RigError(
+            "wait-settle timeout must be finite and nonnegative", "use rig wait-settle --timeout 10"
+        )
     deadline = time.monotonic() + timeout
     by_name = {}
     unsettled = list(cfg.settle_queues)
@@ -306,19 +419,31 @@ def wait_settle(ctx: Ctx) -> Result:
         try:
             rows = read_queues(ctx, deadline=deadline)
         except subprocess.TimeoutExpired as e:
-            raise RigError(f"queues did not settle after {timeout}s: {', '.join(cfg.settle_queues)} (queue poll timed out)",
-                           "rig logs --grep error") from e
+            raise RigError(
+                f"queues did not settle after {timeout}s: "
+                f"{', '.join(cfg.settle_queues)} (queue poll timed out)",
+                "rig logs --grep error",
+            ) from e
         by_name = {q.name: q for q in rows}
-        unsettled = [name for name in cfg.settle_queues
-                     if name not in by_name or by_name[name].ready != 0 or by_name[name].unacked != 0]
+        unsettled = [
+            name
+            for name in cfg.settle_queues
+            if name not in by_name or by_name[name].ready != 0 or by_name[name].unacked != 0
+        ]
         if time.monotonic() >= deadline:
             break
         if not unsettled:
-            return Result(0, {"settled": True, "queues": [asdict(q) for q in rows]}, "settled " + ", ".join(cfg.settle_queues))
+            return Result(
+                0,
+                {"settled": True, "queues": [asdict(q) for q in rows]},
+                "settled " + ", ".join(cfg.settle_queues),
+            )
         time.sleep(min(0.5, max(0, deadline - time.monotonic())))
     details = ", ".join(
         f"{name} (ready={by_name[name].ready}, unacked={by_name[name].unacked})"
-        if name in by_name else f"{name} (missing)" for name in (unsettled or cfg.settle_queues)
+        if name in by_name
+        else f"{name} (missing)"
+        for name in (unsettled or cfg.settle_queues)
     )
     raise RigError(f"queues did not settle after {timeout}s: {details}", "rig logs --grep error")
 
