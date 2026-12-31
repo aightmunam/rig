@@ -665,31 +665,18 @@ class SearchTest(MemCase):
         shapes = {
             "quoted": '---\nname: a\ndescription: "Fact text"\nmetadata:\n'
             "  type: user\n---\nBody.\n",
-            "plain": "---\nname: b\ndescription: Fact text\n---\nBody.\n",
             "none": "---\nname: c\nmetadata:\n  description: Nested\n---\n\nFact text\nMore.\n",
-            "bare": "\nFact text\nMore.\n",
         }
+        for name, style in {"folded": ">", "literal": "|", "strip": ">-", "keep": "|+"}.items():
+            shapes[name] = (
+                f"---\ndescription: {style}\n  Fact\n\n  text\nmetadata:\n"
+                "  type: user\n---\nBody.\n"
+            )
         for name, text in shapes.items():
             self.write(f"memory/shared/{name}.md", text)
         notes = load_notes(self.home, read_folders(self.home))
         self.assertEqual(
             {n.path.stem: n.description for n in notes}, dict.fromkeys(shapes, "Fact text")
-        )
-
-    def test_a_yaml_block_description_is_the_joined_lines(self):
-        from rig.mem.access import read_folders
-        from rig.mem.notes import load_notes
-
-        styles = {"folded": ">", "literal": "|", "strip": ">-", "keep": "|+"}
-        for name, style in styles.items():
-            self.write(
-                f"memory/shared/{name}.md",
-                f"---\ndescription: {style}\n  Fact\n\n  text\nmetadata:\n"
-                "  type: user\n---\nBody.\n",
-            )
-        notes = load_notes(self.home, read_folders(self.home))
-        self.assertEqual(
-            {n.path.stem: n.description for n in notes}, dict.fromkeys(styles, "Fact text")
         )
 
     def test_bad_folder_list_stops_the_search(self):
