@@ -74,6 +74,24 @@ Else `rig mem` is not sure which text is about which note, so it removes the who
 `scope` and `link` then print the index and the other notes of the line, and you add a line for each of them again.
 They do not print a link that holds the name of a file that leaves, and the link of a session start prints nothing. `rig mem check` lists each note that lost its line as `not in MEMORY.md`.
 
+### Lines that can still tell about a note
+
+A line with no such link stays, also when it can tell about a note that went to the private side.
+After a move to the private side, `scope` and `link` name these lines in each `MEMORY.md` of the shared project, with the numbers they have then:
+
+```
+~/memory/shared/projects/app/MEMORY.md: lines 3, 7 can still tell about a note that went to the private side. Correct them
+```
+
+A line is named when one of these is true:
+
+- It holds the file name of the note, without its extension, as a whole word, such as `[[pay]]`, `` `pay.md` `` or `~/notes/pay.md`. Upper and lower case do not matter. `rig mem` also looks without percent codes and without the `\` of Markdown escapes.
+- For `scope` only: it holds the `name` of the note from its frontmatter. `link` looks for file names only, because it can run in a folder that cannot read the note.
+- It is indented deeper than a line from which this run took the link of the note, with no line of the same or a smaller indent between them. Blank lines do not count.
+
+`rig mem` changes none of these lines, so read and correct them. It prints no text of a line and no name of a note.
+The link of a session start names no line.
+
 A link whose path has a `)` is not seen as a link to another note, so that note can lose its line with no message.
 A `MEMORY.md` that itself moves to the private side keeps its lines.
 

@@ -190,7 +190,7 @@ def scope(args: argparse.Namespace) -> int:
     from rig.domain.notes import Scope
     from rig.errors import RigError
     from rig.mem.link import busy, locked
-    from rig.mem.notes import NoSuchNote, lost_lines, move_note
+    from rig.mem.notes import Dropped, NoSuchNote, lost_lines, move_note, telling_messages
 
     home, folders, access = session()
     side = Scope(args.side)
@@ -201,23 +201,25 @@ def scope(args: argparse.Namespace) -> int:
             raise NoSuchNote()
     except OSError:
         raise NoSuchNote() from None
-    lost: dict[Path, dict[str, None]] = {}
+    dropped = Dropped()
     try:
         with locked(home) as mine:
             if not mine:
                 raise busy()
-            moved = move_note(real, side, home, folders, access.search, lost)
+            moved = move_note(real, side, home, folders, access.search, dropped)
     except OSError as e:
-        for line in lost_lines(lost, home):
+        for line in lost_lines(dropped, home):
             print(line)
         raise RigError(
             f"cannot move the note: {e.strerror}", "check the permissions of ~/memory"
         ) from None
     print(f"moved to {side.value}" if moved else f"already {side.value}")
-    for line in lost_lines(lost, home):
+    for line in lost_lines(dropped, home):
         print(line)
     if moved and side is Scope.PRIVATE and (home / "memory" / ".git").is_dir():
         print("if a sync pushed the note, it stays in the git history of the remote")
+    for line in telling_messages(dropped, home):
+        print(line)
     return 0
 
 

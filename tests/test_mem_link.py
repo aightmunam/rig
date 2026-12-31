@@ -562,6 +562,38 @@ class JoinedLineTest(LinkTools, MemCase):
         self.index("- [elm](elm.md)\n")
         self.assertEqual(self.linked(), ("- [elm](elm.md)\n", ""))
 
+    def telling(self, numbers):
+        word, it = ("lines", "them") if "," in numbers else ("line", "it")
+        return (
+            f"~/memory/shared/projects/Developer-app/MEMORY.md: {word} {numbers} can still tell "
+            f"about a note that went to the private side. Correct {it}\n"
+        )
+
+    def test_the_lines_that_can_still_tell_are_named_after_the_other_messages(self):
+        self.memory("secret.md", "---\nname: tall tree\n---\ns\n")
+        self.index(
+            "- [s](secret.md)\n  more of it\n- [[secret]]\n- the tall tree\n"
+            "- [s](secret.md), [elm](elm.md)\n"
+        )
+        r = self.run_link("link")
+        self.assertEqual(r.stdout, self.lost("elm.md") + self.telling("1, 2"))
+
+    def test_the_numbers_are_those_of_the_joined_index(self):
+        self.target("- [a](a.md)\n- [b](b.md)\n")
+        self.index("- [s](secret.md)\n  more of it\n- `secret.md`\n")
+        r = self.run_link("link")
+        self.assertEqual(r.stdout, self.telling("3, 4"))
+
+    def test_dry_run_names_no_line(self):
+        self.index("- [[secret]]\n")
+        self.assertNotIn("can still tell", self.run_link("link", "--dry-run").stdout)
+
+    def test_an_index_that_goes_private_is_not_named(self):
+        self.folder_list(FOLDERS + f"private {self.folder()}/sub\n")
+        self.memory("sub/secret.md", "s\n")
+        self.memory("sub/MEMORY.md", "- [[secret]]\n")
+        self.assertEqual(self.run_link("link").stdout, "")
+
     def test_the_lost_line_is_named_when_a_file_then_fails_to_move(self):
         self.target("- [s](secret.md) hush, [elm](elm.md)\n")
         private = self.moved("Developer-app", "private")
@@ -625,10 +657,11 @@ class StartHookTest(LinkTools, HookCase):
             + f"private ~/.claude/projects/{self.project('Developer/app')}/memory/secret.md\n"
         )
         self.memory("secret.md", "s\n")
-        self.memory("MEMORY.md", "- [s](secret.md), [elm](elm.md)\n")
+        self.memory("MEMORY.md", "- [s](secret.md), [elm](elm.md)\n- [[secret]]\n")
         self.assertEqual(self.start(env={"RIG_MEM_HOME": str(self.home)}), "")
         self.assertEqual(
-            (self.folder().is_symlink(), files(self.folder())), (True, {"MEMORY.md": ""})
+            (self.folder().is_symlink(), files(self.folder())),
+            (True, {"MEMORY.md": "- [[secret]]\n"}),
         )
         self.assertEqual(self.errors(), [])
 

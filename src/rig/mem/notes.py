@@ -6,15 +6,16 @@ import os
 import re
 import stat
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from rig.domain.access import parts_below, private_roots, project_below, strictest
-from rig.domain.notes import INDEX_NAMES, Note, Scope, claude_name, note_from
+from rig.domain.notes import INDEX_NAMES, Note, Scope, claude_name, note_from, parse
 from rig.errors import RigError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+    from collections.abc import Callable, Collection, Iterable, Iterator
 
     from rig.domain.access import Folders
 
@@ -22,6 +23,20 @@ if TYPE_CHECKING:
 class NoSuchNote(RigError):
     def __init__(self) -> None:
         super().__init__("no such note", "find the note with rig mem search <words>")
+
+
+@dataclass(frozen=True)
+class Dropped:
+    """What one run took out of the index files, to tell the user about it.
+
+    lost has the other notes of the lines that go, by index. below has the indented lines below a
+    link that was taken, by index. went has (private path, name) of each note that leaves, by its
+    shared project folder.
+    """
+
+    lost: dict[Path, dict[str, None]] = field(default_factory=dict)
+    below: dict[Path, set[bytes]] = field(default_factory=dict)
+    went: dict[Path, list[tuple[Path, str]]] = field(default_factory=dict)
 
 
 def below(real: str, roots: Iterable[Path | str]) -> bool:
@@ -161,12 +176,12 @@ def move_note(
     home: Path,
     folders: Folders,
     visible: tuple[Scope, ...],
-    lost: dict[Path, dict[str, None]],
+    dropped: Dropped,
 ) -> bool:
     """Move a note of ~/memory to a side. Return False when it is there already.
 
     A note whose scope is not in visible is the same as a note that does not exist.
-    lost takes the other notes of the index lines that go, as in drop_notes.
+    dropped takes what drop_notes took, and the names of a note that leaves the shared side.
     """
 
     def seen(path: Path) -> bool:
@@ -204,9 +219,12 @@ def move_note(
             "rename one of the two notes, then run this again",
         )
     target.parent.mkdir(parents=True, exist_ok=True)
-    drop_notes(
-        [Path(*parts[3:])], Path(memory, *parts[:3]), lost, home.joinpath("memory", *parts[:3])
-    )
+    project = home.joinpath("memory", *parts[:3])
+    if side is Scope.PRIVATE:
+        given = parse(read_text(source) or "")[0].get("name")
+        names = filter(None, (source.stem, given))
+        dropped.went[project] = [(target, name) for name in names]
+    drop_notes([Path(*parts[3:])], Path(memory, *parts[:3]), dropped, project)
     os.rename(source, target)
     return True
 
@@ -276,7 +294,7 @@ def without_notes(line: bytes, own: list[str], names: list[str], folder: Path) -
 def drop_notes(
     leaving: list[Path],
     project: Path,
-    lost: dict[Path, dict[str, None]],
+    dropped: Dropped,
     place: Path,
     skip: Collection[Path] = (),
 ) -> None:
@@ -284,19 +302,26 @@ def drop_notes(
 
     leaving has the paths of the notes from project. An index in skip stays as it is.
     A line that also links another note keeps that one, or goes as a whole. For a line that goes,
-    lost gets the other notes that no line links now, by the path of the index below place, but no
-    name of a note that leaves.
+    dropped.lost gets the other notes that no line links now, by the path of the index below place,
+    but no name of a note that leaves.
     """
-    from rig.domain.index import link_to
+    from rig.domain.index import indented_below, link_to
 
     names = [path.stem for path in leaving]
+    notes = [p for p in leaving if p.suffix == ".md" and p.name not in INDEX_NAMES]
     for folder in dict.fromkeys(parent for path in leaving for parent in path.parents):
         index = project / folder / "MEMORY.md"
         if index in skip or not index.is_file():
             continue
         own = [str(path.relative_to(folder)) for path in leaving if path.is_relative_to(folder)]
         link = link_to(map(os.fsencode, own))
+        of_notes = [str(p.relative_to(folder)) for p in notes if p.is_relative_to(folder)]
         lines = index.read_bytes().splitlines(keepends=True)
+        under = dropped.below.setdefault(place / folder / "MEMORY.md", set())
+        if of_notes:
+            to_note = link_to(map(os.fsencode, of_notes))
+            taken = {n for n, line in enumerate(lines) if to_note.search(with_decoded(line))}
+            under.update(indented_below(lines, taken))
         kept, gone = [], []
         for line in lines:
             if not link.search(with_decoded(line)):
@@ -308,10 +333,12 @@ def drop_notes(
                 gone += others
             elif rest:
                 kept.append(rest)
+                if line.rstrip(b"\r\n") in under:
+                    under.add(rest.rstrip(b"\r\n"))
         if kept != lines:
             write_index(index, kept)
         if gone := unlisted(index, gone):
-            lost.setdefault(place / folder / "MEMORY.md", {}).update(dict.fromkeys(gone))
+            dropped.lost.setdefault(place / folder / "MEMORY.md", {}).update(dict.fromkeys(gone))
 
 
 def unlisted(index: Path, names: Iterable[str]) -> list[str]:
@@ -320,12 +347,37 @@ def unlisted(index: Path, names: Iterable[str]) -> list[str]:
     return [name for name in names if name not in linked]
 
 
-def lost_lines(lost: Mapping[Path, Iterable[str]], home: Path) -> Iterator[str]:
+def printable(index: Path, home: Path) -> str:
+    return str(index).replace(str(home), "~", 1).encode(errors="replace").decode()
+
+
+def lost_lines(dropped: Dropped, home: Path) -> Iterator[str]:
     """Yield what to tell the user about each index that lost the line of a note that stays."""
-    for index, names in lost.items():
-        if names := unlisted(index, names):
+    for index, others in dropped.lost.items():
+        if names := unlisted(index, others):
             listed = ", ".join(names).encode(errors="replace").decode()
             yield (
-                f"{str(index).replace(str(home), '~', 1)}: removed a line that also linked "
+                f"{printable(index, home)}: removed a line that also linked "
                 f"{listed}. Add a line for each of them again"
             )
+
+
+def telling_messages(dropped: Dropped, home: Path) -> Iterator[str]:
+    """Yield what to tell the user about each shared index that can still tell about a note."""
+    from rig.domain.index import telling_lines
+
+    for project, went in dropped.went.items():
+        names = [name for target, name in went if os.path.lexists(target)]
+        if not names:
+            continue
+        for index in sorted(project.rglob("MEMORY.md")):
+            if index.is_symlink() or not index.is_file():
+                continue
+            lines = index.read_bytes().splitlines(keepends=True)
+            numbers = telling_lines(lines, names, dropped.below.get(index, set()))
+            if numbers:
+                word, them = ("line", "it") if len(numbers) == 1 else ("lines", "them")
+                yield (
+                    f"{printable(index, home)}: {word} {', '.join(map(str, numbers))} can still "
+                    f"tell about a note that went to the private side. Correct {them}"
+                )

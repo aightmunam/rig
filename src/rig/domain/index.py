@@ -15,6 +15,7 @@ BEFORE_PATH = rb"\(\s*<?(?:\./)*"
 AFTER_PATH = rb"[\s>]*(?:[#\"'(][^)]*)?\)"
 LINK_TARGET = re.compile(rb"\]" + BEFORE_PATH + NOTE_PATH + AFTER_PATH)
 NOTE_LINK = re.compile(LINK_TEXT + LINK_TARGET.pattern)
+MARKDOWN_ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
 
 
 @dataclass(frozen=True)
@@ -78,3 +79,55 @@ def split_line(line: bytes) -> IndexLine | None:
         return None
     texts[0] = texts[0][first.start() :]
     return IndexLine(marker, tuple(map(IndexPart, texts)), line[len(body) :])
+
+
+def indented_below(lines: list[bytes], taken: Collection[int]) -> set[bytes]:
+    """The lines that are indented below one of the taken lines, without their line ends.
+
+    taken has the places of the lines in the list. A blank line does not end what is below.
+    """
+    found, depth = set(), None
+    for place, line in enumerate(lines):
+        if not line.strip():
+            continue
+        wide = line.expandtabs(4)
+        indent = len(wide) - len(wide.lstrip())
+        if depth is not None and indent > depth:
+            found.add(line.rstrip(b"\r\n"))
+        else:
+            depth = indent if place in taken else None
+    return found
+
+
+def comparable(text: str) -> str:
+    """A text in one Unicode form and one case."""
+    from unicodedata import normalize  # a hook that reads no index does not need it
+
+    return normalize("NFC", normalize("NFC", text).casefold())
+
+
+def written_forms(line: bytes) -> list[str]:
+    """A line as written, without its percent codes, and both without Markdown escapes."""
+    from urllib.parse import unquote  # slow to import, and each hook loads this module
+
+    text = line.decode(errors="surrogateescape")
+    return [
+        comparable(form)
+        for plain in (text, unquote(text))
+        for form in (plain, MARKDOWN_ESCAPE.sub(r"\1", plain))
+    ]
+
+
+def telling_lines(lines: list[bytes], names: Iterable[str], below: Collection[bytes]) -> list[int]:
+    """The numbers of the lines that can still tell about a note that left.
+
+    Such a line holds one of the names as a whole word, or is one of the lines below a link that
+    was taken.
+    """
+    words = "|".join(re.escape(comparable(name)) for name in names)
+    name = re.compile(rf"(?<![\w-])(?:{words})(?![\w-])")
+    return [
+        number
+        for number, line in enumerate(lines, 1)
+        if line.rstrip(b"\r\n") in below or any(map(name.search, written_forms(line)))
+    ]

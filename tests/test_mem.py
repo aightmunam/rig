@@ -1068,6 +1068,111 @@ class IndexLineTest(MemCase):
         self.assertEqual((r.returncode, r.stdout), (2, lost("elm.md")), r.stderr)
 
 
+def telling(numbers, index="MEMORY.md"):
+    word, it = ("lines", "them") if "," in numbers else ("line", "it")
+    return (
+        f"~/memory/shared/projects/app/{index}: {word} {numbers} can still tell about a note "
+        f"that went to the private side. Correct {it}\n"
+    )
+
+
+class TellingLineTest(MemCase):
+    """scope names the index lines that can still tell about the note that went."""
+
+    PROJECT = "memory/shared/projects/app"
+
+    def scope(self, text, note="oak.md", body="x\n", code=0, side="private"):
+        shutil.rmtree(self.home / "memory/shared", ignore_errors=True)
+        shutil.rmtree(self.home / "memory/private/projects", ignore_errors=True)
+        self.write(f"{self.PROJECT}/elm.md", "x\n")
+        self.write(f"{self.PROJECT}/{note}", body)
+        index = self.write(f"{self.PROJECT}/MEMORY.md", text)
+        r = self.mem("scope", f"~/{self.PROJECT}/{note}", side, cwd=self.home)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return index.read_text(), r.stdout
+
+    def test_each_form_of_the_file_name_is_found(self):
+        for note, line in (
+            ("oak.md", "- [[oak]] is tall"),
+            ("oak.md", "- `oak.md` is tall"),
+            ("oak.md", "- [o](/srv/oak.md) tall"),
+            ("oak.md", "- [o](~/oak.md) tall"),
+            ("oak.md", "- [o](../oak.md) tall"),
+            ("oak.md", "- [o](oak.md?x) tall"),
+            ("oak.md", "- the OAK is tall"),
+            ("oak.md", "- [o](o%61k.md?x) tall"),
+            ("my_oak.md", "- see my\\_oak"),
+            ("Zu\u0308ri.md", "- see Z\u00fcri"),
+        ):
+            with self.subTest(line=line):
+                text = f"- cloak, oak-like and my_oaks\n{line}\n"
+                self.assertEqual(
+                    self.scope(text, note), (text, "moved to private\n" + telling("2"))
+                )
+
+    def test_the_name_in_the_frontmatter_is_found(self):
+        text = "- the Tall Tree\n- a tree\n"
+        out = self.scope(text, body="---\nname: tall tree\n---\nx\n")
+        self.assertEqual(out, (text, "moved to private\n" + telling("1")))
+
+    def test_the_indented_lines_below_a_taken_link_are_named(self):
+        out = self.scope(
+            "- [oak](oak.md) sun\n  more of it\n\n    deeper\n"
+            "  - [elm](elm.md) dry\n- next\n  under next\n"
+        )
+        self.assertEqual(
+            out,
+            (
+                "  more of it\n\n    deeper\n  - [elm](elm.md) dry\n- next\n  under next\n",
+                "moved to private\n" + telling("1, 3, 4"),
+            ),
+        )
+        out = self.scope("- [oak](oak.md) a; [elm](elm.md) b\n\tdetail\n")
+        self.assertEqual(
+            out, ("- [elm](elm.md) b\n\tdetail\n", "moved to private\n" + telling("2"))
+        )
+        out = self.scope("  - [oak](oak.md)\n  level\n    below level\n")
+        self.assertEqual(out, ("  level\n    below level\n", "moved to private\n"))
+
+    def test_an_indented_line_that_lost_a_part_is_named(self):
+        out = self.scope("- [oak](oak.md) sun\n  - [oak](oak.md) a; [elm](elm.md) b\n")
+        self.assertEqual(out, ("  - [elm](elm.md) b\n", "moved to private\n" + telling("1")))
+
+    def test_each_index_of_the_project_is_named(self):
+        self.write(f"{self.PROJECT}/other/MEMORY.md", "keep\n- [[oak]]\n")
+        shutil.copytree(self.home / self.PROJECT / "other", self.home / "kept")
+        index = self.home / self.PROJECT / "other/MEMORY.md"
+        self.write(f"{self.PROJECT}/oak.md", "x\n")
+        self.write(f"{self.PROJECT}/MEMORY.md", "- [[oak]]\n")
+        (self.home / "memory/.git").mkdir()
+        r = self.mem("scope", f"~/{self.PROJECT}/oak.md", "private", cwd=self.home)
+        self.assertEqual(index.read_text(), "keep\n- [[oak]]\n")
+        self.assertEqual(
+            r.stdout,
+            "moved to private\n"
+            "if a sync pushed the note, it stays in the git history of the remote\n"
+            + telling("1")
+            + telling("2", "other/MEMORY.md"),
+        )
+
+    def test_nothing_is_named_when_no_note_went_to_the_private_side(self):
+        text = "- [[oak]]\n"
+        out = self.scope(text, side="shared")
+        self.assertEqual(out, (text, "already shared\n"))
+        target = self.home / "memory/private/projects/app"
+        target.mkdir(parents=True)
+        target.chmod(0o500)
+        self.addCleanup(target.chmod, 0o700)
+        self.write(f"{self.PROJECT}/oak.md", "x\n")
+        self.write(f"{self.PROJECT}/MEMORY.md", text)
+        r = self.mem("scope", f"~/{self.PROJECT}/oak.md", "private", cwd=self.home)
+        self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr)
+        self.write("memory/private/projects/b/oak.md", "x\n")
+        self.write("memory/private/projects/b/MEMORY.md", text)
+        r = self.mem("scope", "~/memory/private/projects/b/oak.md", "shared", cwd=self.home)
+        self.assertEqual(r.stdout, "moved to shared\n")
+
+
 class CheckScopeTest(MemCase):
     def test_check_leaves_private_notes_out_of_a_work_folder(self):
         self.write("memory/private/projects/journal/secret.md", "Start `~/gone.sh`.")

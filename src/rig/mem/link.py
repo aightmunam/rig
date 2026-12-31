@@ -13,7 +13,16 @@ from typing import TYPE_CHECKING
 from rig.domain.link import LinkBusy, Linked, Move, PrivateMove, SharedMove
 from rig.domain.notes import INDEX_NAMES, Scope, claude_name, project_name
 from rig.errors import RigError
-from rig.mem.notes import below, drop_notes, lost_lines, scope_of, shared_project, write_index
+from rig.mem.notes import (
+    Dropped,
+    below,
+    drop_notes,
+    lost_lines,
+    scope_of,
+    shared_project,
+    telling_messages,
+    write_index,
+)
 from rig.mem.state import state_dir
 
 if TYPE_CHECKING:
@@ -159,12 +168,10 @@ def remove_empty(folder: Path) -> None:
             os.rmdir(path)
 
 
-def link_folder(
-    home: Path, move: Move, lost: dict[Path, dict[str, None]]
-) -> list[tuple[Path, Path]]:
+def link_folder(home: Path, move: Move, dropped: Dropped) -> list[tuple[Path, Path]]:
     """Link one note folder. Return the (source, target) pairs that stay where they are.
 
-    lost takes the other notes of the index lines that go, as in drop_notes.
+    dropped takes what drop_notes took, and the names of the notes that go to the private side.
     """
     target, private = (
         projects_dir(home, side) / move.project for side in (move.side, Scope.PRIVATE)
@@ -180,8 +187,11 @@ def link_folder(
     if kept:
         return kept
     leaving = [path.relative_to(move.folder) for path in move.apart]
+    went = [(private / path.relative_to(move.folder), path.stem) for path in notes_in(move.apart)]
+    if went:
+        dropped.went.setdefault(target, []).extend(went)
     for project in (move.folder, target):
-        drop_notes(leaving, project, lost, target, skip=move.apart)
+        drop_notes(leaving, project, dropped, target, skip=move.apart)
     kept = move_files(apart) or ([] if fresh else move_files(rest))
     if kept:
         return kept
@@ -215,11 +225,9 @@ def locked(home: Path) -> Iterator[bool]:
             yield True
 
 
-def link_all(
-    home: Path, folders: Folders, lost: dict[Path, dict[str, None]] | None = None
-) -> Linked | LinkBusy:
+def link_all(home: Path, folders: Folders, dropped: Dropped | None = None) -> Linked | LinkBusy:
     """Link each note folder that has a note."""
-    lost = {} if lost is None else lost
+    dropped = Dropped() if dropped is None else dropped
     if not folder_list(home).is_file():
         return Linked()
     with locked(home) as mine:
@@ -228,7 +236,7 @@ def link_all(
         kept, failures = [], []
         for move in plan(home, folders):
             try:
-                kept += link_folder(home, move, lost)
+                kept += link_folder(home, move, dropped)
             except OSError as e:
                 failures.append((move.folder, e))
     return Linked(tuple(kept), tuple(failures))
@@ -288,13 +296,16 @@ def link(home: Path, folders: Folders, dry_run: bool) -> int:
             private = count if move.side is Scope.PRIVATE else len(notes_in(move.apart))
             print(f"{move.project}: {count - private} shared, {private} private")
         return report_unshared(home, folders)
-    lost: dict[Path, dict[str, None]] = {}
-    result = link_all(home, folders, lost)
+    dropped = Dropped()
+    result = link_all(home, folders, dropped)
     if isinstance(result, LinkBusy):
         raise busy()
-    for line in lost_lines(lost, home):
+    for line in lost_lines(dropped, home):
         print(line)
-    return max(report(result), report_unshared(home, folders))
+    code = max(report(result), report_unshared(home, folders))
+    for line in telling_messages(dropped, home):
+        print(line)
+    return code
 
 
 def linked_project(folder: Path, home: Path) -> str:
