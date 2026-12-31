@@ -7,56 +7,22 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from rig.mem.access import ACCESS, expand, folder_of
+from rig.domain.access import ACCESS, expand, private_roots
+from rig.domain.guard import PATH_FIELDS, named_paths, words_of
+from rig.domain.notes import INDEX_NAMES, Scope
+from rig.mem.access import folder_of
 from rig.mem.cli import shown
-from rig.mem.notes import (
-    INDEX_NAMES,
-    Scope,
-    below,
-    claude_project,
-    location,
-    named,
-    private_roots,
-    scope_of,
-)
+from rig.mem.notes import below, claude_project, location, named, scope_of
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from rig.mem.access import Folders
+    from rig.domain.access import Folders
 
 REASON = "This path is private to other folders. Ask the user if you need it."
-FIELDS = ("command", "file_path", "path", "notebook_path", "pattern")
-PATH_FIELDS = ("file_path", "path", "notebook_path")
 NOT_OPENING = ("Write", "Edit", "NotebookEdit", "apply_patch", "Glob")
 PATH_CHARS = 4096
-PATCH_FILE = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$", re.MULTILINE)
 HOME_VARIABLE = re.compile(r"\$\{HOME\}|\$HOME")
-BETWEEN_WORDS = re.compile(r"""[\s"'=<>();|&`,:@\[\]{}]+""")
-SHELL_WORD = re.compile(r"""(?:\\.|"[^"]*"|'[^']*'|[^\s"'\\;|&<>()=`])+""", re.DOTALL)
-ESCAPED_WORD = re.compile(r"""(?:\\.|[^\s\\=<>();|&`,:@\[\]{}])+""", re.DOTALL)
-QUOTING = re.compile(r"""\\(.)|["']""", re.DOTALL)
-BETWEEN_QUOTES = re.compile(r"""["'=<>();|&`\n]+""")
-
-
-def named_paths(tool: str, tool_input: dict[str, Any]) -> str:
-    """The text of a tool call that can name a path, one value on each line."""
-    text = "\n".join(
-        tool_input[field] for field in FIELDS if isinstance(tool_input.get(field), str)
-    )
-    return "\n".join(PATCH_FILE.findall(text)) if tool == "apply_patch" else text
-
-
-def words_of(text: str) -> set[str]:
-    """Each part of a free text that can be a path, also one with a space in it."""
-    plain = BETWEEN_WORDS.split(text)
-    unquoted = (
-        QUOTING.sub(r"\1", word)
-        for form in (SHELL_WORD, ESCAPED_WORD)
-        for word in form.findall(text)
-    )
-    spaced = (part.strip() for part in BETWEEN_QUOTES.split(text))
-    return {word for word in (*plain, *unquoted, *spaced) if "/" in word}
 
 
 def paths_of(tool: str, tool_input: dict[str, Any], cwd: str, home: Path) -> set[str]:

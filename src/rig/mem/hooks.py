@@ -10,11 +10,14 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from rig.mem.access import ACCESS, folder_of, mem_home, read_folders
+from rig.domain.access import ACCESS
+from rig.domain.notes import claude_name
+from rig.domain.recall import recall_text
+from rig.mem.access import folder_of, mem_home, read_folders
 from rig.mem.cli import shown as short_path
 from rig.mem.guard import guard
-from rig.mem.notes import claude_name, load_notes, read_text
-from rig.mem.recall import recall, recall_text
+from rig.mem.notes import load_notes, read_text
+from rig.mem.recall import recall
 from rig.mem.state import (
     CLIS,
     PROFILE_CHARS,
@@ -31,7 +34,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from types import FrameType
 
-    from rig.mem.access import Folder, Folders
+    from rig.domain.access import Folder, Folders
 
 TIME_LIMIT = 0.9
 

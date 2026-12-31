@@ -11,16 +11,17 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
+    from rig.domain.access import Access, Folders
+    from rig.domain.notes import Scope
     from rig.errors import RigError
-    from rig.mem.access import Access, Folders
-    from rig.mem.notes import Scope
 
 
 def session() -> tuple[Path, Folders, Access]:
     """The home, the folder list and the access of the current folder."""
     from pathlib import Path
 
-    from rig.mem.access import ACCESS, Folder, folder_of, mem_home, read_folders
+    from rig.domain.access import ACCESS, Folder
+    from rig.mem.access import folder_of, mem_home, read_folders
 
     home = mem_home()
     folders = read_folders(home)
@@ -142,7 +143,8 @@ def check(args: argparse.Namespace) -> int:
     from concurrent.futures import ThreadPoolExecutor
     from pathlib import Path
 
-    from rig.mem.notes import Scope, index_links, load_notes, location, read_text
+    from rig.domain.notes import Scope
+    from rig.mem.notes import index_links, load_notes, location, read_text
 
     home, folders, access = session()
     for note in sorted(load_notes(home, folders), key=lambda n: n.path):
@@ -184,10 +186,11 @@ def check(args: argparse.Namespace) -> int:
 
 
 def scope(args: argparse.Namespace) -> int:
+    from rig.domain.access import expand
+    from rig.domain.notes import Scope
     from rig.errors import RigError
-    from rig.mem.access import expand
     from rig.mem.link import busy, locked
-    from rig.mem.notes import NoSuchNote, Scope, lost_lines, move_note
+    from rig.mem.notes import NoSuchNote, lost_lines, move_note
 
     home, folders, access = session()
     side = Scope(args.side)

@@ -10,26 +10,15 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
+from rig.domain.notes import INDEX_NAMES, Scope, claude_name, project_name
 from rig.errors import RigError
-from rig.mem.notes import (
-    INDEX_NAMES,
-    Scope,
-    below,
-    claude_name,
-    drop_notes,
-    lost_lines,
-    scope_of,
-    shared_project,
-    write_index,
-)
+from rig.mem.notes import below, drop_notes, lost_lines, scope_of, shared_project, write_index
 from rig.mem.state import state_dir
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-    from rig.mem.access import Folders
-
-HOME_PROJECT = "_home"
+    from rig.domain.access import Folders
 
 RELINK = (
     "if the folder list is wrong or missing, correct it. Else turn off each schedule of "
@@ -51,14 +40,6 @@ def folder_list(home: Path) -> Path:
 
 def projects_dir(home: Path, side: Scope) -> Path:
     return home / "memory" / side.value / "projects"
-
-
-def project_name(claude: str, prefix: str) -> str:
-    """The folder name in ~/memory of a Claude project. No Claude name has a "_"."""
-    if claude == prefix:
-        return HOME_PROJECT
-    short = claude.removeprefix(prefix + "-")
-    return claude if short in ("", ".", "..") else short
 
 
 def known_projects(home: Path) -> set[str]:

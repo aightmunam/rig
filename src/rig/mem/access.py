@@ -3,19 +3,11 @@
 from __future__ import annotations
 
 import os
-from enum import Enum
 from pathlib import Path
-from typing import NamedTuple
 
+from rig.domain.access import Folder, Folders, expand
 from rig.errors import ConfigError
-from rig.mem.notes import Scope, below
-
-
-class Folders(NamedTuple):
-    shared: tuple[Path, ...] = ()
-    private: tuple[Path, ...] = ()
-    scratch: tuple[Path, ...] = ()
-    exclude: tuple[Path, ...] = ()
+from rig.mem.notes import below
 
 
 def read_folders(home: Path) -> Folders:
@@ -42,29 +34,6 @@ def read_folders(home: Path) -> Folders:
             raise ConfigError(f"{path}:{number}: the path must start with / or ~/", fix)
         paths[entry[0]].append(folder)
     return Folders(**{word: tuple(found) for word, found in paths.items()})
-
-
-def expand(path: str, home: Path) -> Path:
-    return home / path[2:] if path == "~" or path.startswith("~/") else Path(path)
-
-
-class Folder(Enum):
-    PRIVATE = "private"
-    SCRATCH = "scratch"
-    WORK = "work"
-
-
-class Access(NamedTuple):
-    recall: tuple[Scope, ...]
-    search: tuple[Scope, ...]
-    guard: bool
-
-
-ACCESS = {
-    Folder.PRIVATE: Access((Scope.SHARED, Scope.PRIVATE), (Scope.SHARED, Scope.PRIVATE), False),
-    Folder.SCRATCH: Access((Scope.SHARED,), (Scope.SHARED, Scope.PRIVATE), False),
-    Folder.WORK: Access((Scope.SHARED,), (Scope.SHARED,), True),
-}
 
 
 def folder_of(cwd: Path, home: Path, folders: Folders) -> Folder:

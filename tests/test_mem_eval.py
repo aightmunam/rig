@@ -30,8 +30,8 @@ def listed(*paths):
     return [{"path": path, "name": "", "description": ""} for path in paths]
 
 
-def file_hash(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def file_hash(*paths):
+    return hashlib.sha256(b"".join(path.read_bytes() for path in paths)).hexdigest()
 
 
 def returned(key, *notes, newer=(), edited=()):
@@ -40,7 +40,7 @@ def returned(key, *notes, newer=(), edited=()):
         "notes": list(notes),
         "newer": [n for n in notes if n in newer],
         "edited": [n for n in notes if n in edited],
-        "ranking": file_hash(ROOT / "src/rig/mem/recall.py"),
+        "ranking": file_hash(*(ROOT / f"src/rig/{part}/recall.py" for part in ("domain", "mem"))),
     }
 
 
@@ -611,7 +611,7 @@ class CommandTest(EvalCase):
     def test_a_result_of_another_ranking_is_a_setup_error(self):
         note = self.note("reload", "A dashboard reload kills the active runs.")
         code = self.write("recall.py", "MIN_WORDS = 2\n")
-        with mock.patch.object(mem_eval, "RANKING", code):
+        with mock.patch.object(mem_eval, "RANKING", (ROOT / "src/rig/mem/recall.py", code)):
             for name, advice in {"tune": "run tune again", "final": "for another ranking"}.items():
                 with self.subTest(name):
                     self.put("notes", *listed(note))
@@ -859,7 +859,7 @@ class ImportTest(MemCase):
     def test_a_broken_rig_module_does_not_exit_like_a_score_below_a_bar(self):
         tool = self.write("tools/mem_eval.py", (ROOT / "tools/mem_eval.py").read_text())
         self.write("src/rig/__init__.py", "")
-        self.write("src/rig/errors.py", "def broken(\n")
+        self.write("src/rig/domain/access.py", "def broken(\n")
         result = subprocess.run(
             [sys.executable, str(tool), "score", "tune"],
             check=False,

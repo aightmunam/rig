@@ -20,12 +20,15 @@ SRC = Path(__file__).resolve().parent.parent / "src"
 sys.path.insert(0, str(SRC))
 
 try:
+    from rig.domain.access import ACCESS, Folder, private_roots
+    from rig.domain.notes import claude_name
+    from rig.domain.recall import recall_text
     from rig.errors import RigError
-    from rig.mem.access import ACCESS, Folder, mem_home, read_folders
+    from rig.mem.access import mem_home, read_folders
     from rig.mem.cli import shown
     from rig.mem.hooks import repo_name
-    from rig.mem.notes import below, claude_name, load_notes, private_roots
-    from rig.mem.recall import recall, recall_text
+    from rig.mem.notes import below, load_notes
+    from rig.mem.recall import recall
 except Exception:
     if __name__ != "__main__":
         raise
@@ -34,7 +37,7 @@ except Exception:
 
 TYPED_SOURCES = {"t3-code": ("sdk",), "cli": ("typed", "queued", "suggestion_accepted")}
 EVAL = Path.home() / ".local/state/rig/mem/eval"
-RANKING = SRC / "rig/mem/recall.py"
+RANKING = (SRC / "rig/domain/recall.py", SRC / "rig/mem/recall.py")
 PER_SESSION = 20
 FINAL_PER_KIND = 25
 SETS = ("tune", "final")
@@ -250,8 +253,8 @@ def shared_notes(home: Path) -> list:
     ]
 
 
-def file_hash(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def file_hash(*paths: Path) -> str:
+    return hashlib.sha256(b"".join(path.read_bytes() for path in paths)).hexdigest()
 
 
 def note_times(path: Path) -> tuple:
@@ -395,7 +398,7 @@ def run_set(name: str) -> None:
     if name == "final" and target.exists():
         raise SetupError(f"{target} exists. final runs one time only, it is not for tuning")
     labelled_prompts(name)
-    hashes = {"ranking": file_hash(RANKING), "labels": file_hash(rows_path(f"{name}-labels"))}
+    hashes = {"ranking": file_hash(*RANKING), "labels": file_hash(rows_path(f"{name}-labels"))}
     home = mem_home()
     listed = listed_notes()
     notes = [
@@ -443,7 +446,7 @@ def first_of_each_kind(prompts: list, labels: dict) -> list:
 
 def current_run(name: str, ids) -> dict:
     """The run row of each id. A run of another ranking or of other labels is refused."""
-    ranking, labels = file_hash(RANKING), file_hash(rows_path(f"{name}-labels"))
+    ranking, labels = file_hash(*RANKING), file_hash(rows_path(f"{name}-labels"))
     run = {}
     for number, row in read_rows(f"{name}-run", RUN_FIELDS, ids):
         place = f"{rows_path(f'{name}-run')}:{number}"

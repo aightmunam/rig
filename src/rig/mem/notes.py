@@ -6,19 +6,18 @@ import os
 import re
 import stat
 import time
-from enum import Enum
-from itertools import takewhile
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 
+from rig.domain.access import private_roots
+from rig.domain.notes import INDEX_NAMES, Note, Scope, claude_name, parse
 from rig.errors import RigError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 
-    from rig.mem.access import Folders
+    from rig.domain.access import Folders
 
-INDEX_NAMES = ("MEMORY.md", "README.md")
 LINK_TEXT = rb"\[(?:[^\[\]]|\[[^\[\]]*\])*"
 NOTE_PATH = rb"((?!\s|\./)(?:(?!://|\]\()[^)#])*?\.md)"
 BEFORE_PATH = rb"\(\s*<?(?:\./)*"
@@ -27,28 +26,9 @@ LINK_TARGET = re.compile(rb"\]" + BEFORE_PATH + NOTE_PATH + AFTER_PATH)
 NOTE_LINK = re.compile(LINK_TEXT + LINK_TARGET.pattern)
 
 
-class Note(NamedTuple):
-    path: Path
-    name: str
-    description: str
-    body: str
-    scope: Scope
-    repo: str
-    edited: str
-
-
 class NoSuchNote(RigError):
     def __init__(self) -> None:
         super().__init__("no such note", "find the note with rig mem search <words>")
-
-
-class Scope(Enum):
-    SHARED = "shared"
-    PRIVATE = "private"
-
-
-def claude_name(path: Path | str) -> str:
-    return re.sub(r"[^A-Za-z0-9]", "-", str(path))
 
 
 def below(real: str, roots: Iterable[Path | str]) -> bool:
@@ -65,10 +45,6 @@ def claude_project(real: str, home: Path) -> str:
     projects = os.path.realpath(home / ".claude" / "projects")
     parts = os.path.relpath(real, projects).split(os.sep)
     return parts[0] if len(parts) > 2 and parts[0] != ".." and parts[1] == "memory" else ""
-
-
-def private_roots(home: Path, folders: Folders) -> tuple[Path, ...]:
-    return (home / "memory" / "private", *folders.private)
 
 
 def shared_project(project: str, folders: Folders) -> bool:
@@ -144,39 +120,6 @@ def read_text(path: Path) -> str | None:
         return path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-
-
-def parse(text: str) -> tuple[dict[str, str], str]:
-    """The top-level frontmatter fields of a note, and its body."""
-    lines = text.split("\n")
-    if lines[0] != "---" or "---" not in lines[1:]:
-        return {}, text
-    end = lines.index("---", 1)
-    fields = {}
-    for number in range(1, end):
-        key, colon, value = lines[number].partition(":")
-        if colon and not key.startswith((" ", "\t")):
-            value = value.strip()
-            fields[key] = (
-                block(lines[number + 1 : end])
-                if re.fullmatch(r"[>|][-+]?", value)
-                else unquote(value)
-            )
-    return fields, "\n".join(lines[end + 1 :])
-
-
-def block(lines: list[str]) -> str:
-    """The indented lines of a YAML block value, joined."""
-    held = takewhile(lambda line: not line.strip() or line.startswith((" ", "\t")), lines)
-    return " ".join(filter(None, map(str.strip, held)))
-
-
-def unquote(value: str) -> str:
-    if len(value) < 2 or value[0] != value[-1] or value[0] not in "\"'":
-        return value
-    if value[0] == "'":
-        return value[1:-1].replace("''", "'")
-    return re.sub(r'\\(["\\])', r"\1", value[1:-1])
 
 
 def note_paths(home: Path) -> Iterator[Path]:

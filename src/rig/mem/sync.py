@@ -10,16 +10,17 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from rig import thoughts
+from rig.domain.notes import INDEX_NAMES, Scope
 from rig.errors import ConfigError, RigError
 from rig.mem.access import read_folders
 from rig.mem.link import RELINK, unshared_links
-from rig.mem.notes import INDEX_NAMES, Scope, scope_of
+from rig.mem.notes import scope_of
 from rig.mem.state import state_dir
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-    from rig.mem.access import Folders
+    from rig.domain.access import Folders
 
 ALLOWED_FILES = (".gitignore", "profile.md")
 SHARED_PREFIX = "shared/"

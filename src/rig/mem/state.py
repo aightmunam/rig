@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from rig.mem.access import Folders
+    from rig.domain.access import Folders
 
 CLIS = ("claude", "codex", "gemini")
 LOGS = (*CLIS, "search", "unknown")
@@ -146,8 +146,9 @@ def profile_state(home: Path) -> str:
 
 def use_counts(home: Path, folders: Folders, events: list[dict[str, Any]]) -> str:
     """How many shared notes the log shows as used. The log holds no path of a private note."""
-    from rig.mem.access import expand
-    from rig.mem.notes import Scope, load_notes
+    from rig.domain.access import expand
+    from rig.domain.notes import Scope
+    from rig.mem.notes import load_notes
 
     notes = {os.path.realpath(n.path) for n in load_notes(home, folders) if n.scope is Scope.SHARED}
 

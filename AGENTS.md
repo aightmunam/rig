@@ -58,7 +58,7 @@ When `complexipy` fails, make the function simpler:
 | `src/rig/mem/` | `rig mem`. `cli()` in `__init__.py` loads it only for that command. |
 | `tools/` | Scripts that a developer runs by hand: `mem_eval.py` measures the recall, and `mem_probe.py` proves that hook text reaches a model. `release.py` checks the version of a release tag and prints its notes, also in the release workflow. |
 | `CHANGELOG.md` | The release notes of each version. |
-| `tests/test_rig.py`, `tests/test_rig_start.py` | Tests for the modules of `src/rig/` except `thoughts.py` and `mem/`. |
+| `tests/test_rig.py`, `tests/test_rig_start.py` | Tests for the modules of `src/rig/` except `thoughts.py`, `mem/` and the domain modules of `rig mem`. |
 | `tests/test_thoughts.py` | Tests for `src/rig/thoughts.py`. |
 | `tests/test_mem.py` | Tests for the search, check and scope commands and the scope rules of `rig mem`. |
 | `tests/test_mem_hooks.py`, `tests/test_mem_guard.py` | Tests for the hooks and the guard. |
@@ -75,29 +75,34 @@ The modules of `src/rig/`, in import order:
 3. `domain/lane.py`: `MAIN_LANE`, the lane of the main checkout.
 4. `domain/run.py`: `Phase`, `Failure`, `RunState` (`ServerRun`, `WorkerRun` or `ToolRun`), and `move` with the allowed phase moves.
 5. `domain/slots.py`: the ports and compose project of a slot, `Lease`, and `lease_slot`.
-6. `args.py`: the arguments of each command, and the checks of a lane name and a run name.
-7. `config.py`: the `rig.toml` parsers, `load_config`, `expand`, and the verify and cache roots.
-8. `checkout.py`: `Checkout`, `resolve_checkout`, and the lane name of a checkout.
-9. `process.py`: ports, pids, process stop, spawn, pid records and `run_step`.
-10. `lanes.py`: `Lane`, the state file, the checks that a run is live, and the start lock.
-11. `context.py`: placeholders, the app env, the compose argv and env, and the mode.
-12. `validate.py`: `check_config` and the template, URL, slot, compose and deps checks.
-13. `probes.py`: the call headers and the ready and doctor probes.
-14. `teardown.py`: `teardown_plan`, `tear_down`, `recover` and the evidence dir.
-15. `command.py`: `Result`, `emit`, `Group`, `Ctx`, `Command`, and the owner and run checks.
-16. `run_commands.py`: `check`, `up`, `doctor`, `cleanup` and `info`.
-17. `drive_commands.py`: `db`, `call`, `run`, `routes`, `publish`, `queues`, `wait-settle` and `logs`.
-18. `cli.py`: `COMMANDS`, `build_parser` and `main`.
+6. `domain/notes.py`: `Note`, `Scope`, the project names, and the parse of a note.
+7. `domain/access.py`: `Folders`, `Folder`, and `ACCESS`, the notes that each kind of folder sees.
+8. `domain/recall.py`: the words of a prompt that find a note, and the text that shows the notes.
+9. `domain/guard.py`: the words of a tool call that can name a path.
+10. `args.py`: the arguments of each command, and the checks of a lane name and a run name.
+11. `config.py`: the `rig.toml` parsers, `load_config`, `expand`, and the verify and cache roots.
+12. `checkout.py`: `Checkout`, `resolve_checkout`, and the lane name of a checkout.
+13. `process.py`: ports, pids, process stop, spawn, pid records and `run_step`.
+14. `lanes.py`: `Lane`, the state file, the checks that a run is live, and the start lock.
+15. `context.py`: placeholders, the app env, the compose argv and env, and the mode.
+16. `validate.py`: `check_config` and the template, URL, slot, compose and deps checks.
+17. `probes.py`: the call headers and the ready and doctor probes.
+18. `teardown.py`: `teardown_plan`, `tear_down`, `recover` and the evidence dir.
+19. `command.py`: `Result`, `emit`, `Group`, `Ctx`, `Command`, and the owner and run checks.
+20. `run_commands.py`: `check`, `up`, `doctor`, `cleanup` and `info`.
+21. `drive_commands.py`: `db`, `call`, `run`, `routes`, `publish`, `queues`, `wait-settle` and `logs`.
+22. `cli.py`: `COMMANDS`, `build_parser` and `main`.
 
 A module imports only from modules earlier in this list.
 The modules of `domain/` hold rules only. They do no I/O: no files, processes, sockets, clock or environment. A test checks their imports.
+The domain modules of `rig mem` (6 to 9) import nothing from the domain modules of a run (2 to 5).
 
 The modules of `src/rig/mem/`, in import order:
 
 1. `state.py`: the session data and the logs of the hooks, and the text of `status`.
-2. `notes.py`: the notes, their scope, and the move of a note.
+2. `notes.py`: the files of the notes, their scope, and the move of a note.
 3. `recall.py`: the notes that fit a prompt.
-4. `access.py`: the folder list and which folder sees which notes.
+4. `access.py`: the file of the folder list, and the kind of a folder.
 5. `cli.py`: the parser and the commands of `rig mem`.
 6. `guard.py`: the check of a tool call.
 7. `link.py`: `link` and `unlink`.
@@ -105,7 +110,7 @@ The modules of `src/rig/mem/`, in import order:
 9. `sync.py`: the path check and `sync`. It uses `rig.thoughts`.
 10. `hooks.py`: the answers to the hooks.
 
-An import at the top of a module takes only from modules earlier in this list. An import below `if TYPE_CHECKING:` can take from any of them, because it does not run.
+An import at the top of a module takes only from modules earlier in this list.
 `cli.py` imports the other modules inside each command, and `state.py` does so inside the functions of `status`, so that a hook loads only what it needs.
 
 The config of each repo is `~/.agents/verify/<repo>/rig.toml`, outside this repo.

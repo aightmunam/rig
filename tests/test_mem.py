@@ -275,7 +275,8 @@ class ScopeTest(MemCase):
         )
 
     def test_access_table(self):
-        from rig.mem.access import ACCESS, folder_of, read_folders
+        from rig.domain.access import ACCESS
+        from rig.mem.access import folder_of, read_folders
 
         (self.home / "journal/sub").mkdir()
         (self.home / "journal-x").mkdir()
