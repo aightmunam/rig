@@ -71,8 +71,11 @@ class EvalCase(MemCase):
             "".join(json.dumps(row) + "\n" for row in rows),
         )
 
-    def prompts(self, count=50, seed=1):
-        return [row["prompt"] for row in mem_eval.sample(self.home, count, seed)]
+    def sample(self, count):
+        return mem_eval.pick(mem_eval.candidates(self.home), count)
+
+    def prompts(self, count=50):
+        return [row["prompt"] for row in self.sample(count)]
 
 
 class SampleTest(EvalCase):
@@ -130,7 +133,6 @@ class SampleTest(EvalCase):
         self.assertEqual(len(all_of_them), 3 * cap)
         self.assertEqual(self.prompts(4 * cap), all_of_them)
         self.assertEqual(self.prompts(3), all_of_them[:3])
-        self.assertNotEqual(self.prompts(4 * cap, seed=2), all_of_them)
 
     def test_sample_skips_a_scratch_or_excluded_folder_below_a_shared_one(self):
         self.folder_list(
@@ -834,7 +836,7 @@ class CommandTest(EvalCase):
         ask("c", "2026-11-03T08:30:00+00:00")
         self.run_eval("sample", "tune", "9")
         self.assertEqual(self.read("tune"), before)
-        now = mem_eval.sample(self.home, 9, mem_eval.SEED)
+        now = self.sample(9)
         self.assertEqual([row["prompt"] for row in now], [row["prompt"] for row in before])
         self.assertEqual(
             [row["session"] for row in now if row["prompt"] == "Which port is free?"], ["b"]

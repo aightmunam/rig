@@ -186,10 +186,10 @@ def prompt_repo(cwd: Path, home: Path, folders) -> str:
     return hook_repo(name)
 
 
-def candidates(home: Path, seed: int) -> list:
+def candidates(home: Path) -> list:
     """Each typed prompt of a shared folder once, with its earliest time.
 
-    They are in the sample order of the seed.
+    They are in the sample order of SEED.
     """
     folders = read_folders(home)
     found = {}
@@ -211,7 +211,7 @@ def candidates(home: Path, seed: int) -> list:
                     "time": line["timestamp"],
                     "session": path.stem,
                 }
-    return sorted(found.values(), key=lambda c: digest(f"{seed}\0{c['prompt']}"))
+    return sorted(found.values(), key=lambda c: digest(f"{SEED}\0{c['prompt']}"))
 
 
 def pick(pool: list, count: int, kept: list = (), taken: set = frozenset()) -> list:
@@ -231,10 +231,6 @@ def pick(pool: list, count: int, kept: list = (), taken: set = frozenset()) -> l
             picked.append(candidate)
             of_session[candidate["session"]] += 1
     return picked
-
-
-def sample(home: Path, count: int, seed: int) -> list:
-    return pick(candidates(home, seed), count)
 
 
 def write_rows(path: Path, rows: list) -> None:
@@ -375,7 +371,7 @@ def sample_set(name: str, count: int) -> None:
         for s in (name, *(s for s in SETS if s != name))
     )
     home = mem_home()
-    rows = pick(candidates(home, SEED), count, own, {row["prompt"] for row in other})
+    rows = pick(candidates(home), count, own, {row["prompt"] for row in other})
     if not rows_path("notes").exists():
         write_rows(
             rows_path("notes"),
