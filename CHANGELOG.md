@@ -60,8 +60,7 @@ rig is now easier to rely on: it hides secret headers, bounds its waits and stop
 - `rig call` masks each header whose name has `auth`, `token`, `key`, `secret` or `cookie`, in its output and in the proof file.
 - `rig cleanup` stops the whole process group of the app, not only the app process.
 - `rig up` now also runs the parallel-run checks of `rig check`, such as for a fixed host port in the compose file.
-- A config without `ports.app` is an error that names the key.
-- The compose, header and probe commands of rig have timeouts.
+- The compose commands of `rig up` and `rig cleanup`, `call.header_cmd` and the `cmd` probes of `rig doctor` have timeouts.
 - Only your user can read the cache dir of each repo and the log dir of `rig thoughts`.
 
 ### Fixed
@@ -69,9 +68,8 @@ rig is now easier to rely on: it hides secret headers, bounds its waits and stop
 - `rig cleanup` holds the start lock until it ends, so `rig up` cannot start in the lane during a cleanup.
 - `rig cleanup` also stops an app whose pid is missing from the run state.
 - A bad HTTP response is a failing probe, not a crash.
-- A state file that is not a JSON object is an error that names the file.
+- A config without `ports.app` is an error that names the key. `rig check` accepted it before, and `rig up` crashed.
 - `rig cleanup` takes down the compose project that the run started, also after you change its name in `rig.toml`.
-- `rig thoughts sync` records its conflict copies also when the sync fails.
 
 ### Compatibility
 
@@ -91,7 +89,7 @@ Each git worktree can now have its own run up at the same time.
 
 ### Changed
 
-- A run command refuses a run that another checkout started.
+- Without `--lane`, each command except `up`, `check` and `info` refuses a run that another checkout started.
 - `rig thoughts unhook` is gone.
 
 ### Fixed
@@ -124,14 +122,14 @@ rig now keeps the `thoughts/` notes of each checkout in one git repo.
 
 ### Added
 
-- `deps = { check, sync, cwd }` in `rig.toml`: `rig up` runs `sync` when `check` fails.
+- `deps = { check, sync, cwd }` in `rig.toml`: `rig up` runs `sync` when `check` fails, and `rig check` reports dependencies that are not ready.
 
 ### Changed
 
 - `rig up` recovers a failed or interrupted run, or one whose app exited, and keeps its logs in the evidence.
-- `rig check` reports dependencies that are not ready.
 - `rig doctor` names the step, the exit code and the log of a failed start.
-- When a port is busy or the run is already up, the error names the port and who holds it.
+- The error for a busy port also names the working directory of each process that holds it.
+- The error for a run that is already up also names its port.
 
 ### Fixed
 
