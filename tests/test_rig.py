@@ -3090,6 +3090,48 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
     def test_every_probe_kind_has_a_body(self):
         self.assertEqual(set(config.PROBE_KINDS.values()), set(probes.BODIES))
 
+    def probe_failures(
+        self, doctor: str, docker: str = "exit 0", **state: object
+    ) -> dict[str, str]:
+        """The failing probes of a doctor list, run in this process with a docker script."""
+        skill = self.tmp / "verify" / "demo"
+        skill.mkdir(exist_ok=True)
+        (skill / "rig.toml").write_text(
+            f'compose = {{ project = "p", file = "c.yml" }}\ndoctor = [{doctor}]\n',
+            encoding="utf-8",
+        )
+        fake = self.tmp / "probe-docker"
+        fake.write_text(f"#!/bin/sh\n{docker}\n", encoding="utf-8")
+        fake.chmod(0o755)
+        cfg = config.load_config(skill)
+        run = run_domain.ToolRun(
+            **{
+                "phase": run_domain.Phase.UP,
+                "repo": "demo",
+                "tree": str(self.tmp),
+                "branch": "main",
+                "head": "abc1234",
+                "mode": "default",
+                "ports": {},
+                "base": None,
+                "evidence": str(self.tmp),
+                "started": "2026-11-05T10:00:00",
+                **state,
+            }
+        )
+        subs = {"tree": str(self.tmp), "run": str(self.tmp / "no-run")}
+        with mock.patch.dict(os.environ, RIG_DOCKER=str(fake)):
+            return probes.failing_probes(
+                cfg, run, cfg.doctor, subs, {}, time.monotonic() + HANG_LIMIT
+            )
+
+    def test_probes_with_one_name_are_each_checked(self):
+        doctor = ", ".join(
+            f'{{ name = "a", host_cmd = ["echo", "{word}"], contains = "two" }}'
+            for word in ("one", "two")
+        )
+        self.assertEqual(self.probe_failures(doctor), {"a": "one\n"})
+
     def test_parse_queues_reads_rows(self):
         QueueRow = drive_commands.QueueRow
         self.assertEqual(drive_commands.parse_queues("a\t0\t1\t1\n"), [QueueRow("a", 0, 1, 1)])

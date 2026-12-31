@@ -163,8 +163,8 @@ def failing_probes(
     headers: dict[str, str],
     deadline: float | None = None,
 ) -> dict[str, str]:
-    bodies = {p.name: probe_body(p, ctx, cfg, deadline, state, headers) for p in probes}
-    return {p.name: bodies[p.name][:200] for p in probes if p.contains not in bodies[p.name]}
+    bodies = [(p, probe_body(p, ctx, cfg, deadline, state, headers)) for p in probes]
+    return {p.name: body[:200] for p, body in bodies if p.contains not in body}
 
 
 def not_ready(
