@@ -2355,10 +2355,10 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             with self.subTest(name=name), self.assertRaises(argparse.ArgumentTypeError):
                 checkout.run_name(name)
 
-    def detached_server(self, port: int) -> int:
+    def detached_server(self, port: int, cwd: Path | None = None) -> int:
         out = subprocess.run(
             ["sh", "-c", f"python3 {SERVE} {port} --bind 127.0.0.1 >/dev/null 2>&1 & echo $!"],
-            cwd=self.tmp,
+            cwd=cwd or self.tmp,
             capture_output=True,
             text=True,
             check=True,
@@ -3042,45 +3042,20 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertEqual((tree / "child-env").read_text(), "/usr/bin:/bin:/usr/sbin:/sbin\nunset\n")
 
-    def test_up_refuses_busy_port(self):
-        tree = self.run_checkout()
-        sock = socket.socket()
-        self.addCleanup(sock.close)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("127.0.0.1", APP_PORT))
-        sock.listen()
-        r = run_rig("up", cwd=tree, env=self.env)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn(f"port {APP_PORT} is in use", r.stderr)
-
     def test_up_names_the_checkout_that_holds_the_port(self):
         tree = self.run_checkout()
         other = self.tmp / "other-checkout"
         other.mkdir()
-        holder = subprocess.Popen(
-            [sys.executable, str(SERVE), str(APP_PORT), "--bind", "127.0.0.1"],
-            cwd=other,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        self.addCleanup(holder.wait)
-        self.addCleanup(holder.kill)
-        for _ in range(100):
-            if not port_is_free(APP_PORT):
-                break
-            time.sleep(0.05)
+        holder = self.detached_server(APP_PORT, cwd=other)
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn(f"pid {holder.pid}", r.stderr)
+        self.assertIn(f"port {APP_PORT} is in use", r.stderr)
+        self.assertIn(f"pid {holder}", r.stderr)
         self.assertIn(str(other.resolve()), r.stderr)
 
     def test_cleanup_names_port_that_stays_busy(self):
         tree = self.run_checkout()
-        sock = socket.socket()
-        self.addCleanup(sock.close)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("127.0.0.1", APP_PORT))
-        sock.listen()
+        self.listen(APP_PORT)
         r = run_rig("cleanup", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn(f"port {APP_PORT}", r.stderr)
