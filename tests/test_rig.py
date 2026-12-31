@@ -452,6 +452,8 @@ class RigTest(unittest.TestCase):
             (r.returncode, r.stdout), (0, f"cd {tree.resolve()} && touch x\n"), r.stderr
         )
         self.assertFalse((tree / "x").exists())
+        r = run_rig("run", "p", "--dry-run", "--cwd", "/a b", "--", "ls", cwd=tree, env=self.env)
+        self.assertEqual((r.returncode, r.stdout), (0, "cd '/a b' && ls\n"), r.stderr)
 
     def test_rig_run_needs_up(self):
         tree = self.worker_checkout(self.RUN_TOOL)

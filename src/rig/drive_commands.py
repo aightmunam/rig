@@ -111,9 +111,8 @@ def run(ctx: Ctx) -> Result:
         )
     if args.dry_run:
         tctx = lane_ctx(ctx)
-        command = (
-            f"cd {expand(args.cwd, tctx)} && {shlex.join(expand_known(t, tctx) for t in args.argv)}"
-        )
+        argv = [expand_known(t, tctx) for t in args.argv]
+        command = f"cd {shlex.quote(expand(args.cwd, tctx))} && {shlex.join(argv)}"
         return Result(0, {"commands": [command]}, command)
     state = require_up(ctx)
     tctx = run_ctx(cfg, state)
