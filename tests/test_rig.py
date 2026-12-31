@@ -24,7 +24,6 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from typing import ClassVar
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
@@ -1121,6 +1120,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         with self.assertRaises(errors.ConfigError):
             config.expand("{nope}", {"port.app": "18999"})
 
+    SERVE_CMD = '["python3", "{skill}/serve.py", "--bind", "127.0.0.1", "{port.app}"]'
     RUN = (
         'compose = { project = "verify-demo", file = "compose.yaml" }\n'
         'ready = { name = "listing", url = "{base}/", contains = "Directory listing", '
@@ -1129,10 +1129,11 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     )
 
     def run_checkout(self, extra: str = "", replace: dict[str, str] | None = None) -> Path:
+        """A demo checkout with RUN. replace changes the demo text and RUN."""
         text = self.RUN + extra
         for old, new in (replace or {}).items():
             text = text.replace(old, new)
-        tree = self.demo_checkout(text)
+        tree = self.demo_checkout(text, replace)
         (self.tmp / "verify" / "demo" / "compose.yaml").write_text("", encoding="utf-8")
         self.docker_log = self.tmp / "docker.log"
         self.env["FAKE_DOCKER_LOG"] = str(self.docker_log)
@@ -2153,14 +2154,8 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     def test_up_doctor_cleanup_accept_a_wrapper_whose_child_owns_the_port(self):
         # "; true" keeps sh from exec-ing the server, so a child in the app's process group
         # owns the port, as with npm run, cargo run and go run.
-        tree = self.run_checkout()
-        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
-        rig_toml.write_text(
-            rig_toml.read_text().replace(
-                '["python3", "{skill}/serve.py", "--bind", "127.0.0.1", "{port.app}"]',
-                f'["sh", "-c", "python3 {SERVE} --bind 127.0.0.1 {{port.app}}; true"]',
-            )
-        )
+        app = f'["sh", "-c", "python3 {SERVE} --bind 127.0.0.1 {{port.app}}; true"]'
+        tree = self.run_checkout(replace={self.SERVE_CMD: app})
         r = run_rig("up", cwd=tree, env=self.env)
         state = json.loads(self.state_file.read_text())
         self.addCleanup(
@@ -2178,7 +2173,6 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertTrue(port_is_free(APP_PORT))
 
     def test_up_refuses_ready_when_the_port_owner_left_the_app_group(self):
-        tree = self.run_checkout()
         launcher = self.tmp / "daemonize.py"
         launcher.write_text(
             "import subprocess, sys, time\n"
@@ -2187,20 +2181,10 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             "print(p.pid, flush=True)\n"
             "time.sleep(60)\n"
         )
-        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
-        rig_toml.write_text(
-            rig_toml.read_text().replace(
-                '["python3", "{skill}/serve.py", "--bind", "127.0.0.1", "{port.app}"]',
-                f'["python3", "{launcher}", "{{port.app}}"]',
-            )
-        )
+        app = f'["python3", "{launcher}", "{{port.app}}"]'
+        tree = self.run_checkout(replace={self.SERVE_CMD: app})
         r = run_rig("up", cwd=tree, env=self.env)
         state = json.loads(self.state_file.read_text())
-        self.addCleanup(
-            lambda: subprocess.run(
-                ["kill", "--", f"-{state['pid']}"], check=False, capture_output=True
-            )
-        )
         daemon = int((self.state_file.parent / "app.log").read_text().split()[0])
         self.addCleanup(kill_quietly, daemon)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
@@ -2324,18 +2308,13 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual((kept / "sub" / "x.log").read_text(), "x")
 
     def test_up_without_ready_waits_for_the_app_port(self):
+        app = f'["sh", "-c", "sleep 1; exec python3 {SERVE} --bind 127.0.0.1 {{port.app}}"]'
         tree = self.run_checkout(
             replace={
                 'ready = { name = "listing", url = "{base}/", contains = "Directory listing", '
-                "timeout = 10 }\n": ""
+                "timeout = 10 }\n": "",
+                self.SERVE_CMD: app,
             }
-        )
-        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
-        rig_toml.write_text(
-            rig_toml.read_text().replace(
-                '["python3", "{skill}/serve.py", "--bind", "127.0.0.1", "{port.app}"]',
-                f'["sh", "-c", "sleep 1; exec python3 {SERVE} --bind 127.0.0.1 {{port.app}}"]',
-            )
         )
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -2541,9 +2520,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertNotIn("Traceback", r.stderr)
 
     def test_up_rejects_slot_port_above_65535(self):
-        tree = self.run_checkout()
-        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
-        rig_toml.write_text(rig_toml.read_text().replace(str(APP_PORT), "65000"), encoding="utf-8")
+        tree = self.run_checkout(replace={"18999": "65000"})
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("above 65535", r.stderr)
@@ -3225,20 +3202,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 """
-    RECORDING_APP: ClassVar[dict[str, str]] = {
-        '["python3", "{skill}/serve.py", "--bind", "127.0.0.1", '
-        '"{port.app}"]': '["python3", "{skill}/app.py", "{port.app}", "{evidence}"]',
-    }
 
     def recording_checkout(self, extra: str) -> Path:
-        tree = self.run_checkout(extra)
-        skill = self.tmp / "verify" / "demo"
-        rig_toml = skill / "rig.toml"
-        text = rig_toml.read_text(encoding="utf-8")
-        for old, new in self.RECORDING_APP.items():
-            text = text.replace(old, new)
-        rig_toml.write_text(text, encoding="utf-8")
-        (skill / "app.py").write_text(self.APP_PY, encoding="utf-8")
+        app = '["python3", "{skill}/app.py", "{port.app}", "{evidence}"]'
+        tree = self.run_checkout(extra, {self.SERVE_CMD: app})
+        (self.tmp / "verify" / "demo" / "app.py").write_text(self.APP_PY, encoding="utf-8")
         return tree
 
     MACOS_ENV = frozenset({"LC_CTYPE", "__CF_USER_TEXT_ENCODING"})
@@ -3273,14 +3241,8 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
                 'ready = { name = "listing", url = "{base}/", contains = "Directory listing", '
                 "timeout = 10 }": 'ready = [\n  { name = "passes", cmd = ["ps"], contains = "" },\n'
                 '  { name = "never", cmd = ["ps"], contains = "never" },\n]',
+                self.SERVE_CMD: '["python3", "-c", "import time; time.sleep(2)"]',
             }
-        )
-        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
-        rig_toml.write_text(
-            rig_toml.read_text().replace(
-                '["python3", "{skill}/serve.py", "--bind", "127.0.0.1", "{port.app}"]',
-                '["python3", "-c", "import time; time.sleep(2)"]',
-            )
         )
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
