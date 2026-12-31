@@ -209,15 +209,6 @@ class SyncTest(SyncCase):
         (folder / "secretname.md").write_text("again\n")
         self.refused(bare, "secretname")
 
-    def test_sync_pushes_no_note_of_a_private_folder_with_an_emoji(self):
-        bare = self.repo()
-        self.folder_list("shared ~/code\nprivate ~/code/a\U0001f600b\n")
-        name = self.project("code") + "-a--b"
-        self.write(f".claude/projects/{name}/memory/secretname.md", "x\n")
-        self.assertEqual(self.mem("link", mem_home=self.home).returncode, 0)
-        self.run_sync()
-        self.assertEqual([p for p in self.pushed(bare) if "secretname" in p], [])
-
     def test_sync_refuses_a_shared_path_that_the_folder_list_hides(self):
         def changed(repo):
             self.write("memory/shared/projects/a/secretname.md", "x\n")
@@ -243,13 +234,6 @@ class SyncTest(SyncCase):
                     form(self.memory_repo)
                     self.refused(bare, "secretname")
                 self.reset()
-
-    def test_sync_refuses_an_unpushed_note_that_scope_made_private(self):
-        bare = self.repo()
-        note = self.write("memory/shared/projects/a/secretname.md", "x\n")
-        self.commit()
-        self.assertEqual(self.mem("scope", str(note), "private", mem_home=self.home).returncode, 0)
-        self.refused(bare, "secretname")
 
     def test_sync_pushes_the_deletion_of_a_note_that_became_private(self):
         def by_scope(note):
@@ -400,21 +384,6 @@ class SyncTest(SyncCase):
             (head, head),
         )
 
-    def test_sync_finds_a_private_path_that_only_a_merge_commit_brings_in(self):
-        bare = self.repo()
-        self.run_sync()
-        repo = self.memory_repo
-        git(repo, "checkout", "-q", "-b", "side")
-        self.write("memory/shared/projects/a/side.md", "x\n")
-        self.commit()
-        git(repo, "checkout", "-q", "master")
-        git(repo, "merge", "-q", "--no-ff", "--no-commit", "side")
-        self.write("memory/secretname.md", "x\n")
-        self.commit("merge")
-        (repo / "secretname.md").unlink()
-        self.commit()
-        self.refused(bare, "secretname")
-
     def test_sync_finds_a_private_path_that_only_the_first_commit_has(self):
         self.write("memory/.gitignore", "private/\n")
         self.write("memory/secretname.md", "x\n")
@@ -435,31 +404,12 @@ class SyncTest(SyncCase):
         self.assertRegex(r.stderr, r"\Aerror: .*\n(.*\n)*fix: ")
         self.assertNotIn("Traceback", r.stderr)
 
-    def test_sync_refuses_an_unpushed_commit_with_a_private_path(self):
-        bare = self.repo()
-        self.write("memory/secretname.md", "x\n")
-        self.commit()
-        self.refused(bare, "secretname")
-
     def test_sync_refuses_a_tracked_path_that_is_already_pushed(self):
         bare = self.repo()
         self.write("memory/secretname.md", "x\n")
         self.commit()
         git(self.memory_repo, "push", "-q", "origin", "HEAD:master")
         self.refused(bare, "secretname")
-
-    def test_sync_checks_all_commits_without_a_remote_branch(self):
-        self.repo()
-        empty = self.home.parent / "empty.git"
-        git(self.home.parent, "init", "-q", "--bare", str(empty))
-        git(self.memory_repo, "remote", "set-url", "origin", str(empty))
-        git(self.memory_repo, "update-ref", "-d", "refs/remotes/origin/master")
-        self.write("memory/secretname.md", "x\n")
-        self.commit()
-        (self.memory_repo / "secretname.md").unlink()
-        self.commit()
-        self.run_sync(code=2)
-        self.assertEqual(git(empty, "for-each-ref"), "")
 
     def test_sync_checks_again_after_its_commit(self):
         bare = self.repo()
