@@ -6,7 +6,7 @@ from dataclasses import fields
 from pathlib import Path
 from typing import get_args
 
-from rig.checkout import Checkout
+from rig.checkout import Checkout, git_env
 from rig.config import MAX_PORT, expand
 from rig.context import placeholders, port_vars
 from rig.domain.app import AppShape, CmdProbe, Config, LogProbe, Mode, Probe, Step, app_shape
@@ -228,7 +228,13 @@ def deps_problems(cfg: Config, step: Step, checkout: Checkout, lane: Lane) -> li
     argv, cwd = [expand(t, ctx) for t in step.cmd], expand(step.cwd, ctx)
     try:
         r = subprocess.run(
-            argv, check=False, cwd=cwd, capture_output=True, text=True, errors="replace"
+            argv,
+            check=False,
+            cwd=cwd,
+            env=git_env(),
+            capture_output=True,
+            text=True,
+            errors="replace",
         )
     except OSError as e:
         return [f"deps.check: {shlex.join(argv)} did not start: {e}"]

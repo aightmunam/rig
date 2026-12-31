@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
-from rig.checkout import Checkout
+from rig.checkout import Checkout, git_env
 from rig.command import Ctx, Result, failed_start, require_up
 from rig.config import cache_root, expand
 from rig.context import (
@@ -307,7 +307,7 @@ def run_dep(step: Step, ctx: dict[str, str]) -> tuple[int, Path, list[str], str]
     argv, cwd = [expand(t, ctx) for t in step.cmd], expand(step.cwd, ctx)
     run_dir = Path(ctx["run"])
     log = run_dir / f"{step.name}.log"
-    return run_step(step, argv, cwd, dict(os.environ), log), log, argv, cwd
+    return run_step(step, argv, cwd, git_env(), log), log, argv, cwd
 
 
 def prepare_deps(cfg: Config, ctx: dict[str, str], lane: str) -> None:

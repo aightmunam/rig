@@ -1864,6 +1864,16 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn(f"skip pid {other.pid}", r.stdout)
         self.assertNotIn("stop setup", r.stdout)
 
+    def test_dependencies_ignore_the_repo_of_a_git_hook(self):
+        tree = self.run_checkout(
+            'deps = { check = ["test", "-f", "root"], '
+            'sync = ["sh", "-c", "git rev-parse --show-toplevel > root"] }\n'
+        )
+        other = make_checkout(self.tmp, "other")
+        self.env.update(GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other))
+        self.up_ok(tree)
+        self.assertEqual(Path((tree / "root").read_text().strip()), tree.resolve())
+
     def test_up_downs_leftover_project_of_an_earlier_up(self):
         tree = self.run_checkout()
         self.up_ok(tree)
