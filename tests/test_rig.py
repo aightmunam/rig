@@ -3064,6 +3064,25 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
             checkout.resolve_checkout(self.tmp, None)
         self.assertIn("run git --version", caught.exception.fix)
 
+    def test_deps_and_base_url_get_the_mode_and_evidence_of_the_run(self):
+        tree = self.run_checkout(
+            'base_url = "http://127.0.0.1:{port.app}/{mode}"\n'
+            'default_mode = "a"\n'
+            'deps = { check = ["sh", "-c", "mkdir -p $2/b; echo $0 $1", "{mode}", "{evidence}", '
+            '"{run}"], '
+            'sync = ["true"] }\n'
+            "[modes.a]\n[modes.b]\n"
+        )
+        evidence = self.tmp / "cache" / "demo" / "evidence" / "r1"
+        up = ("up", "--mode", "b", "--run", "r1")
+        r = run_rig(*up, "--dry-run", cwd=tree, env=self.env)
+        self.assertIn(f"echo $0 $1' b {evidence}", r.stdout, r.stderr)
+        r = run_rig(*up, "--json", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(json.loads(r.stdout)["base"].endswith("/b"), r.stdout)
+        log = self.state_file.parent / "deps.check.log"
+        self.assertEqual(log.read_text(), f"b {evidence}\n")
+
     def test_launch_plan_lines_match_dry_run(self):
         tree = self.run_checkout()
         r = run_rig("up", "--dry-run", "--json", "--run", "r1", cwd=tree, env=self.env)

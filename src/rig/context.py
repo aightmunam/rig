@@ -51,14 +51,16 @@ def placeholders(
     deadline: float | None = None,
     venv: bool = True,
     slot: int = 0,
+    mode: str | None = None,
+    evidence: str | None = None,
 ) -> dict[str, str]:
     project = slot_project(cfg, slot)
     ctx = {
         "tree": str(checkout.tree),
         "skill": str(cfg.skill_dir),
         "run": str(lane.run_dir),
-        "evidence": str(lane.evidence_dir / "check"),
-        "mode": cfg.default_mode,
+        "evidence": evidence or str(lane.evidence_dir / "check"),
+        "mode": mode or cfg.default_mode,
         **{f"port.{k}": str(v) for k, v in slot_ports(cfg, slot).items()},
         **({"compose.project": project} if project else {}),
     }
@@ -127,12 +129,16 @@ def run_ctx(cfg: Config, state: RunState, deadline: float | None = None) -> dict
     base = {} if state.base is None else {"base": state.base}
     return {
         **placeholders(
-            cfg, checkout, Lane(cfg.repo, state.lane), deadline=deadline, slot=state.slot
+            cfg,
+            checkout,
+            Lane(cfg.repo, state.lane),
+            deadline=deadline,
+            slot=state.slot,
+            mode=state.mode,
+            evidence=state.evidence,
         ),
         **ports,
         **base,
-        "mode": state.mode,
-        "evidence": state.evidence,
     }
 
 

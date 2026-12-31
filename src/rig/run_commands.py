@@ -180,7 +180,15 @@ def claim(
     if dead is not None:
         reclaim(cfg, *others[dead.lane])
     down_leftover(cfg, slot)
-    base_ctx = placeholders(cfg, checkout, lane, venv=cfg.deps is None, slot=slot)
+    base_ctx = placeholders(
+        cfg,
+        checkout,
+        lane,
+        venv=cfg.deps is None,
+        slot=slot,
+        mode=mode.name,
+        evidence=str(evidence),
+    )
     require_free_ports(slot_ports(cfg, slot))
     move(None, Phase.STARTING)
     lease = Lease(lane.name, slot, True, datetime.now().isoformat(timespec="seconds"))
@@ -243,7 +251,6 @@ ResolvedStep = tuple[Step, list[str], str]
 
 @dataclass(frozen=True)
 class LaunchPlan:
-    base: dict[str, str]
     subs: dict[str, str]
     env: dict[str, str]
     compose_up: list[str] | None
@@ -261,8 +268,15 @@ def launch(
     cfg: Config, checkout: Checkout, lane: Lane, state: RunState, prepared: bool = True
 ) -> LaunchPlan:
     mode = cfg.modes[state.mode]
-    base = placeholders(cfg, checkout, lane, venv=prepared or cfg.deps is None, slot=state.slot)
-    subs = {**base, "mode": mode.name, "evidence": state.evidence}
+    subs = placeholders(
+        cfg,
+        checkout,
+        lane,
+        venv=prepared or cfg.deps is None,
+        slot=state.slot,
+        mode=state.mode,
+        evidence=state.evidence,
+    )
     compose_up = (
         [
             *compose_argv(cfg, "up", state.slot),
@@ -282,7 +296,6 @@ def launch(
 
     app = mode.app or cfg.app
     return LaunchPlan(
-        base,
         subs,
         app_env(cfg, mode, subs),
         compose_up,
@@ -293,8 +306,8 @@ def launch(
 
 def up_dry_run(cfg: Config, plan: LaunchPlan) -> Result:
     lines = [
-        f"{s.name}: cd {shlex.quote(expand(s.cwd, plan.base))} && "
-        f"{shlex.join(expand(t, plan.base) for t in s.cmd)}"
+        f"{s.name}: cd {shlex.quote(expand(s.cwd, plan.subs))} && "
+        f"{shlex.join(expand(t, plan.subs) for t in s.cmd)}"
         for s in ((cfg.deps.check, cfg.deps.sync) if cfg.deps else ())
     ] + plan.lines()
     return Result(0, {"commands": lines}, "\n".join(lines))
