@@ -82,11 +82,20 @@ def _str_list(value: object, key: str) -> tuple[str, ...]:
     return tuple(_need(v, str, key, "a list of strings") for v in items)
 
 
+def _argv(value: object, key: str) -> tuple[str, ...]:
+    argv = _str_list(value, key)
+    if not argv:
+        raise ConfigError(
+            f"rig.toml: {key} must hold a command, got []", f"write the command in {key}"
+        )
+    return argv
+
+
 def _step(value: object, key: str) -> Step:
     t = _table(value, key, {"name", "cmd", "cwd"})
     return Step(
         name=_need(_get(t, "name", f"{key}.name"), str, f"{key}.name", "a string"),
-        cmd=_str_list(_get(t, "cmd", f"{key}.cmd"), f"{key}.cmd"),
+        cmd=_argv(_get(t, "cmd", f"{key}.cmd"), f"{key}.cmd"),
         cwd=_need(t.get("cwd", "{run}"), str, f"{key}.cwd", "a string"),
     )
 
@@ -116,7 +125,7 @@ def _probe(value: object, where: str, keys: set[str] = PROBE_KEYS) -> Probe:
     name = _need(_get(t, "name", f"{where}.name"), str, f"{where}.name", "a string")
     kind = kinds[0]
     target: str | tuple[str, ...] = (
-        _str_list(t[kind], f"{where}.{kind}")
+        _argv(t[kind], f"{where}.{kind}")
         if kind in LIST_KINDS
         else _need(t[kind], str, f"{where}.{kind}", "a string")
     )
@@ -168,7 +177,7 @@ def _deps(value: object) -> Deps:
     cwd = _need(t.get("cwd", "{tree}"), str, "deps.cwd", "a string")
     return Deps(
         *(
-            Step(f"deps.{k}", _str_list(_get(t, k, f"deps.{k}"), f"deps.{k}"), cwd)
+            Step(f"deps.{k}", _argv(_get(t, k, f"deps.{k}"), f"deps.{k}"), cwd)
             for k in ("check", "sync")
         )
     )
@@ -273,7 +282,7 @@ def _config(skill_dir: Path, data: dict[str, Any]) -> Config:
         settle_timeout=_need(
             t.get("settle_timeout", SETTLE_TIMEOUT_DEFAULT), int, "settle_timeout", "an integer"
         ),
-        call_header_cmd=_str_list(call["header_cmd"], "call.header_cmd")
+        call_header_cmd=_argv(call["header_cmd"], "call.header_cmd")
         if "header_cmd" in call
         else None,
         deps=_deps(t["deps"]) if "deps" in t else None,

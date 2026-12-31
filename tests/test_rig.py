@@ -711,6 +711,14 @@ class RigTest(unittest.TestCase):
             ("ipv6 url", demo + 'env = { X = "http://u@[::1]:80/" }\n', "host ::1 is not local"),
             ("url with only a port", demo + 'env = { X = "tcp://:80/x" }\n', "host (none)"),
             ("http url without host", demo + 'env = { X = "http:///x.com" }\n', "host (none)"),
+            ("empty setup cmd", demo + 'setup = [{ name = "s", cmd = [] }]\n', "setup[0].cmd must"),
+            ("empty deps", demo + 'deps = { check = [], sync = ["x"] }\n', "deps.check must"),
+            ("empty header_cmd", demo + "call = { header_cmd = [] }\n", "call.header_cmd must"),
+            (
+                "empty host_cmd",
+                self.TOOL + 'doctor = [{ name = "h", host_cmd = [], contains = "x" }]\n',
+                "doctor[0].host_cmd must hold a command",
+            ),
             ("ready type", demo + "ready = 5\n", "a table or an array of tables"),
             (
                 "two probe kinds",
