@@ -57,7 +57,7 @@ class RealRoots:
         parts = parts_below(place, self.projects) or []
         return (
             parts[1:2] == ["memory"]
-            and project_below(parts[0], map(claude_name, self.private_folders))
+            and project_below(parts[0], map(claude_name, self.private_folders), cut_alike=True)
             and not is_link
         )
 

@@ -447,6 +447,37 @@ class DomainTest(unittest.TestCase):
             with self.subTest(project):
                 self.assertIs(project_below(project, ("-h-x", "-h-app")), expected)
 
+    def test_claude_name_table(self):
+        from rig.domain.notes import claude_name
+
+        for path, expected in {
+            "/h/app": "-h-app",
+            "/h/a\U0001f600b": "-h-a--b",
+            "/h/Zu\u0308ri": "-h-Z-ri",
+            "/h/\udcff": "-h--",
+            "/h/" + "a" * 197: "-h-" + "a" * 197,
+            "/h/" + "a" * 198: "-h-" + "a" * 197 + "-9p3i0a",
+            "/h/" + "\U0001f600" * 99 + "x": "-h-" + "-" * 197 + "-bqc19j",
+            "/h/Zu\u0308" + "b" * 300: "-h-Z-" + "b" * 195 + "-yjsjko",
+            "/h/\udcff" + "c" * 300: "-h--" + "c" * 196 + "-ij0ypj",
+        }.items():
+            with self.subTest(path=path):
+                self.assertEqual(claude_name(path), expected)
+
+    def test_cut_name_table(self):
+        from rig.domain.access import project_below
+
+        root = "-h-" + "a" * 197
+        for name, project, cut_alike, expected in (
+            (root + "-one", root + "-two", True, True),
+            (root + "-one", root + "-two", False, False),
+            (root + "-one", "-h-" + "b" * 197 + "-two", True, False),
+            (root, root + "-two", False, True),
+            (root + "-one", root, True, False),
+        ):
+            with self.subTest(name=name[-6:], project=project[-6:], cut_alike=cut_alike):
+                self.assertIs(project_below(project, (name,), cut_alike), expected)
+
     def test_index_line_table(self):
         from rig.domain.index import link_to, split_line
 

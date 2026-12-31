@@ -209,6 +209,15 @@ class SyncTest(SyncCase):
         (folder / "secretname.md").write_text("again\n")
         self.refused(bare, "secretname")
 
+    def test_sync_pushes_no_note_of_a_private_folder_with_an_emoji(self):
+        bare = self.repo()
+        self.folder_list("shared ~/code\nprivate ~/code/a\U0001f600b\n")
+        name = self.project("code") + "-a--b"
+        self.write(f".claude/projects/{name}/memory/secretname.md", "x\n")
+        self.assertEqual(self.mem("link", mem_home=self.home).returncode, 0)
+        self.run_sync()
+        self.assertEqual([p for p in self.pushed(bare) if "secretname" in p], [])
+
     def test_sync_refuses_a_shared_path_that_the_folder_list_hides(self):
         def changed(repo):
             self.write("memory/shared/projects/a/secretname.md", "x\n")

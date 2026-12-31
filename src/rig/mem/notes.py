@@ -28,8 +28,9 @@ def below(real: str, roots: Iterable[Path | str]) -> bool:
     return any(parts_below(real, root) is not None for root in map(os.path.realpath, roots))
 
 
-def named(project: str, roots: Iterable[Path]) -> bool:
-    return project_below(project, (claude_name(os.path.realpath(root)) for root in roots))
+def named(project: str, roots: Iterable[Path], cut_alike: bool = False) -> bool:
+    names = (claude_name(os.path.realpath(root)) for root in roots)
+    return project_below(project, names, cut_alike)
 
 
 def claude_project(real: str, home: Path) -> str:
@@ -41,7 +42,7 @@ def claude_project(real: str, home: Path) -> str:
 
 def shared_project(project: str, folders: Folders) -> bool:
     return named(project, folders.shared) and not named(
-        project, (*folders.private, *folders.scratch)
+        project, (*folders.private, *folders.scratch), cut_alike=True
     )
 
 

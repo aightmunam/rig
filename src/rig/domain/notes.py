@@ -10,6 +10,8 @@ from pathlib import Path
 
 INDEX_NAMES = ("MEMORY.md", "README.md")
 HOME_PROJECT = "_home"
+NAME_CHARS = 200
+DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 
 @dataclass(frozen=True)
@@ -29,7 +31,28 @@ class Scope(Enum):
 
 
 def claude_name(path: Path | str) -> str:
-    return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+    """The name of the Claude note folder of a path, by the rule of Claude."""
+    text = str(path)
+    if not text.isascii():
+        import unicodedata  # half a millisecond that a hook on a plain path does not need
+
+        text = unicodedata.normalize("NFC", text)
+    # Claude counts UTF-16 units, so a character above U+FFFF is two.
+    name = re.sub(r"[^A-Za-z0-9]", lambda found: "-" * (1 + (found[0] > "\uffff")), text)
+    return name if len(name) <= NAME_CHARS else f"{name[:NAME_CHARS]}-{name_hash(text)}"
+
+
+def name_hash(text: str) -> str:
+    """The hash that Claude puts after a name that it cuts."""
+    units = text.encode("utf-16-le", "surrogatepass")
+    value = 0
+    for low, high in zip(units[::2], units[1::2]):
+        value = (value * 31 + low + (high << 8)) % 2**32
+    value = min(value, 2**32 - value)
+    digits = DIGITS[value % 36]
+    while value := value // 36:
+        digits = DIGITS[value % 36] + digits
+    return digits
 
 
 def project_name(claude: str, prefix: str) -> str:

@@ -572,6 +572,52 @@ class JoinedLineTest(LinkTools, MemCase):
         self.assertEqual(r.stdout, self.lost("elm.md"))
 
 
+class ClaudeNameTest(LinkTools, MemCase):
+    """The folder list and the Claude note folders use different names for these folders."""
+
+    def cut(self, rel):
+        return self.project(rel)[:200] + "-abc123"
+
+    def check_side(self, listed, name, side):
+        self.folder_list(f"shared ~/code\n{listed}\n")
+        self.write(f".claude/projects/{name}/memory/n.md", "A zebra fact.\n")
+        project = name.removeprefix(self.project("code").removesuffix("code"))
+        found = f"projects/{name}/memory/n.md"
+        hidden = side == "private"
+        self.assertEqual(found not in self.mem("search", "zebra").stdout, hidden)
+        self.run_link("link")
+        self.assertEqual(files(self.moved(project, side)), {"n.md": "A zebra fact.\n"})
+        self.assertEqual(
+            f"projects/{project}/n.md" not in self.mem("search", "zebra").stdout, hidden
+        )
+
+    def test_a_private_folder_with_an_emoji(self):
+        self.check_side("private ~/code/a\U0001f600b", self.project("code") + "-a--b", "private")
+
+    def test_a_private_folder_with_a_decomposed_umlaut(self):
+        self.check_side("private ~/code/Zu\u0308ri", self.project("code") + "-Z-ri", "private")
+
+    def test_a_private_folder_with_a_long_path(self):
+        rel = "code/" + "x" * 200
+        self.check_side(f"private ~/{rel}", self.cut(rel), "private")
+
+    def test_a_folder_below_a_private_folder_with_a_long_path(self):
+        rel = "code/" + "y" * 200
+        self.check_side(f"private ~/{rel}", self.cut(rel + "/sub"), "private")
+
+    def test_a_long_folder_below_a_private_folder(self):
+        self.check_side("private ~/code/p", self.cut("code/p/" + "z" * 200), "private")
+
+    def test_a_shared_folder_with_a_long_path(self):
+        rel = "other/" + "s" * 200
+        name = importlib.import_module("rig.domain.notes").claude_name(self.home.resolve() / rel)
+        self.check_side(f"shared ~/{rel}", name, "shared")
+
+    def test_a_long_folder_below_a_shared_folder_with_a_long_path_is_private(self):
+        rel = "other/" + "s" * 200
+        self.check_side(f"shared ~/{rel}", self.cut(rel + "/sub"), "private")
+
+
 class StartHookTest(LinkTools, HookCase):
     def test_start_hook_says_nothing_about_a_lost_line(self):
         self.folder_list(

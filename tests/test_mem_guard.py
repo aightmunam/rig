@@ -41,7 +41,13 @@ class DomainTest(unittest.TestCase):
     def test_private_place_table(self):
         from rig.domain.guard import RealRoots
 
-        roots = RealRoots("/h/memory", "/disk/private", ("/h/journal",), "/h/.claude/projects")
+        long = "-h-" + "a" * 197
+        roots = RealRoots(
+            "/h/memory",
+            "/disk/private",
+            ("/h/journal", "/h/" + "a" * 250),
+            "/h/.claude/projects",
+        )
         claude = "/h/.claude/projects"
         for place, is_link, expected in (
             ("/disk/private/a.md", False, True),
@@ -59,6 +65,7 @@ class DomainTest(unittest.TestCase):
             (f"{claude}/-h-journal/chat.jsonl", False, False),
             (f"{claude}/-disk-private/memory/a.md", False, False),
             (f"{claude}/-h-app/memory/a.md", False, False),
+            (f"{claude}/{long}-other/memory/a.md", False, True),
             (claude, False, False),
             ("/h/app/a.md", False, False),
         ):

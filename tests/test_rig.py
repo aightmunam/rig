@@ -1034,7 +1034,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_domain_imports_nothing_that_does_io(self):
         pure = {"__future__", "dataclasses", "enum", "pathlib", "typing", "rig.errors"}
-        pure |= {"collections.abc", "itertools", "re"}
+        pure |= {"collections.abc", "itertools", "re", "unicodedata"}
         for path in (ROOT / "src" / "rig" / "domain").glob("*.py"):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 if isinstance(node, ast.Import):

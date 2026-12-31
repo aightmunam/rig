@@ -128,10 +128,17 @@ A path that does not exist has no effect, so check each `private` line for typos
 
 ## Limit of the Claude folder names
 
-Claude names a note folder after its project path, with each character outside `A-Z`, `a-z` and `0-9` changed to `-`.
+Claude names a note folder after its project path, in Unicode form NFC, with each character outside `A-Z`, `a-z` and `0-9` changed to `-`.
+A character above U+FFFF, such as most emoji, gives two `-`.
+A name of more than 200 characters is cut to its first 200, and gets `-` and a hash of the path. `rig mem` uses the same rule.
 The name `-home-me-code-diary-tools` can stand for `~/code/diary-tools`, `~/code/diary/tools` or `~/code/diary.tools`.
 When a name fits a `private` or `scratch` path and also a `shared` path, `rig mem` takes it as private.
 So a shared project whose name starts with the name of a private folder, plus `-`, counts as private.
+
+A hash hides the rest of a cut name, so `rig mem` cannot see which folder it stands for. It again takes the private side:
+
+- A cut name counts for a `private` or `scratch` path when that path has a cut name with the same first 200 characters.
+- A cut name counts for a `shared` path only when it is the name of that path. So a folder below a `shared` path with a cut name is private.
 
 ## Install the hooks
 

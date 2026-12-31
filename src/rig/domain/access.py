@@ -7,7 +7,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 
-from rig.domain.notes import Scope
+from rig.domain.notes import NAME_CHARS, Scope
 from rig.errors import ConfigError
 
 if TYPE_CHECKING:
@@ -82,9 +82,22 @@ def parts_below(place: str, root: str) -> list[str] | None:
     return names[len(top) :] if names[: len(top)] == top else None
 
 
-def project_below(project: str, names: Iterable[str]) -> bool:
-    """Whether a project is one of the names, or a folder below one of them."""
-    return any(project == name or project.startswith(name + "-") for name in names)
+def project_below(project: str, names: Iterable[str], cut_alike: bool = False) -> bool:
+    """Whether a project is one of the names, or a folder below one of them.
+
+    The hash of a cut name hides the rest of it. With cut_alike, two cut names that start the
+    same count too.
+    """
+    return any(
+        project == name
+        or project.startswith(name + "-")
+        or (
+            cut_alike
+            and min(len(project), len(name)) > NAME_CHARS
+            and project[:NAME_CHARS] == name[:NAME_CHARS]
+        )
+        for name in names
+    )
 
 
 def strictest(sides: Iterable[Scope]) -> Scope:
