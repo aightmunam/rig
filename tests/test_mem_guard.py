@@ -315,6 +315,7 @@ class FormTest(GuardCase):
                 ("Glob", {"pattern": "~/memory/priv*"}),
                 ("Glob", {"pattern": "~/memory/*"}),
                 ("Glob", {"pattern": "memory/private/*.md", "path": "~"}),
+                ("Glob", {"pattern": "memory/private/*.md", "path": "$HOME"}),
                 ("apply_patch", {"command": "*** Update File: ../../memory/private/a.md"}),
                 (
                     "apply_patch",

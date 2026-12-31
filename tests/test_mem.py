@@ -364,6 +364,8 @@ class DomainTest(unittest.TestCase):
             with self.subTest(words=words, repo=repo, limit=limit):
                 found = best_notes(notes, scores, in_head, words, repo, limit)
                 self.assertEqual([note.name for note in found], expected)
+        found = best_notes(notes, [(0, 2.0), (2, 2.1)], in_head, 6, "", 2)
+        self.assertEqual([note.name for note in found], ["app", "b"])
 
     def test_folder_list_table(self):
         from rig.domain.access import Folders, parse_folders
@@ -446,7 +448,7 @@ class DomainTest(unittest.TestCase):
                 self.assertIs(project_below(project, ("-h-x", "-h-app")), expected)
 
     def test_index_line_table(self):
-        from rig.domain.index import split_line
+        from rig.domain.index import link_to, split_line
 
         line = b"- by hand [a](a.md) one; [b](sub/b.md#x) two\r\n"
         parted = split_line(line)
@@ -467,6 +469,9 @@ class DomainTest(unittest.TestCase):
         ):
             with self.subTest(unclear):
                 self.assertIsNone(split_line(unclear))
+        for line, found in {b"[a](a+b.md)": True, b"[a](aab.md)": False}.items():
+            with self.subTest(line):
+                self.assertIs(bool(link_to((b"a+b.md",)).search(line)), found)
 
 
 class SearchTest(MemCase):
