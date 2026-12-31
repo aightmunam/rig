@@ -708,6 +708,8 @@ class RigTest(unittest.TestCase):
                 "host db.example.com is not local",
             ),
             ("bad url", demo + 'env = { X = "http://[::1]:8000" }\n', "env.X"),
+            ("url with only a port", demo + 'env = { X = "tcp://:80/x" }\n', "host (none)"),
+            ("http url without host", demo + 'env = { X = "http:///x.com" }\n', "host (none)"),
             ("ready type", demo + "ready = 5\n", "a table or an array of tables"),
             (
                 "two probe kinds",
@@ -791,7 +793,13 @@ class RigTest(unittest.TestCase):
         demo = (DEMO / "rig.toml").read_text(encoding="utf-8")
         hosts = "postgresql://u@127.0.0.1,localhost:5432/x?host=/tmp"
         self.assertEqual(self.check_problems(self.full()), [])
-        for url in (hosts, "postgresql+psycopg://u:p@127.0.0.1/x?host=127.0.0.1:5432"):
+        for url in (
+            hosts,
+            "postgresql+psycopg://u:p@127.0.0.1/x?host=127.0.0.1:5432",
+            "postgresql:///x?host=/tmp",
+            "sqlite:///{run}/x.db",
+            "file:///tmp/a",
+        ):
             with self.subTest(url=url):
                 toml = demo + f'env = {{ DATABASE_URL = "{url}" }}\n'
                 self.assertEqual(self.check_problems(toml), [])

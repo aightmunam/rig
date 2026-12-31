@@ -2,7 +2,7 @@
 
 rig reads `<verify root>/<repo>/rig.toml`. The verify root is `~/.agents/verify`, or the value of `RIG_VERIFY_DIR`. `<repo>` is the dir name of the main checkout, so all worktrees of a repo share one `rig.toml`.
 
-Run `rig check` after each change. It reports unknown keys, wrong types, unknown placeholders and URLs whose host is not `127.0.0.1` or `localhost`.
+Run `rig check` after each change. It reports unknown keys, wrong types, unknown placeholders and URLs whose host is not `127.0.0.1` or `localhost`. A URL that has no host, such as `sqlite:///x.db`, passes.
 
 ## Example
 

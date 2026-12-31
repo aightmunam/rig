@@ -74,9 +74,13 @@ def url_problems(text: str) -> list[str]:
     problems = []
     for url in URL.findall(text):
         try:
-            host = urllib.parse.urlsplit(url).hostname
+            parts = urllib.parse.urlsplit(url)
+            host = parts.hostname
         except ValueError as e:
             problems.append(f"URL {url} does not parse ({e}), use 127.0.0.1 or localhost")
+            continue
+        # Clients such as curl read http:///x as host x.
+        if not parts.netloc and parts.scheme not in ("http", "https"):
             continue
         if host not in LOCAL_HOSTS:
             problems.append(f"host {host or '(none)'} is not local, use 127.0.0.1 or localhost")
