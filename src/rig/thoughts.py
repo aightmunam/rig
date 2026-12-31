@@ -61,7 +61,7 @@ def settings_from_env(env: Mapping[str, str]) -> Settings:
         raise ValueError(f"RIG_THOUGHTS_LOCK_WAIT={wait!r} is not a number of seconds")
     try:
         user = env.get("USER") or getpass.getuser()
-    except KeyError, OSError:
+    except OSError:
         raise ValueError("USER is not set") from None
     repo = Path(env.get("RIG_THOUGHTS_REPO") or home / "thoughts")
     return Settings(
@@ -179,7 +179,7 @@ def main(argv: list[str]) -> int:
         if args.command == "status":
             return print_checks(status(s, Path.cwd()), args.json)
         actions = init(s, Path.cwd(), args.dry_run)
-    except (GitError, OSError, ValueError, RuntimeError) as e:
+    except (GitError, OSError, ValueError) as e:
         print(f"error: rig thoughts {args.command}: {e}", file=sys.stderr)
         return 1
     print_actions(actions, args.json)
@@ -294,7 +294,7 @@ def resolve_conflict(repo: Path, path: str, code: str, host: str, sha: str) -> s
         # A note name can hold glob characters, and must not match the other conflicts.
         git(repo, "--literal-pathspecs", *args, step=Step.MERGE)
 
-    resolution = RESOLUTIONS.get(code)
+    resolution = RESOLUTIONS[code]
     if resolution is Resolution.COPY:
         file = repo / path
         if file.is_dir() and not file.is_symlink():
@@ -309,18 +309,16 @@ def resolve_conflict(repo: Path, path: str, code: str, host: str, sha: str) -> s
         run("checkout", "--ours", "--", path)
     elif resolution is Resolution.KEEP_THEIRS:
         run("checkout", "--theirs", "--", path)
-    elif resolution is Resolution.DROP:
+    else:
         run("rm", "-q", "--", path)
         return None
-    else:
-        raise SyncFailed(Step.MERGE, f"unknown conflict code {code!r} for {path}")
     run("add", "--", path)
     return None
 
 
 def unmerged(repo: Path) -> list[tuple[str, str]]:
     entries = z_names(repo, "status", "--porcelain=v1", "--no-renames", step=Step.MERGE)
-    return [(e[:2], e[3:]) for e in entries if e[:2] in RESOLUTIONS or "U" in e[:2]]
+    return [(e[:2], e[3:]) for e in entries if e[:2] in RESOLUTIONS]
 
 
 def is_ancestor(repo: Path, ref: str) -> bool:

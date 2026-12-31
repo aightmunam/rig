@@ -1130,13 +1130,11 @@ class PureTest(unittest.TestCase):
         )
 
     def test_settings_from_env_without_user_lookup_raises_value_error(self):
-        for error in (KeyError("uid"), OSError("no passwd")):
-            with (
-                self.subTest(repr(error)),
-                unittest.mock.patch.object(thoughts.getpass, "getuser", side_effect=error),
-                self.assertRaises(ValueError),
-            ):
-                thoughts.settings_from_env({"HOME": "/h", "RIG_THOUGHTS_HOST": "h"})
+        with (
+            unittest.mock.patch.object(thoughts.getpass, "getuser", side_effect=OSError),
+            self.assertRaises(ValueError),
+        ):
+            thoughts.settings_from_env({"HOME": "/h", "RIG_THOUGHTS_HOST": "h"})
 
 
 if __name__ == "__main__":
