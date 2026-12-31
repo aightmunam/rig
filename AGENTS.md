@@ -43,20 +43,24 @@ Fix a type error in the code. Do not add `cast` or `# type: ignore` to hide it.
 The modules of `src/rig/`, in import order:
 
 1. `errors.py`: `RigError`, `ConfigError`, `StartFailed`, `StateError`.
-2. `config.py`: the `rig.toml` dataclasses and parsers, `load_config`, `expand`, and the verify and cache roots.
-3. `checkout.py`: `Checkout`, `resolve_checkout`, and the lane name of a checkout.
-4. `process.py`: ports, pids, process stop, spawn, pid records and `run_step`.
-5. `lanes.py`: `Phase`, `RunState`, `Lane`, the state file, slots, leases and the start lock.
-6. `context.py`: placeholders, the app env, the compose argv and env, and the mode.
-7. `validate.py`: `check_config` and the template, URL, slot, compose and deps checks.
-8. `probes.py`: the call headers and the ready and doctor probes.
-9. `teardown.py`: `teardown_plan`, `tear_down`, `recover` and the evidence dir.
-10. `command.py`: `Result`, `emit`, `Group`, `Ctx`, `Command`, and the owner and run checks.
-11. `run_commands.py`: `check`, `up`, `doctor`, `cleanup` and `info`.
-12. `drive_commands.py`: `db`, `call`, `run`, `routes`, `publish`, `queues`, `wait-settle` and `logs`.
-13. `cli.py`: `COMMANDS`, `build_parser`, `main` and `cli`.
+2. `domain/app.py`: `Config`, `Step`, `Mode`, `Deps`, the probe types and `AppShape`.
+3. `domain/run.py`: `Phase`, `RunState`, `Failure`, and `move` with the allowed phase moves.
+4. `domain/slots.py`: the ports and compose project of a slot, `Lease`, and `lease_slot`.
+5. `config.py`: the `rig.toml` parsers, `load_config`, `expand`, and the verify and cache roots.
+6. `checkout.py`: `Checkout`, `resolve_checkout`, and the lane name of a checkout.
+7. `process.py`: ports, pids, process stop, spawn, pid records and `run_step`.
+8. `lanes.py`: `Lane`, the state file, the checks that a run is live, and the start lock.
+9. `context.py`: placeholders, the app env, the compose argv and env, and the mode.
+10. `validate.py`: `check_config` and the template, URL, slot, compose and deps checks.
+11. `probes.py`: the call headers and the ready and doctor probes.
+12. `teardown.py`: `teardown_plan`, `tear_down`, `recover` and the evidence dir.
+13. `command.py`: `Result`, `emit`, `Group`, `Ctx`, `Command`, and the owner and run checks.
+14. `run_commands.py`: `check`, `up`, `doctor`, `cleanup` and `info`.
+15. `drive_commands.py`: `db`, `call`, `run`, `routes`, `publish`, `queues`, `wait-settle` and `logs`.
+16. `cli.py`: `COMMANDS`, `build_parser`, `main` and `cli`.
 
 A module imports only from modules earlier in this list.
+The modules of `domain/` hold rules only. They do no I/O: no files, processes, sockets, clock or environment. A test checks their imports.
 
 The config of each repo is `~/.agents/verify/<repo>/rig.toml`, outside this repo.
 

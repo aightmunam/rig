@@ -1,6 +1,7 @@
 """Tests for the rig CLI (stdlib unittest only)."""
 
 import argparse
+import ast
 import contextlib
 import dataclasses
 import fcntl
@@ -44,6 +45,9 @@ from rig import (
     validate,
 )
 from rig.cli import COMMANDS
+from rig.domain import app as app_domain
+from rig.domain import run as run_domain
+from rig.domain import slots as slots_domain
 
 GROUPS = {
     "Health and cleanup": ["up", "doctor", "cleanup", "check"],
@@ -332,7 +336,7 @@ class RigTest(unittest.TestCase):
         waits = {
             "wait_probes": lambda: run_commands.wait_probes(cfg, mock.Mock(), plan),
             "wait_ready": lambda: run_commands.wait_ready(
-                cfg, mock.Mock(shape=config.AppShape.TOOL), proc, plan, mock.Mock()
+                cfg, mock.Mock(shape=app_domain.AppShape.TOOL), proc, plan, mock.Mock()
             ),
         }
         for name, wait in waits.items():
@@ -1250,11 +1254,25 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             state = lanes.read_state(lanes.Lane("demo", "main"))
         self.assertEqual((state.lane, state.slot), ("main", 0))
 
+    def test_domain_imports_nothing_that_does_io(self):
+        pure = {"__future__", "dataclasses", "enum", "pathlib", "typing", "rig.errors"}
+        for path in (ROOT / "src" / "rig" / "domain").glob("*.py"):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Import):
+                    names = {alias.name for alias in node.names}
+                elif isinstance(node, ast.ImportFrom):
+                    names = {node.module}
+                else:
+                    continue
+                extra = {n for n in names - pure if not n.startswith("rig.domain.")}
+                with self.subTest(module=path.name, line=node.lineno):
+                    self.assertEqual(extra, set())
+
     def test_app_shape_table(self):
-        step = config.Step("app", ("serve",))
-        self.assertIs(config.app_shape(None, {}), config.AppShape.TOOL)
-        self.assertIs(config.app_shape(step, {"app": 1}), config.AppShape.SERVER)
-        self.assertIs(config.app_shape(step, {"db": 1}), config.AppShape.WORKER)
+        step = app_domain.Step("app", ("serve",))
+        self.assertIs(app_domain.app_shape(None, {}), app_domain.AppShape.TOOL)
+        self.assertIs(app_domain.app_shape(step, {"app": 1}), app_domain.AppShape.SERVER)
+        self.assertIs(app_domain.app_shape(step, {"db": 1}), app_domain.AppShape.WORKER)
 
     def test_read_state_defaults_compose_fields_for_old_files(self):
         self.write_state_file("UP", 99999)
@@ -1266,16 +1284,18 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.write_state_file("UP", 99999)
         with mock.patch.dict(os.environ, self.env):
             state = lanes.read_state(lanes.Lane("demo", "main"))
-        self.assertIs(state.shape, config.AppShape.SERVER)
+        self.assertIs(state.shape, app_domain.AppShape.SERVER)
 
     def test_write_state_drops_server_shape(self):
         lane = lanes.Lane("demo", "main")
         with mock.patch.dict(os.environ, self.env):
-            lanes.write_state(lane, self.run_state(lanes.Phase.UP))
+            lanes.write_state(lane, self.run_state(run_domain.Phase.UP))
             self.assertNotIn("shape", json.loads(lane.state_path.read_text()))
             lanes.write_state(
                 lane,
-                dataclasses.replace(self.run_state(lanes.Phase.UP), shape=config.AppShape.WORKER),
+                dataclasses.replace(
+                    self.run_state(run_domain.Phase.UP), shape=app_domain.AppShape.WORKER
+                ),
             )
             self.assertEqual(json.loads(lane.state_path.read_text())["shape"], "worker")
 
@@ -1287,7 +1307,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         )
         with mock.patch.dict(os.environ, self.env):
             state = lanes.read_state(lanes.Lane("demo", "main"))
-        self.assertIs(state.shape, config.AppShape.WORKER)
+        self.assertIs(state.shape, app_domain.AppShape.WORKER)
 
     def test_read_state_server_without_app_port_is_state_error(self):
         self.write_state_file("UP", 99999)
@@ -1386,35 +1406,37 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_slot_ports_adds_stride(self):
         cfg = self.slot_config()
-        self.assertEqual(lanes.slot_ports(cfg, 2), {"app": 20999, "pg": 20432})
-        self.assertEqual(lanes.slot_ports(cfg, 0), {"app": 18999, "pg": 18432})
+        self.assertEqual(slots_domain.slot_ports(cfg, 2), {"app": 20999, "pg": 20432})
+        self.assertEqual(slots_domain.slot_ports(cfg, 0), {"app": 18999, "pg": 18432})
 
     def test_slot_project_suffix(self):
         cfg = self.slot_config()
-        self.assertEqual(lanes.slot_project(cfg, 0), "verify-demo")
-        self.assertEqual(lanes.slot_project(cfg, 2), "verify-demo-2")
+        self.assertEqual(slots_domain.slot_project(cfg, 0), "verify-demo")
+        self.assertEqual(slots_domain.slot_project(cfg, 2), "verify-demo-2")
 
     def test_lease_slot_picks_lowest_free(self):
-        Lease = lanes.Lease
+        Lease = slots_domain.Lease
         self.assertEqual(
-            lanes.lease_slot([Lease("a", 0, True, "t1"), Lease("b", 2, True, "t2")], 4), (1, None)
+            slots_domain.lease_slot([Lease("a", 0, True, "t1"), Lease("b", 2, True, "t2")], 4),
+            (1, None),
         )
-        self.assertIsNone(lanes.lease_slot([Lease("a", 0, True, "t1")], 1))
+        self.assertIsNone(slots_domain.lease_slot([Lease("a", 0, True, "t1")], 1))
         self.assertEqual(
-            lanes.lease_slot([Lease("a", 0, False, "t1"), Lease("b", 1, False, "t0")], 2),
+            slots_domain.lease_slot([Lease("a", 0, False, "t1"), Lease("b", 1, False, "t0")], 2),
             (1, Lease("b", 1, False, "t0")),
         )
 
     def test_lease_slot_counts_live_lanes_above_lowered_max_runs(self):
-        Lease = lanes.Lease
+        Lease = slots_domain.Lease
         self.assertIsNone(
-            lanes.lease_slot([Lease("c", 2, True, "t1"), Lease("d", 3, True, "t2")], 2)
+            slots_domain.lease_slot([Lease("c", 2, True, "t1"), Lease("d", 3, True, "t2")], 2)
         )
         self.assertEqual(
-            lanes.lease_slot([Lease("c", 2, True, "t1"), Lease("x", 0, False, "t0")], 2), (1, None)
+            slots_domain.lease_slot([Lease("c", 2, True, "t1"), Lease("x", 0, False, "t0")], 2),
+            (1, None),
         )
         self.assertIsNone(
-            lanes.lease_slot(
+            slots_domain.lease_slot(
                 [Lease("c", 0, True, "t1"), Lease("d", 1, True, "t1"), Lease("x", 3, False, "t0")],
                 2,
             )
@@ -3231,15 +3253,15 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         cfg = config.load_config(self.tmp / "verify" / "demo")
         with mock.patch.dict(os.environ, self.env):
             lane = lanes.Lane("demo", "main")
-            state = lanes.RunState(
-                lanes.Phase.STARTING,
+            state = run_domain.RunState(
+                run_domain.Phase.STARTING,
                 "demo",
                 str(tree),
                 "main",
                 "abc1234",
                 cfg.default_mode,
                 None,
-                lanes.slot_ports(cfg, 0),
+                slots_domain.slot_ports(cfg, 0),
                 "",
                 str(lane.evidence_dir / "r1"),
                 "",
@@ -3265,7 +3287,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         self.assertEqual(env["PYTHONPATH"], "/t")
 
     def run_state(self, phase, pid: int | None = None):
-        return lanes.RunState(
+        return run_domain.RunState(
             phase=phase,
             repo="demo",
             tree=str(self.tmp / "demo"),
@@ -3281,7 +3303,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
     def test_move_rejects_up_to_starting(self):
         with self.assertRaises(errors.StateError):
-            lanes.move(self.run_state(lanes.Phase.UP), lanes.Phase.STARTING)
+            run_domain.move(self.run_state(run_domain.Phase.UP), run_domain.Phase.STARTING)
 
     def test_db_start_failure_has_fix_in_text_and_json(self):
         tree = self.db_checkout()

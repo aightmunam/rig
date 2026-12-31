@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import IO
 
-from rig.config import Step
+from rig.domain.app import Step
 from rig.errors import RigError
 
 

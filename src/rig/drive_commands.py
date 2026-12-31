@@ -14,10 +14,13 @@ from pathlib import Path
 
 from rig.checkout import run_name
 from rig.command import Ctx, Result, lane_slot, require_up
-from rig.config import Config, expand, expand_known
+from rig.config import expand, expand_known
 from rig.context import app_env, compose_argv, compose_env, pick_mode, placeholders, run_ctx
+from rig.domain.app import Config
+from rig.domain.run import RunState
+from rig.domain.slots import slot_ports
 from rig.errors import RigError
-from rig.lanes import RunState, read_state, slot_ports
+from rig.lanes import read_state
 from rig.probes import HTTP_TIMEOUT, call_headers, header_dict
 from rig.process import exit_code, exit_text, run_checked, tail, wait_group
 
