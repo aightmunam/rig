@@ -175,8 +175,6 @@ def move_note(
     memory = os.path.realpath(home / "memory")
     parts = os.path.relpath(real, memory).split(os.sep)
     source = Path(real)
-    if source.is_file() and not seen(source):
-        raise NoSuchNote()
     project_note = (
         parts[0] in ("shared", "private")
         and parts[1:2] == ["projects"]
@@ -184,19 +182,16 @@ def move_note(
         and source.suffix == ".md"
         and source.name not in INDEX_NAMES
     )
+    target = Path(memory, side.value, *parts[1:])
+    here, other = source.is_file(), parts[0] != side.value
+    if not (seen(source) if here else project_note and other and seen(target)):
+        raise NoSuchNote()
     if not project_note:
-        if not source.is_file():
-            raise NoSuchNote()
         raise RigError(
             f"not a project note of ~/memory: {real}",
             "give a note below ~/memory/shared/projects/ or ~/memory/private/projects/",
         )
-    target = Path(memory, side.value, *parts[1:])
-    if not source.is_file():
-        if parts[0] != side.value and seen(target):
-            return False
-        raise NoSuchNote()
-    if parts[0] == side.value:
+    if not here or not other:
         return False
     if os.path.lexists(target):
         raise RigError(
