@@ -2476,6 +2476,31 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                 self.assertEqual((r.returncode, r.stdout), (0, "\ufffdok\n"), r.stderr)
                 self.assertIn("\ufffdok\n", self.proof(name))
 
+    def test_commands_expand_the_values_of_the_run(self):
+        tree = self.db_checkout()
+        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
+        header_log = self.tmp / "header-args"
+        rig_toml.write_text(
+            rig_toml.read_text().replace('"psql", "-At"', '"{mode}", "{evidence}"')
+            + 'call = { header_cmd = ["sh", "-c", '
+            + f"""'echo "$0 $1" > {header_log}', "{{mode}}", "{{evidence}}"] }}\n"""
+            + "[modes.default]\n[modes.real]\n"
+        )
+        evidence = self.tmp / "cache" / "demo" / "evidence"
+        run_args = ("run", "p", "--dry-run", "--", "{mode}", "{evidence}")
+        for mode, name in (("default", "check"), ("real", "r1")):
+            with self.subTest(mode=mode):
+                values = f"{mode} {evidence / name}"
+                for args in (("db", "--dry-run", "select 1"), run_args):
+                    r = run_rig(*args, cwd=tree, env=self.env)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertIn(f" {values}", r.stdout)
+                run_rig("routes", cwd=tree, env=self.env)
+                self.assertEqual(header_log.read_text(), f"{values}\n")
+            self.write_state_file("UP", None)
+            state = json.loads(self.state_file.read_text())
+            self.state_file.write_text(json.dumps({**state, "mode": "real"}))
+
     def test_db_without_compose_names_the_key(self):
         tree = self.db_checkout(compose=False)
         r = run_rig("db", "select 1", cwd=tree, env=self.env)

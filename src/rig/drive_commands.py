@@ -94,6 +94,14 @@ def run_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("argv", nargs="+", help="the command, after --")
 
 
+def lane_ctx(ctx: Ctx) -> dict[str, str]:
+    """The placeholder values of the run of this lane, or the defaults when it has no run."""
+    state = read_state(ctx.paths)
+    if state is not None:
+        return run_ctx(ctx.config, state)
+    return placeholders(ctx.config, ctx.checkout, ctx.paths, slot=lane_slot(ctx))
+
+
 def run(ctx: Ctx) -> Result:
     cfg, args = ctx.config, ctx.args
     if not args.timeout > 0:
@@ -102,7 +110,7 @@ def run(ctx: Ctx) -> Result:
             f"rig run --timeout {RUN_TIMEOUT} <proof> -- <command>",
         )
     if args.dry_run:
-        tctx = placeholders(cfg, ctx.checkout, ctx.paths, slot=lane_slot(ctx))
+        tctx = lane_ctx(ctx)
         command = (
             f"cd {expand(args.cwd, tctx)} && {shlex.join(expand_known(t, tctx) for t in args.argv)}"
         )
@@ -156,7 +164,7 @@ def db(ctx: Ctx) -> Result:
             "add db = { name, cmd } to rig.toml; cmd is the args after compose",
         )
     slot = lane_slot(ctx)
-    tctx = placeholders(cfg, ctx.checkout, ctx.paths, slot=slot)
+    tctx = lane_ctx(ctx)
     argv = [*compose_argv(cfg, "db", slot), *(expand(t, tctx) for t in cfg.db.cmd), sql]
     if ctx.args.dry_run:
         return Result(0, {"commands": [shlex.join(argv)]}, shlex.join(argv))
@@ -293,7 +301,7 @@ OPENAPI_METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "
 
 def routes(ctx: Ctx) -> Result:
     cfg = ctx.config
-    tctx = placeholders(cfg, ctx.checkout, ctx.paths, slot=lane_slot(ctx))
+    tctx = lane_ctx(ctx)
     if "base" not in tctx:
         raise no_base(cfg)
     url = tctx["base"] + expand(cfg.openapi, tctx)
