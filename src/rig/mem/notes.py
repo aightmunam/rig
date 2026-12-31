@@ -166,7 +166,7 @@ def move_note(
     """Move a note of ~/memory to a side. Return False when it is there already.
 
     A note whose scope is not in visible is the same as a note that does not exist.
-    dropped takes what drop_notes took, and the names of a note that leaves the shared side.
+    dropped takes what drop_notes took, and the names of the note that moves.
     """
 
     def seen(path: Path) -> bool:
@@ -200,10 +200,9 @@ def move_note(
         )
     target.parent.mkdir(parents=True, exist_ok=True)
     project = home.joinpath("memory", *parts[:3])
-    if side is Scope.PRIVATE:
-        given = parse(read_text(source) or "")[0].get("name")
-        names = filter(None, (source.stem, given))
-        dropped.went[project] = [(target, name) for name in names]
+    given = parse(read_text(source) or "")[0].get("name")
+    names = filter(None, (source.stem, given))
+    dropped.went[project] = [(target, name) for name in names]
     drop_notes(
         [Path(*parts[3:])], Path(memory, *parts[:3]), dropped, project, visible, home, folders
     )
