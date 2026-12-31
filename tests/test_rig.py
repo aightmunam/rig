@@ -3349,6 +3349,24 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
                 cfg, run, cfg.doctor, subs, {}, time.monotonic() + HANG_LIMIT
             )
 
+    def test_probe_rejects_a_remote_redirect_and_invalid_path(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302 if self.path == "/" else 200)
+                self.send_header("Location", f"http://127.1:{self.server.server_port}/next")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *args):
+                pass
+
+        port = self.serve(Handler)
+        for path, error in (("/", "not local"), ("/ü", "encode")):
+            with self.subTest(path=path):
+                url = f"http://127.0.0.1:{port}{path}"
+                failed = self.probe_failures(f'{{ name = "p", url = "{url}", contains = "ok" }}')
+                self.assertIn(error, failed.get("p", ""))
+
     def test_probes_with_one_name_are_each_checked(self):
         doctor = ", ".join(
             f'{{ name = "a", host_cmd = ["echo", "{word}"], contains = "two" }}'

@@ -2,10 +2,11 @@ import http.client
 import shlex
 import subprocess
 import time
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from rig.config import expand
 from rig.context import app_env, compose_argv, compose_env, pick_mode
@@ -13,6 +14,7 @@ from rig.domain.app import CmdProbe, Config, HostCmdProbe, LogProbe, Probe, UrlP
 from rig.domain.run import RunState, ServerRun
 from rig.errors import RigError
 from rig.process import port_owner, run_bounded, stop_reaping
+from rig.validate import LOCAL_HOSTS
 
 PROBE_TIMEOUT = 5
 HTTP_TIMEOUT = 30
@@ -45,6 +47,29 @@ def header_lines(lines: list[str]) -> dict[str, str]:
     return header_dict([(k.strip(), v.strip()) for k, v in pairs])
 
 
+class LocalRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow only a redirect to this computer, because the request can hold a secret header."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: http.client.HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        if urllib.parse.urlsplit(newurl).hostname not in LOCAL_HOSTS:
+            raise RigError(
+                f"{req.get_method()} {req.full_url} redirects to {newurl}, which is not local",
+                "make the app redirect to 127.0.0.1 or localhost",
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+OPENER = urllib.request.build_opener(LocalRedirect)
+
+
 def url_body(
     probe: UrlProbe,
     subs: dict[str, str],
@@ -53,12 +78,12 @@ def url_body(
     state: RunState,
     headers: dict[str, str],
 ) -> str:
-    request = urllib.request.Request(expand(probe.url, subs), headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=PROBE_TIMEOUT) as response:
+        request = urllib.request.Request(expand(probe.url, subs), headers=headers)
+        with OPENER.open(request, timeout=PROBE_TIMEOUT) as response:
             body: bytes = response.read()
             return body.decode("utf-8", "replace")
-    except (OSError, http.client.HTTPException) as e:
+    except (OSError, http.client.HTTPException, ValueError, RigError) as e:
         raise NoBody(str(e)) from e
 
 

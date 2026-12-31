@@ -6,11 +6,9 @@ import shlex
 import subprocess
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import IO
 
 from rig.checkout import run_name
 from rig.command import Ctx, Result, lane_slot, require_up
@@ -21,9 +19,8 @@ from rig.domain.run import RunState
 from rig.domain.slots import slot_ports
 from rig.errors import RigError
 from rig.lanes import read_state
-from rig.probes import HTTP_TIMEOUT, call_headers, header_dict
+from rig.probes import HTTP_TIMEOUT, OPENER, call_headers, header_dict
 from rig.process import exit_code, exit_text, run_checked, tail, wait_group
-from rig.validate import LOCAL_HOSTS
 
 
 def routes_args(parser: argparse.ArgumentParser) -> None:
@@ -193,29 +190,6 @@ def db(ctx: Ctx) -> Result:
             "fix the SQL, or start the scratch services with rig up",
         )
     return Result(0, {"output": r.stdout}, r.stdout.rstrip("\n"))
-
-
-class LocalRedirect(urllib.request.HTTPRedirectHandler):
-    """Follow only a redirect to this computer, because the request can hold a secret header."""
-
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: IO[bytes],
-        code: int,
-        msg: str,
-        headers: http.client.HTTPMessage,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        if urllib.parse.urlsplit(newurl).hostname not in LOCAL_HOSTS:
-            raise RigError(
-                f"{req.get_method()} {req.full_url} redirects to {newurl}, which is not local",
-                "make the app redirect to 127.0.0.1 or localhost",
-            )
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-OPENER = urllib.request.build_opener(LocalRedirect)
 
 
 def send(request: urllib.request.Request) -> tuple[int, list[tuple[str, str]], bytes]:
