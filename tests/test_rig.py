@@ -485,6 +485,17 @@ class RigTest(unittest.TestCase):
         ).read_text()
         self.assertIn("\ufffdok\nEXIT: 0\n", proof)
 
+    def test_rig_run_proof_puts_the_exit_on_its_own_line(self):
+        tree = self.worker_checkout(self.RUN_TOOL)
+        self.write_state_file("UP", None)
+        r = run_rig("run", "p", "--", "printf", "foo", cwd=tree, env=self.env)
+        self.assertEqual((r.returncode, r.stdout), (0, "foo\n"), r.stderr)
+        run_rig("run", "p", "--", "true", cwd=tree, env=self.env)
+        args = ("run", "p", "--timeout", "1", "--", "sh", "-c", "printf baz; sleep 30")
+        run_rig(*args, cwd=tree, env=self.env)
+        lines = [line for line in self.proof("p").splitlines() if not line.startswith("---")]
+        self.assertEqual(lines, ["foo", "EXIT: 0", "EXIT: 0", "baz", "TIMEOUT after 1 s"])
+
     def test_rig_run_signal_exit_uses_shell_code(self):
         tree = self.rig_run_up()
         r = run_rig("run", "s", "--", "sh", "-c", "kill -TERM $$", cwd=tree, env=self.env)

@@ -136,16 +136,18 @@ def run(ctx: Ctx) -> Result:
             "check the command path and --cwd, "
             "or rig run --dry-run <proof> -- <command> to see the command",
         ) from e
-    head = f"--- run: {shlex.join(argv)} (cwd {cwd})\n"
     output, timed_out = wait_group(proc, args.timeout)
+    record = f"--- run: {shlex.join(argv)} (cwd {cwd})\n{output}"
+    if not record.endswith("\n"):
+        record += "\n"
     if timed_out:
-        append_proof(state, args.proof, f"{head}{output}TIMEOUT after {args.timeout:g} s\n")
+        append_proof(state, args.proof, f"{record}TIMEOUT after {args.timeout:g} s\n")
         raise RigError(
             f"run timed out after {args.timeout:g} s",
             "raise --timeout, or rig run --dry-run <proof> -- <command> to see the command",
         )
     code = exit_code(proc.returncode)
-    append_proof(state, args.proof, f"{head}{output}EXIT: {code}\n")
+    append_proof(state, args.proof, f"{record}EXIT: {code}\n")
     return Result(code, {"exit_code": code, "output": output}, output.rstrip("\n"))
 
 
