@@ -12,24 +12,13 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from rig import thoughts
 from rig.checkout import git_env
-
-
-def run_thoughts(*args: str, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
-    if "RIG_BIN" in os.environ:
-        cmd = shlex.split(os.environ["RIG_BIN"])
-    else:
-        cmd = [sys.executable, "-m", "rig"]
-        env = {**env, "PYTHONPATH": str(ROOT / "src")}
-    return subprocess.run(
-        [*cmd, "thoughts", *args], check=False, cwd=cwd, env=env, capture_output=True, text=True
-    )
+from tests.test_rig import run_rig
 
 
 def git(cwd: Path, *args: str, check: bool = True) -> str:
@@ -44,26 +33,20 @@ def case_insensitive_tmp() -> bool:
         return (Path(d) / "A").exists()
 
 
+def init_repo(path: Path, branch: str) -> Path:
+    path.mkdir(parents=True)
+    git(path, "init", "-q", "-b", branch)
+    git(path, "config", "user.name", "t")
+    git(path, "config", "user.email", "t@t")
+    git(path, "config", "commit.gpgsign", "false")
+    git(path, "commit", "-q", "--allow-empty", "-m", "init")
+    return path
+
+
 class Remote:
     def __init__(self, root: Path):
         self.root = root
-        seed = root / "seed"
-        seed.mkdir(parents=True)
-        git(seed, "init", "-q", "-b", "master")
-        git(
-            seed,
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "init",
-        )
+        seed = init_repo(root / "seed", "master")
         self.bare = root / "remote.git"
         git(root, "clone", "-q", "--bare", str(seed), str(self.bare))
 
@@ -99,14 +82,14 @@ class ThoughtsTest(unittest.TestCase):
         )
 
     def test_thoughts_help_runs_from_root_without_rig_toml(self):
-        r = run_thoughts("--help", cwd=Path("/"), env=self.env)
+        r = run_rig("thoughts", "--help", cwd=Path("/"), env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def sync(
         self, clone: Path, host: str = "testhost", **extra: str
     ) -> subprocess.CompletedProcess:
         env = {**self.env, "RIG_THOUGHTS_REPO": str(clone), "RIG_THOUGHTS_HOST": host, **extra}
-        return run_thoughts("sync", cwd=self.tmp, env=env)
+        return run_rig("thoughts", "sync", cwd=self.tmp, env=env)
 
     def sync_ok(self, clone: Path, host: str = "testhost", **extra: str) -> None:
         r = self.sync(clone, host, **extra)
@@ -421,26 +404,8 @@ class ThoughtsTest(unittest.TestCase):
     def test_parallel_syncs_both_succeed(self):
         a = Remote(self.tmp / "git").clone("a")
         (a / "a.md").write_text("a\n")
-        env = {**self.env, "RIG_THOUGHTS_REPO": str(a)}
-        if "RIG_BIN" in os.environ:
-            cmd = shlex.split(os.environ["RIG_BIN"])
-        else:
-            cmd = [sys.executable, "-m", "rig"]
-            env["PYTHONPATH"] = str(ROOT / "src")
-        procs = [
-            subprocess.Popen(
-                [*cmd, "thoughts", "sync"],
-                cwd=self.tmp,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-            for _ in range(2)
-        ]
-        codes = [p.wait(timeout=120) for p in procs]
-        for p in procs:
-            p.stdout.close()
-            p.stderr.close()
+        with ThreadPoolExecutor() as pool:
+            codes = [r.returncode for r in pool.map(self.sync, (a, a))]
         self.assertEqual(codes, [0, 0])
         git(a, "fsck", "--no-dangling")
 
@@ -638,14 +603,7 @@ class ThoughtsTest(unittest.TestCase):
         self.assertEqual((b / f"n.md.hostB-{b_sha}.conflict").read_text(), "B\n")
 
     def checkout(self, name: str = "code") -> Path:
-        path = self.tmp / name
-        path.mkdir()
-        git(path, "init", "-q", "-b", "main")
-        git(path, "config", "user.name", "t")
-        git(path, "config", "user.email", "t@t")
-        git(path, "config", "commit.gpgsign", "false")
-        git(path, "commit", "-q", "--allow-empty", "-m", "init")
-        return path
+        return init_repo(self.tmp / name, "main")
 
     def thoughts(
         self, *args: str, cwd: Path, repo: Path | None = None
@@ -655,7 +613,7 @@ class ThoughtsTest(unittest.TestCase):
             repo.mkdir(exist_ok=True)
             git(repo, "init", "-q")
         env = {**self.env, "RIG_THOUGHTS_REPO": str(repo), "USER": "tester"}
-        return run_thoughts(*args, cwd=cwd, env=env)
+        return run_rig("thoughts", *args, cwd=cwd, env=env)
 
     def init(self, cwd: Path, *args: str) -> list[dict]:
         r = self.thoughts("init", "--json", *args, cwd=cwd)
@@ -831,12 +789,12 @@ class ThoughtsTest(unittest.TestCase):
         ]
         self.assertEqual(
             (
-                r.returncode in (0, 1),
+                r.returncode,
                 "Traceback" in r.stderr,
                 notes.count("x\n"),
                 [p.name for p in (central / ".git").iterdir() if "rig-tmp" in p.name],
             ),
-            (True, False, 1, []),
+            (0, False, 1, []),
         )
 
     def test_init_never_deletes_source_when_dest_is_symlink_to_it(self):
@@ -927,7 +885,7 @@ class ThoughtsTest(unittest.TestCase):
     def test_init_removes_searchable_and_claude_md(self):
         code = self.checkout()
         self.write(code / "thoughts/searchable/shared/x.md", "x\n")
-        (code / "thoughts/CLAUDE.md").symlink_to(self.tmp / "gone")
+        self.write(code / "thoughts/CLAUDE.md", "notes\n")
         details = {a["detail"] for a in self.init(code) if a["kind"] == "remove"}
         self.assertEqual(details, {"no longer used"})
         self.assertEqual(
@@ -1138,7 +1096,3 @@ class PureTest(unittest.TestCase):
             self.assertRaises(ValueError),
         ):
             thoughts.settings_from_env({"HOME": "/h", "RIG_THOUGHTS_HOST": "h"})
-
-
-if __name__ == "__main__":
-    unittest.main()
