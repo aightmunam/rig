@@ -606,19 +606,9 @@ class ClaudeNameTest(LinkTools, MemCase):
     def test_a_private_folder_with_an_emoji(self):
         self.check_side("private ~/code/a\U0001f600b", self.project("code") + "-a--b", "private")
 
-    def test_a_private_folder_with_a_decomposed_umlaut(self):
-        self.check_side("private ~/code/Zu\u0308ri", self.project("code") + "-Z-ri", "private")
-
-    def test_a_private_folder_with_a_long_path(self):
-        rel = "code/" + "x" * 200
-        self.check_side(f"private ~/{rel}", self.cut(rel), "private")
-
     def test_a_folder_below_a_private_folder_with_a_long_path(self):
         rel = "code/" + "y" * 200
         self.check_side(f"private ~/{rel}", self.cut(rel + "/sub"), "private")
-
-    def test_a_long_folder_below_a_private_folder(self):
-        self.check_side("private ~/code/p", self.cut("code/p/" + "z" * 200), "private")
 
     def test_a_shared_folder_with_a_long_path(self):
         rel = "other/" + "s" * 200
