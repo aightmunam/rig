@@ -193,6 +193,46 @@ class ThoughtsTest(unittest.TestCase):
         self.assertEqual((b / "n.bin").read_bytes(), b"\x00A")
         self.assertEqual((b / f"n.bin.hostB-{b_sha}.conflict").read_bytes(), b"\x00B")
 
+    def test_symlink_conflict_keeps_both_links_and_their_targets(self):
+        remote = Remote(self.tmp / "git")
+        a, b = remote.clone("a"), remote.clone("b")
+        for name in ("t", "x", "u"):
+            self.write(a / f"{name}.md", f"{name}\n")
+            self.write(a / f"dir-{name}" / "n.md", f"{name}\n")
+        links = {"l.md": "{}.md", "l-dir": "dir-{}"}
+
+        def link(clone: Path, name: str) -> None:
+            for path, target in links.items():
+                (clone / path).unlink(missing_ok=True)
+                (clone / path).symlink_to(target.format(name))
+
+        link(a, "t")
+        self.sync_ok(a)
+        self.sync_ok(b)
+        link(a, "x")
+        link(b, "u")
+        self.sync_ok(a)
+        self.sync_ok(b, host="hostB")
+        b_sha = git(b, "rev-parse", "--short=7", "HEAD^1")
+        for path, target in links.items():
+            self.assertEqual(os.readlink(b / path), target.format("x"))
+            self.assertEqual(os.readlink(b / f"{path}.hostB-{b_sha}.conflict"), target.format("u"))
+        self.assertEqual((b / "u.md").read_text(), "u\n")
+        self.assertEqual(git(b, "status", "--porcelain"), "")
+
+    def test_conflict_on_note_with_glob_name_leaves_other_conflicts_alone(self):
+        remote = Remote(self.tmp / "git")
+        a, b = remote.clone("a"), remote.clone("b")
+        for clone, text in ((a, "A\n"), (b, "B\n")):
+            for name in ("n*.md", "n1.md"):
+                (clone / name).write_text(text)
+        self.sync_ok(a)
+        self.sync_ok(b, host="hostB")
+        b_sha = git(b, "rev-parse", "--short=7", "HEAD^1")
+        for name in ("n*.md", "n1.md"):
+            self.assertEqual((b / name).read_text(), "A\n")
+            self.assertEqual((b / f"{name}.hostB-{b_sha}.conflict").read_text(), "B\n")
+
     def test_second_sync_without_change_makes_no_commit(self):
         a = Remote(self.tmp / "git").clone("a")
         (a / "a.md").write_text("a\n")

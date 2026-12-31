@@ -280,23 +280,31 @@ def out(r: subprocess.CompletedProcess[bytes]) -> str:
 
 
 def resolve_conflict(repo: Path, path: str, code: str, host: str, sha: str) -> str | None:
+    def run(*args: str) -> None:
+        # A note name can hold glob characters, and must not match the other conflicts.
+        git(repo, "--literal-pathspecs", *args, step=Step.MERGE)
+
     resolution = RESOLUTIONS.get(code)
     if resolution is Resolution.COPY:
+        file = repo / path
+        if file.is_dir() and not file.is_symlink():
+            raise SyncFailed(Step.MERGE, f"both sides changed the git repo in {path}")
         copy = conflict_name(path, host, sha)
-        (repo / path).write_bytes(git(repo, "show", f":3:{path}", step=Step.MERGE).stdout)
-        (repo / copy).write_bytes(git(repo, "show", f":2:{path}", step=Step.MERGE).stdout)
-        git(repo, "add", "--", path, copy, step=Step.MERGE)
+        run("checkout", "--ours", "--", path)
+        file.rename(repo / copy)
+        run("checkout", "--theirs", "--", path)
+        run("add", "--", path, copy)
         return copy
     if resolution is Resolution.KEEP_OURS:
-        git(repo, "checkout", "--ours", "--", path, step=Step.MERGE)
+        run("checkout", "--ours", "--", path)
     elif resolution is Resolution.KEEP_THEIRS:
-        git(repo, "checkout", "--theirs", "--", path, step=Step.MERGE)
+        run("checkout", "--theirs", "--", path)
     elif resolution is Resolution.DROP:
-        git(repo, "rm", "-q", "--", path, step=Step.MERGE)
+        run("rm", "-q", "--", path)
         return None
     else:
         raise SyncFailed(Step.MERGE, f"unknown conflict code {code!r} for {path}")
-    git(repo, "add", "--", path, step=Step.MERGE)
+    run("add", "--", path)
     return None
 
 
