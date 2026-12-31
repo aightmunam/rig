@@ -1835,6 +1835,24 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(self.docker_lines(), [])
         self.assertTrue(mark.exists())
 
+    def test_saved_state_cannot_take_another_lanes_compose_project(self):
+        tree = self.run_checkout()
+        mark = self.tmp / "cache" / "demo" / "compose" / "verify-demo"
+        mark.parent.mkdir(parents=True)
+        mark.write_text("lane-b")
+        self.write_state_file(
+            "FAILED", None, compose_project="verify-demo", compose_file="compose.yaml"
+        )
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.docker_lines(), [])
+        self.assertEqual(mark.read_text(), "lane-b")
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("lane-b", r.stderr)
+        self.assertEqual(mark.read_text(), "lane-b")
+        self.assertFalse(any(" up " in line for line in self.docker_lines()))
+
     def test_up_forgets_a_reclaimed_project_before_dependency_sync(self):
         tree = self.run_checkout('deps = { check = ["false"], sync = ["false"] }\n')
         mark = self.tmp / "cache" / "demo" / "compose" / "verify-demo"

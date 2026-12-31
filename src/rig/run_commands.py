@@ -48,7 +48,7 @@ from rig.lanes import (
     holds_app,
     is_live,
     lane_states,
-    owns_project,
+    project_owner,
     read_state,
     readable_lane_states,
     readable_state,
@@ -135,9 +135,14 @@ def down_leftover(cfg: Config, lane: Lane, slot: int) -> None:
     r = run_bounded([*compose, "ps", "-a", "-q"], "compose ps", COMPOSE_TIMEOUT, fix, env=env)
     if r.returncode != 0:
         raise RigError(exit_text("compose ps", r), fix)
-    owned = owns_project(lane, project)
+    owner = project_owner(lane.repo, project)
+    if owner is not None and owner != lane.name:
+        raise RigError(
+            f"compose project {project} belongs to lane {owner}",
+            "check that lane before reusing its compose project",
+        )
     if r.stdout.strip():
-        if not owned:
+        if owner is None:
             raise RigError(
                 f"compose project {project} has containers that rig did not start",
                 "change compose.project in rig.toml, or stop them yourself: "
@@ -153,7 +158,7 @@ def down_leftover(cfg: Config, lane: Lane, slot: int) -> None:
         )
         if r.returncode != 0:
             raise RigError(exit_text("compose down", r), fix)
-    if owned:
+    if owner is not None:
         compose_mark(cfg.repo, project).unlink(missing_ok=True)
 
 
