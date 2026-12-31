@@ -23,9 +23,20 @@ Each entry says what a user of rig sees. rig uses `MAJOR.MINOR.PATCH` versions.
 
 See [docs/mem.md](https://github.com/aightmunam/rig/blob/v0.5.0/docs/mem.md).
 
+### Changed
+
+- `rig up` checks the `ready` probes more often in the first seconds, so an app that starts fast is ready sooner.
+- `rig up` watches a worker for 0.5 seconds after its `ready` probes pass, and fails when the worker exits in that time.
+
+### Fixed
+
+- An empty `compose.project` now means no compose. `rig up` of 0.4.0 ran `docker compose` with an empty project name.
+
 ### Compatibility
 
 A 0.4.0 config and the run state of 0.4.0 work with no change. `rig mem` adds no hook until you run `rig mem install`.
+
+rig still needs git 2.31 or newer. Each command that reads the checkout now stops with an error on an older git, where 0.4.0 could use wrong paths. It also stops when the path of the checkout contains a newline.
 
 ## 0.4.0 - 2026-12-21
 

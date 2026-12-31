@@ -29,8 +29,8 @@ Keep this isolation in each new test. A test must not touch `~/.agents/verify`, 
 ## Run ruff, mypy and complexipy
 
 1. Install the pinned versions once: `uv venv --python 3.14 && uv pip install --group dev`.
-2. Lint `src` and `tests`: `.venv/bin/ruff check .`. Add `--fix` to apply the safe fixes.
-3. Format `src` and `tests`: `.venv/bin/ruff format .`.
+2. Lint `src`, `tests` and `tools`: `.venv/bin/ruff check .`. Add `--fix` to apply the safe fixes.
+3. Format `src`, `tests` and `tools`: `.venv/bin/ruff format .`.
 4. Type-check `src` in strict mode: `.venv/bin/mypy`.
 5. Check the complexity of `src`: `.venv/bin/complexipy`.
 
