@@ -102,12 +102,12 @@ def _argv(value: object, key: str) -> tuple[str, ...]:
     return argv
 
 
-def _step(value: object, key: str) -> Step:
+def _step(value: object, key: str, cwd: str = "{run}") -> Step:
     t = _table(value, key, {"name", "cmd", "cwd"})
     return Step(
         name=_need(_get(t, "name", f"{key}.name"), str, f"{key}.name", "a string"),
         cmd=_argv(_get(t, "cmd", f"{key}.cmd"), f"{key}.cmd"),
-        cwd=_need(t.get("cwd", "{run}"), str, f"{key}.cwd", "a string"),
+        cwd=_need(t.get("cwd", cwd), str, f"{key}.cwd", "a string"),
     )
 
 
@@ -249,7 +249,9 @@ def _config(skill_dir: Path, data: dict[str, Any]) -> Config:
         for k, v in _need(t.get("modes", {}), dict, "modes", "a table of mode tables").items()
     }
     call = _table(t.get("call", {}), "call", {"header_cmd"})
-    optional_step = {k: _step(t[k], k) if k in t else None for k in ("db", "publish", "queues")}
+    # rig db can run with no run up, and then {run} does not exist.
+    db = _step(t["db"], "db", cwd="{skill}") if "db" in t else None
+    optional_step = {k: _step(t[k], k) if k in t else None for k in ("publish", "queues")}
     ready, ready_timeout = _ready(t.get("ready", []))
     ports = _ports(t.get("ports", {}))
     default_base = "http://127.0.0.1:{port.app}" if "app" in ports else None
@@ -277,7 +279,7 @@ def _config(skill_dir: Path, data: dict[str, Any]) -> Config:
         modes=modes or {DEFAULT_MODE: Mode(DEFAULT_MODE, {}, None)},
         default_mode=_need(t.get("default_mode", DEFAULT_MODE), str, "default_mode", "a string"),
         openapi=_need(t.get("openapi", "/openapi.json"), str, "openapi", "a string"),
-        db=optional_step["db"],
+        db=db,
         publish=optional_step["publish"],
         queues=optional_step["queues"],
         settle_queues=_str_list(t.get("settle_queues", []), "settle_queues"),

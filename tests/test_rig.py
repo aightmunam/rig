@@ -2518,6 +2518,21 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             state = json.loads(self.state_file.read_text())
             self.state_file.write_text(json.dumps({**state, "mode": "real"}))
 
+    def test_db_runs_in_its_cwd(self):
+        tree = self.db_checkout()
+        (tree / "sub").mkdir()
+        fake = self.tmp / "pwd-docker"
+        fake.write_text("#!/bin/sh\npwd -P\n")
+        fake.chmod(0o755)
+        env = {**self.env, "RIG_DOCKER": str(fake)}
+        rig_toml = self.tmp / "verify" / "demo" / "rig.toml"
+        text = rig_toml.read_text()
+        for cwd, expected in (("", rig_toml.parent), (', cwd = "{tree}"', tree)):
+            with self.subTest(cwd=cwd):
+                rig_toml.write_text(text.replace('"-c"] }', f'"-c"]{cwd} }}'))
+                r = run_rig("db", "select 1", cwd=tree / "sub", env=env)
+                self.assertEqual((r.returncode, r.stdout), (0, f"{expected.resolve()}\n"), r.stderr)
+
     def test_db_without_compose_names_the_key(self):
         tree = self.db_checkout(compose=False)
         r = run_rig("db", "select 1", cwd=tree, env=self.env)
@@ -3276,7 +3291,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
                 ("modes.fake.app.cmd[0]", "{venv}/bin/python"),
                 ("modes.fake.app.cmd[1]", "{skill}/broker.py"),
                 ("openapi", "/openapi.json"),
-                ("db.cwd", "{run}"),
+                ("db.cwd", "{skill}"),
                 ("db.cmd[0]", "exec"),
                 ("db.cmd[1]", "-T"),
                 ("db.cmd[2]", "db"),

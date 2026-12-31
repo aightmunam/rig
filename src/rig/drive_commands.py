@@ -178,12 +178,14 @@ def db(ctx: Ctx) -> Result:
             capture_output=True,
             text=True,
             errors="replace",
+            cwd=expand(cfg.db.cwd, tctx),
             env=compose_env(slot_ports(cfg, slot)),
         )
     except OSError as e:
         raise RigError(
             f"db step {cfg.db.name} could not start: {e}",
-            f"check the executable {argv[0]} and start the scratch services with rig up",
+            f"check db.cwd in rig.toml and the executable {argv[0]}, "
+            "and start the scratch services with rig up",
         ) from e
     if state is not None:
         append_proof(state, proof, f"--- sql: {sql}\n{r.stdout}{r.stderr}")
