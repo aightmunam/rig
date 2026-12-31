@@ -28,21 +28,23 @@ def _git(cwd: Path, *args: str) -> str | None:
 
 def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
     start = Path(override).expanduser() if override else cwd
-    tree = _git(start, "rev-parse", "--show-toplevel")
-    if tree is None:
+    # Without a commit, git fails on HEAD after it printed the three paths, so read the lines and not the exit code.
+    lines = subprocess.run(["git", "-C", str(start), "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir",
+                            "--absolute-git-dir", "--short", "HEAD"], capture_output=True, text=True).stdout.strip().split("\n")
+    if lines == [""]:
         raise RigError(
             f"{start} is not inside a git checkout",
             "cd into a checkout of the repo (main or a worktree), or set RIG_REPO to its path",
         )
-    common = _git(start, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    if common is None:
-        raise RigError(f"git found no common dir for {tree}", "run 'git rev-parse --git-common-dir' there and fix the checkout")
-    git_dir = Path(_git(start, "rev-parse", "--absolute-git-dir") or tree)
+    if len(lines) not in (3, 4):
+        raise RigError(f"git printed unexpected paths for {start}: {lines}",
+                       "use git 2.31 or newer, and a checkout path without a newline")
+    tree, common, git_dir = lines[0], lines[1], Path(lines[2])
     return Checkout(
         tree=Path(tree),
         repo=Path(common).parent.name,
         branch=_git(start, "rev-parse", "--abbrev-ref", "HEAD") or "-",
-        head=_git(start, "rev-parse", "--short", "HEAD") or "-",
+        head=lines[3] if len(lines) == 4 else "-",
         main=Path(tree).resolve() == Path(common).parent.resolve(),
         worktree_id=git_dir.name if git_dir.parent.name == "worktrees" else None,
     )
