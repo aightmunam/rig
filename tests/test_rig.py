@@ -1712,6 +1712,10 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             time.sleep(0.1)
         child = int(child_file.read_text())
         self.addCleanup(kill_quietly, child)
+        # rig records the step after it starts, so the child can run first.
+        while process.recorded_process(self.state_file.parent / "setup.pid") is None:
+            self.assertLess(time.monotonic(), deadline, "rig did not record the setup step")
+            time.sleep(0.1)
         os.kill(rig.pid, 9)
         rig.wait()
         r = run_rig("cleanup", cwd=tree, env=self.env)
