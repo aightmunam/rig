@@ -151,13 +151,15 @@ def down_leftover(cfg: Config, slot: int) -> None:
                 "change compose.project in rig.toml, or stop them yourself: "
                 f"{shlex.join(compose)} down",
             )
-        run_bounded(
+        r = run_bounded(
             [*compose, "down", "-v", "--remove-orphans"],
             "compose down",
             COMPOSE_TIMEOUT,
             fix,
             env=env,
         )
+        if r.returncode != 0:
+            raise RigError(exit_text("compose down", r), fix)
 
 
 def claim(

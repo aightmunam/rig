@@ -1768,6 +1768,26 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         up = next(i for i, line in enumerate(lines) if " up -d " in f"{line} ")
         self.assertLess(lines.index(down), up, lines)
 
+    def test_up_stops_when_the_down_of_a_leftover_project_fails(self):
+        tree = self.run_checkout()
+        mark = self.tmp / "cache" / "demo" / "compose" / "verify-demo"
+        mark.parent.mkdir(parents=True)
+        mark.touch()
+        docker = self.tmp / "down-fails"
+        docker.write_text(
+            '#!/bin/sh\ncase " $* " in *" ps "*) echo abc123;; '
+            '*" down "*) echo volume is in use; exit 1;; esac\n',
+            encoding="utf-8",
+        )
+        docker.chmod(0o755)
+        self.env["RIG_DOCKER"] = str(docker)
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("compose down exited 1:\nvolume is in use", r.stderr)
+        self.assertIn("fix: check docker, then run ", r.stderr)
+        self.assertFalse(self.state_file.exists())
+        self.assertTrue(mark.exists())
+
     def test_up_refuses_a_compose_project_that_rig_did_not_start(self):
         tree = self.run_checkout()
         self.env["FAKE_DOCKER_PS"] = "abc123"
