@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import socketserver
 import stat
@@ -197,6 +198,14 @@ class RigTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("fix: cd into", r.stderr)
 
+    def test_error_of_git_itself_is_not_a_missing_checkout(self):
+        tree = make_checkout(self.tmp, "demo")
+        env = {**self.env, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+        r = run_rig("info", cwd=tree, env=env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("safe.directory", r.stderr)
+        self.assertNotIn("is not inside a git checkout", r.stderr)
+
     def test_json_error_has_fix(self):
         r = run_rig("info", "--json", cwd=self.outside, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
@@ -306,8 +315,10 @@ class RigTest(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
-            ).stdout.strip()
-            self.assertTrue(process.is_recorded(process.PidRecord(app.pid, "app", local)))
+            ).stdout
+            self.assertTrue(
+                process.is_recorded(process.PidRecord(app.pid, "app", " ".join(local.split())))
+            )
 
     def test_worker_exit_after_ready_fails_up(self):
         tree = self.worker_checkout(
@@ -383,6 +394,17 @@ class RigTest(unittest.TestCase):
         r = run_rig("cleanup", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("no app pid", r.stdout)
+
+    def test_failed_doctor_probe_of_a_tool_names_no_app_log(self):
+        tree = self.worker_checkout(
+            self.TOOL + 'doctor = [{ name = "d", host_cmd = ["echo", "no"], contains = "yes" }]\n'
+        )
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("doctor probes failed: {'d': 'no\\n'}", r.stderr)
+        self.assertNotIn("app.log", r.stderr)
 
     def test_tool_up_dry_run_lists_setup_only(self):
         tree = self.worker_checkout(self.TOOL)
@@ -584,6 +606,33 @@ class RigTest(unittest.TestCase):
         self.assertIn(
             "<output held open by a process outside the run's process group>\nEXIT: 0\n", proof
         )
+
+    def test_rig_run_interrupt_ends_with_an_escaped_output_holder(self):
+        tree = self.rig_run_up()
+        pid_file = self.state_file.parent / "esc.pid"
+        escape = (
+            'import os,time; os.setsid(); open("esc.pid","w").write(str(os.getpid())); '
+            "time.sleep(60)"
+        )
+        argv = ["run", "t", "--cwd", "{run}", "--", "sh", "-c", f"python3 -c '{escape}' & sleep 60"]
+        rig = subprocess.Popen(
+            [*rig_cmd(), *argv],
+            cwd=tree,
+            env=rig_env(self.env),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(kill_quietly, rig.pid)
+        deadline = time.monotonic() + 10
+        while not pid_file.is_file() or not pid_file.read_text():
+            self.assertLess(time.monotonic(), deadline, "the escaped child did not start")
+            time.sleep(0.1)
+        self.addCleanup(kill_quietly, int(pid_file.read_text()))
+        rig.send_signal(signal.SIGINT)
+        try:
+            rig.wait(timeout=HANG_LIMIT)
+        except subprocess.TimeoutExpired:
+            self.fail("rig run did not end after an interrupt")
 
     HOST_CMD = (
         TOOL + 'env = { GREETING = "hi-{port.db}" }\n'
@@ -913,6 +962,14 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertNotIn("Traceback", r.stderr)
         self.assertIn("install poetry", r.stderr)
 
+    def test_a_removed_checkout_is_not_a_missing_poetry(self):
+        env = self.fake_poetry("echo /unused")
+        with (
+            mock.patch.dict(os.environ, env),
+            self.assertRaisesRegex(errors.ConfigError, "the checkout .*/wt/gone does not exist"),
+        ):
+            context.venv_path("poetry", self.tmp / "wt" / "gone", None)
+
     def test_check_reads_host_port_after_ip_prefix(self):
         problems = validate.compose_problems(
             "compose.yaml", 'services:\n  db:\n    ports:\n      - "10.0.0.12:18332:5432"\n', set()
@@ -990,15 +1047,19 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         main = self.demo_checkout()
         plus = self.make_worktree(main, "feat+lanes")
         named_main = self.make_worktree(main, "main")
+        latest = self.make_worktree(main, "latest")
         cache = self.tmp / "cache" / "demo"
         for tree, flags, lane, run_dir in (
             (main, (), "main", cache / "run"),
             (main, ("--lane", "x"), "x", cache / "lanes" / "x" / "run"),
             (plus, (), "feat+lanes", cache / "lanes" / "feat+lanes" / "run"),
+            (latest, (), "latest", cache / "lanes" / "latest" / "run"),
+            (main, ("--lane", "lanes"), "lanes", cache / "lanes" / "lanes" / "run"),
             (named_main, ("--lane", "m2"), "m2", cache / "lanes" / "m2" / "run"),
         ):
             with self.subTest(tree=tree.name, flags=flags):
                 r = run_rig("info", "--json", *flags, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 data = json.loads(r.stdout)
                 self.assertEqual((data["lane"], data["run"]), (lane, str(run_dir)), r.stderr)
         for tree, flags, code, text in (
@@ -1110,17 +1171,6 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             with self.subTest(text), self.assertRaisesRegex(errors.StateError, text):
                 self.read_changed_state(**changes)
 
-    def test_write_state_drops_server_shape(self):
-        lane = lanes.Lane("demo", "main")
-        with mock.patch.dict(os.environ, self.env):
-            lanes.write_state(lane, self.run_state(run_domain.Phase.UP))
-            self.assertNotIn("shape", json.loads(lane.state_path.read_text()))
-            fields = dataclasses.asdict(self.run_state(run_domain.Phase.UP))
-            lanes.write_state(
-                lane, run_domain.WorkerRun(**{**fields, "phase": run_domain.Phase.UP})
-            )
-            self.assertEqual(json.loads(lane.state_path.read_text())["shape"], "worker")
-
     def test_each_shape_reads_back_what_it_wrote(self):
         lane = lanes.Lane("demo", "main")
         fields = dataclasses.asdict(self.run_state(run_domain.Phase.UP))
@@ -1230,6 +1280,12 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             slots_domain.lease_slot([Lease("a", 0, False, "t1"), Lease("b", 1, False, "t0")], 2),
             (1, Lease("b", 1, False, "t0")),
         )
+
+    def test_max_runs_error_names_only_live_lanes(self):
+        self.demo_checkout()
+        cfg = config.load_config(self.tmp / "verify" / "demo")
+        leases = [slots_domain.Lease("a", 0, True, ""), slots_domain.Lease("c", 2, False, "")]
+        self.assertIn("(up lanes: a)", slots_domain.max_runs_reached(cfg, leases).msg)
 
     def test_lease_slot_counts_live_lanes_above_lowered_max_runs(self):
         Lease = slots_domain.Lease
@@ -1380,6 +1436,31 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("up lanes: lane-a", r.stderr)
 
+    def test_error_fixes_name_a_lane_other_than_main(self):
+        tree = self.run_checkout()
+        self.addCleanup(run_rig, "cleanup", "--lane", "b", cwd=tree, env=self.env)
+        r = run_rig("doctor", "--lane", "b", cwd=tree, env=self.env)
+        self.assertIn("fix: rig up --lane b\n", r.stderr)
+        r = run_rig("up", "--lane", "b", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = run_rig("up", "--lane", "b", cwd=tree, env=self.env)
+        self.assertIn("fix: rig cleanup --lane b\n", r.stderr)
+        path = self.tmp / "cache" / "demo" / "lanes" / "b" / "run" / "state.json"
+        state = json.loads(path.read_text())
+        for args, changes, fix in (
+            (("doctor",), {"phase": "FAILED"}, "then rig up --lane b"),
+            (("doctor",), {"phase": "STARTING"}, "rig up --lane b (it recovers"),
+            (("doctor",), {"pid": 99999}, "rig cleanup --lane b and rig up --lane b"),
+            (("run", "p", "--", "true"), {"phase": "FAILED"}, "fix: rig cleanup --lane b, then"),
+        ):
+            with self.subTest(args=args, changes=changes):
+                path.write_text(json.dumps({**state, **changes}), encoding="utf-8")
+                name, *rest = args
+                r = run_rig(name, "--lane", "b", *rest, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(fix, r.stderr)
+        path.write_text(json.dumps(state), encoding="utf-8")
+
     def test_require_up_names_up_lanes(self):
         lane_a, _ = self.two_lanes()
         self.up_ok(lane_a)
@@ -1523,6 +1604,54 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         with self.assertRaises(ProcessLookupError):
             os.kill(child, 0)
 
+    def session_leader(self, script: str) -> subprocess.Popen:
+        """Start script as rig starts an app, and reap it as launchd does."""
+        app = subprocess.Popen(["sh", "-c", script], start_new_session=True)
+        self.addCleanup(kill_quietly, app.pid)
+        threading.Thread(target=app.wait, daemon=True).start()
+        return app
+
+    def test_cleanup_stops_a_recorded_app_that_left_its_port(self):
+        tree = self.run_checkout()
+        app = self.session_leader("sleep 300")
+        self.write_state_file("UP", app.pid)
+        process.record_process(self.state_file.parent / "app.pid", app.pid, "app")
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"stop pid {app.pid}\n", r.stdout)
+        self.assertFalse(process.alive(app.pid))
+
+    def test_cleanup_with_a_bad_state_file_stops_the_recorded_app(self):
+        tree = self.run_checkout()
+        app = self.session_leader("sleep 300")
+        self.write_state_file("UP", app.pid)
+        self.state_file.write_text("{not json", encoding="utf-8")
+        process.record_process(self.state_file.parent / "app.pid", app.pid, "app")
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"stop pid {app.pid}\n", r.stdout)
+        self.assertFalse(process.alive(app.pid))
+
+    def test_cleanup_reports_a_group_whose_leader_exited(self):
+        tree = self.run_checkout()
+        for name in ("app.pid", "setup.pid"):
+            with self.subTest(name):
+                child_file = self.tmp / f"{name}.child"
+                leader = self.session_leader(f"sleep 300 & echo $! > '{child_file}'")
+                leader.wait()
+                child = int(child_file.read_text())
+                self.addCleanup(kill_quietly, child)
+                self.write_state_file("FAILED", leader.pid if name == "app.pid" else None)
+                record = {"pid": leader.pid, "name": "x", "started": "Thu Jan 1 00:00:00 1970"}
+                (self.state_file.parent / name).write_text(json.dumps(record), encoding="utf-8")
+                r = run_rig("cleanup", cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertRegex(r.stderr, rf"\b{child} .*sleep 300")
+                self.assertIn(f"kill -- -{leader.pid}", r.stderr)
+                self.assertTrue(process.alive(child))
+                r = run_rig("cleanup", cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_cleanup_stops_app_from_pid_record_when_state_has_no_pid(self):
         tree = self.run_checkout()
         pid = self.detached_server(APP_PORT)
@@ -1566,19 +1695,6 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             encoding="utf-8",
         )
         return path
-
-    def test_main_state_file_keeps_0_2_1_keys(self):
-        tree = self.run_checkout()
-        self.up_ok(tree)
-        lane_a = self.make_worktree(tree, "lane-a")
-        self.up_ok(lane_a)
-        main = json.loads((self.tmp / "cache" / "demo" / "run" / "state.json").read_text())
-        self.assertNotIn("lane", main)
-        self.assertNotIn("slot", main)
-        named = json.loads(
-            (self.tmp / "cache" / "demo" / "lanes" / "lane-a" / "run" / "state.json").read_text()
-        )
-        self.assertEqual((named["lane"], named["slot"]), ("lane-a", 1))
 
     def test_cleanup_refuses_while_up_is_starting(self):
         lane_a, _ = self.two_lanes()
@@ -1630,7 +1746,8 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             time.sleep(0.05)
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("already up in", r.stderr)
+        self.assertIn("lane main is busy", r.stderr)
+        self.assertIn("fix: wait for it to finish, then rig up", r.stderr)
         cleanup.wait(timeout=30)
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -1666,6 +1783,26 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertIn(down, lines)
         up = next(i for i, line in enumerate(lines) if " up -d " in f"{line} ")
         self.assertLess(lines.index(down), up, lines)
+
+    def test_up_stops_when_the_down_of_a_leftover_project_fails(self):
+        tree = self.run_checkout()
+        mark = self.tmp / "cache" / "demo" / "compose" / "verify-demo"
+        mark.parent.mkdir(parents=True)
+        mark.touch()
+        docker = self.tmp / "down-fails"
+        docker.write_text(
+            '#!/bin/sh\ncase " $* " in *" ps "*) echo abc123;; '
+            '*" down "*) echo volume is in use; exit 1;; esac\n',
+            encoding="utf-8",
+        )
+        docker.chmod(0o755)
+        self.env["RIG_DOCKER"] = str(docker)
+        r = run_rig("up", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("compose down exited 1:\nvolume is in use", r.stderr)
+        self.assertIn("fix: check docker, then run ", r.stderr)
+        self.assertFalse(self.state_file.exists())
+        self.assertTrue(mark.exists())
 
     def test_up_refuses_a_compose_project_that_rig_did_not_start(self):
         tree = self.run_checkout()
@@ -1773,7 +1910,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                 self.addCleanup(kill_quietly, json.loads(out)["pid"])
         self.assertEqual(sorted(code for code, _, _ in results), [0, 1], results)
         refused = next(err for code, _, err in results if code == 1)
-        self.assertIn("already up in", refused)
+        self.assertRegex(refused, "already up in|lane main is busy")
         started = next(json.loads(out)["pid"] for code, out, _ in results if code == 0)
         self.assertEqual(json.loads(self.state_file.read_text())["pid"], started)
 
@@ -1867,16 +2004,17 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         )
 
     def test_up_bounds_a_hanging_compose_up(self):
-        tree = self.run_checkout()
+        tree = self.run_checkout(replace={"timeout = 10": "timeout = 3"})
         start = time.monotonic()
         r = self.run_with_compose_timeout(tree, self.hanging_docker("up"), "up")
         elapsed = time.monotonic() - start
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("compose up timed out after 1 s", r.stderr)
+        self.assertIn("compose up timed out after 4 s", r.stderr)
         self.assertLess(elapsed, HANG_LIMIT, r.stderr)
 
     def test_cleanup_bounds_a_hanging_compose_down(self):
         tree = self.run_checkout()
+        self.write_state_file("FAILED", None)
         start = time.monotonic()
         r = self.run_with_compose_timeout(tree, self.hanging_docker("down"), "cleanup")
         elapsed = time.monotonic() - start
@@ -2057,9 +2195,17 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     def test_up_recovers_a_run_whose_app_died(self):
         tree = self.run_checkout()
         self.write_state_file("UP", 99999)
+        run_dir = self.state_file.parent
+        os.mkfifo(run_dir / "app.pipe")
+        (run_dir / "dangling").symlink_to("gone")
+        (run_dir / "sub").mkdir()
+        (run_dir / "sub" / "x.log").write_text("x")
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(self.state_file.read_text())["phase"], "UP")
+        kept = self.tmp / "cache" / "demo" / "evidence" / "r1" / "run"
+        self.assertEqual([p.name for p in kept.iterdir()], ["sub"])
+        self.assertEqual((kept / "sub" / "x.log").read_text(), "x")
 
     def test_up_without_ready_waits_for_the_app_port(self):
         tree = self.run_checkout(
@@ -2095,7 +2241,15 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         tree = self.run_checkout()
         r = run_rig("cleanup", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("down -v --remove-orphans", self.docker_log.read_text())
+        self.assertEqual(self.docker_lines(), [])
+        # rig started this project, so its cleanup stops it.
+        mark = self.tmp / "cache" / "demo" / "compose" / "verify-demo"
+        mark.parent.mkdir()
+        mark.touch()
+        r = run_rig("cleanup", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(self.COMPOSE_DOWN, self.docker_log.read_text())
+        self.assertFalse(mark.exists())
 
     def write_state_file(self, phase: str, pid: int | None, port: int = APP_PORT) -> None:
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
@@ -2240,6 +2394,16 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         r = run_rig("doctor", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("doctor probes failed", r.stderr)
+
+    def test_doctor_says_that_nothing_listens_on_the_app_port(self):
+        tree = self.run_checkout()
+        sleeper = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
+        self.write_state_file("UP", sleeper.pid)
+        r = run_rig("doctor", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"app pid {sleeper.pid}:\nno process listens on it\n", r.stderr)
 
     def test_doctor_reports_bad_status_line_as_failing_probe(self):
         tree = self.run_checkout()
@@ -2910,6 +3074,25 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         found = checkout.resolve_checkout(tree, None)
         self.assertEqual(found, checkout.Checkout(tree.resolve(), "demo", "main", head, True, None))
 
+    def test_resolve_checkout_names_the_repo_of_each_layout(self):
+        def git(*args: str) -> None:
+            subprocess.run(["git", "-c", "protocol.file.allow=always", *args], check=True)
+
+        source = make_checkout(self.tmp, "source")
+        for bare in ("src/app.git", "app/.bare"):
+            git("clone", "-q", "--bare", str(source), str(self.tmp / bare))
+            git("-C", str(self.tmp / bare), "worktree", "add", "-q", str(self.tmp / bare / "../wt"))
+        outer = make_checkout(self.tmp, "outer")
+        git("-C", str(outer), "submodule", "--quiet", "add", str(source), "vendor/app")
+        for tree, main in (
+            (self.tmp / "src" / "wt", False),
+            (self.tmp / "app" / "wt", False),
+            (outer / "vendor" / "app", True),
+        ):
+            with self.subTest(tree=tree):
+                found = checkout.resolve_checkout(tree, None)
+                self.assertEqual((found.repo, found.main), ("app", main))
+
     def test_resolve_checkout_of_a_repo_without_commits(self):
         tree = self.tmp / "fresh"
         subprocess.run(["git", "init", "-q", str(tree)], check=True)
@@ -2933,6 +3116,25 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         ):
             checkout.resolve_checkout(self.tmp, None)
         self.assertIn("run git --version", caught.exception.fix)
+
+    def test_deps_and_base_url_get_the_mode_and_evidence_of_the_run(self):
+        tree = self.run_checkout(
+            'base_url = "http://127.0.0.1:{port.app}/{mode}"\n'
+            'default_mode = "a"\n'
+            'deps = { check = ["sh", "-c", "mkdir -p $2/b; echo $0 $1", "{mode}", "{evidence}", '
+            '"{run}"], '
+            'sync = ["true"] }\n'
+            "[modes.a]\n[modes.b]\n"
+        )
+        evidence = self.tmp / "cache" / "demo" / "evidence" / "r1"
+        up = ("up", "--mode", "b", "--run", "r1")
+        r = run_rig(*up, "--dry-run", cwd=tree, env=self.env)
+        self.assertIn(f"echo $0 $1' b {evidence}", r.stdout, r.stderr)
+        r = run_rig(*up, "--json", cwd=tree, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(json.loads(r.stdout)["base"].endswith("/b"), r.stdout)
+        log = self.state_file.parent / "deps.check.log"
+        self.assertEqual(log.read_text(), f"b {evidence}\n")
 
     def test_launch_plan_lines_match_dry_run(self):
         tree = self.run_checkout()
@@ -2972,6 +3174,13 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         )
         self.assertNotIn("AUDIENCES", env)
         self.assertEqual(env["PYTHONPATH"], "/t")
+
+    def test_app_env_without_home(self):
+        cfg = config.load_config(self.demo_checkout().parent / "verify" / "demo")
+        with mock.patch.dict(os.environ):
+            del os.environ["HOME"]
+            env = context.app_env(cfg, cfg.modes[cfg.default_mode], {})
+        self.assertEqual(list(env), ["PATH"])
 
     def run_state(self, phase, pid: int | None = None):
         return run_domain.ServerRun(

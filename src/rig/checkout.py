@@ -54,28 +54,30 @@ def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
     start = Path(override).expanduser() if override else cwd
     # Without a commit, git fails on HEAD after it printed the three paths.
     # So read the lines and not the exit code.
-    lines = (
-        subprocess.run(
-            [
-                "git",
-                "-C",
-                str(start),
-                "rev-parse",
-                "--path-format=absolute",
-                "--show-toplevel",
-                "--git-common-dir",
-                "--absolute-git-dir",
-                "--short",
-                "HEAD",
-            ],
-            check=False,
-            capture_output=True,
-            text=True,
-            env=git_env(),
-        )
-        .stdout.strip()
-        .split("\n")
+    r = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(start),
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+            "--absolute-git-dir",
+            "--short",
+            "HEAD",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=git_env(),
     )
+    lines = r.stdout.strip().split("\n")
+    if lines == [""] and "not a git repository" not in r.stderr:
+        raise RigError(
+            f"git found no checkout in {start}:\n{r.stderr.strip()}",
+            "fix the git error above, or set RIG_REPO to the path of a checkout",
+        )
     if lines == [""]:
         raise RigError(
             f"{start} is not inside a git checkout",
@@ -87,29 +89,31 @@ def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
             f"git printed unexpected paths for {start}: {lines}",
             "run git --version: rig needs git 2.31 or newer, and a checkout path without a newline",
         )
-    tree, common, git_dir = lines[0], lines[1], Path(lines[2])
+    tree, common, git_dir = map(Path, lines[:3])
+    # The git dir of a bare clone or a submodule has the name of the repo itself.
+    repo = common.parent.name if common.name.startswith(".") else common.name.removesuffix(".git")
     return Checkout(
-        tree=Path(tree),
-        repo=Path(common).parent.name,
+        tree=tree,
+        repo=repo,
         branch=_git(start, "rev-parse", "--abbrev-ref", "HEAD") or "-",
         head=lines[3] if len(lines) == 4 else "-",
-        main=Path(tree).resolve() == Path(common).parent.resolve(),
+        main=git_dir.resolve() == common.resolve(),
         worktree_id=git_dir.name if git_dir.parent.name == "worktrees" else None,
     )
 
 
-def run_name(name: str) -> str:
-    if not name or "/" in name or name.startswith(".") or name in ("latest", "latest.tmp"):
-        raise argparse.ArgumentTypeError(
-            f"{name!r} must be one dir name, not latest, and not start with a dot"
-        )
+def lane_name(name: str) -> str:
+    if not name or "/" in name or name.startswith("."):
+        raise argparse.ArgumentTypeError(f"{name!r} must be one dir name, and not start with a dot")
     return name
 
 
-def lane_name(name: str) -> str:
-    if name == "lanes":
-        raise argparse.ArgumentTypeError(f"{name!r} must be one dir name, not lanes")
-    return run_name(name)
+def run_name(name: str) -> str:
+    if name in ("latest", "latest.tmp"):
+        raise argparse.ArgumentTypeError(
+            f"{name!r} names the link to the last evidence dir, so pick another name"
+        )
+    return lane_name(name)
 
 
 def current_lane(checkout: Checkout, flag: str | None) -> str:
