@@ -1181,6 +1181,27 @@ class TellingLineTest(MemCase):
                     (r.returncode, r.stdout), (0, "moved to private\n" + telling("1")), r.stderr
                 )
 
+    def test_an_index_that_is_not_shared_is_not_changed_or_named(self):
+        text = "- [oak](oak.md), [elm](elm.md) hush\nmum\n"
+        index = self.home / self.PROJECT / "MEMORY.md"
+        for line in (
+            f"private ~/{self.PROJECT}/MEMORY.md",
+            f"exclude ~/{self.PROJECT}/MEMORY.md",
+            "",
+        ):
+            with self.subTest(line):
+                shutil.rmtree(self.home / "memory/private/projects", ignore_errors=True)
+                self.write(f"{self.PROJECT}/oak.md", "x\n")
+                if line:
+                    self.write(f"{self.PROJECT}/MEMORY.md", text)
+                else:
+                    index.unlink()
+                    index.symlink_to(self.write("journal/index.md", text))
+                self.folder_list(f"{FOLDERS}private ~/journal\n{line}\n")
+                r = self.mem("scope", f"~/{self.PROJECT}/oak.md", "private")
+                self.assertEqual((r.returncode, r.stdout), (0, "moved to private\n"), r.stderr)
+                self.assertEqual((index.read_text(), index.is_symlink()), (text, not line))
+
     def test_nothing_is_named_when_no_note_went_to_the_private_side(self):
         text = "- [[oak]]\n"
         out = self.scope(text, side="shared")

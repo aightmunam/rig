@@ -59,6 +59,7 @@ The link in the line is the path from the folder of that `MEMORY.md`, for exampl
 ## Index lines
 
 When `scope` or `link` moves a note to the other side, it takes the note out of each `MEMORY.md` that the note leaves.
+A `MEMORY.md` with another scope than the note had stays as it is, with no message. Examples are a `MEMORY.md` below a `private` or `exclude` path, and a link to a private file.
 A line that links only this note goes.
 A line that also links other notes, such as `- Trees: [oak](oak.md) needs sun; [elm](elm.md)`, keeps them when all of these are true:
 
@@ -90,7 +91,7 @@ A line is named when one of these is true:
 - It is indented deeper than a line from which this run took the link of the note, with no line of the same or a smaller indent between them. Blank lines do not count.
 
 `rig mem` changes none of these lines, so read and correct them. It prints no text of a line and no name of a note.
-`scope` and `link` do not look in a `MEMORY.md` below a `private` or `exclude` path, and do not name it.
+`scope` and `link` do not look in a `MEMORY.md` that is not shared, and do not name it.
 The link of a session start names no line.
 
 A link whose path has a `)` is not seen as a link to another note, so that note can lose its line with no message.

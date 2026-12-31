@@ -15,7 +15,7 @@ from rig.domain.notes import INDEX_NAMES, Note, Scope, claude_name, note_from, p
 from rig.errors import RigError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
 
     from rig.domain.access import Folders
 
@@ -224,7 +224,10 @@ def move_note(
         given = parse(read_text(source) or "")[0].get("name")
         names = filter(None, (source.stem, given))
         dropped.went[project] = [(target, name) for name in names]
-    drop_notes([Path(*parts[3:])], Path(memory, *parts[:3]), dropped, project)
+    leaves = Scope(parts[0])
+    drop_notes(
+        [Path(*parts[3:])], Path(memory, *parts[:3]), dropped, project, leaves, home, folders
+    )
     os.rename(source, target)
     return True
 
@@ -296,11 +299,14 @@ def drop_notes(
     project: Path,
     dropped: Dropped,
     place: Path,
-    skip: Collection[Path] = (),
+    side: Scope,
+    home: Path,
+    folders: Folders,
 ) -> None:
     """Take notes out of each MEMORY.md of their folders and the folders above, up to project.
 
-    leaving has the paths of the notes from project. An index in skip stays as it is.
+    leaving has the paths of the notes from project. An index that is not on the side that they
+    leave stays as it is: a shared folder can have a private index, or a link to one.
     A line that also links another note keeps that one, or goes as a whole. For a line that goes,
     dropped.lost gets the other notes that no line links now, by the path of the index below place,
     but no name of a note that leaves.
@@ -311,7 +317,7 @@ def drop_notes(
     notes = [p for p in leaving if p.suffix == ".md" and p.name not in INDEX_NAMES]
     for folder in dict.fromkeys(parent for path in leaving for parent in path.parents):
         index = project / folder / "MEMORY.md"
-        if index in skip or not index.is_file():
+        if not index.is_file() or scope_of(index, home, folders) is not side:
             continue
         own = [str(path.relative_to(folder)) for path in leaving if path.is_relative_to(folder)]
         link = link_to(map(os.fsencode, own))

@@ -538,6 +538,17 @@ class JoinedLineTest(LinkTools, MemCase):
                     "a note that went to the private side. Correct it\n",
                 )
 
+    def test_an_index_that_is_not_shared_is_not_changed(self):
+        text = "- [s](secret.md) hush, [elm](elm.md)\nmum\n"
+        listed = (self.home / "memory/private/folders.txt").read_text()
+        index = self.home / "memory/shared/projects/Developer-app/sub/MEMORY.md"
+        self.memory("sub/secret.md", "s\n")
+        self.write("memory/shared/projects/Developer-app/sub/elm.md", "x\n")
+        index.symlink_to(self.write("journal/index.md", text))
+        self.folder_list(f"{listed}private ~/journal\nprivate {self.folder()}/sub\n")
+        self.assertEqual(self.run_link("link").stdout, "")
+        self.assertEqual((index.read_text(), index.is_symlink()), (text, True))
+
     @unittest.skipIf(os.geteuid() == 0, "root writes in each folder")
     def test_no_line_is_named_when_the_note_fails_to_move(self):
         self.target("- [[secret]]\n")

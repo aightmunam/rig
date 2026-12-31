@@ -168,7 +168,9 @@ def remove_empty(folder: Path) -> None:
             os.rmdir(path)
 
 
-def link_folder(home: Path, move: Move, dropped: Dropped) -> list[tuple[Path, Path]]:
+def link_folder(
+    home: Path, folders: Folders, move: Move, dropped: Dropped
+) -> list[tuple[Path, Path]]:
     """Link one note folder. Return the (source, target) pairs that stay where they are.
 
     dropped takes what drop_notes took, and the names of the notes that go to the private side.
@@ -191,7 +193,7 @@ def link_folder(home: Path, move: Move, dropped: Dropped) -> list[tuple[Path, Pa
     if went:
         dropped.went.setdefault(target, []).extend(went)
     for project in (move.folder, target):
-        drop_notes(leaving, project, dropped, target, skip=move.apart)
+        drop_notes(leaving, project, dropped, target, move.side, home, folders)
     kept = move_files(apart) or ([] if fresh else move_files(rest))
     if kept:
         return kept
@@ -236,7 +238,7 @@ def link_all(home: Path, folders: Folders, dropped: Dropped | None = None) -> Li
         kept, failures = [], []
         for move in plan(home, folders):
             try:
-                kept += link_folder(home, move, dropped)
+                kept += link_folder(home, folders, move, dropped)
             except OSError as e:
                 failures.append((move.folder, e))
     return Linked(tuple(kept), tuple(failures))
