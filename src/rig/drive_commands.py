@@ -258,6 +258,14 @@ def header_block(headers: list[tuple[str, str]]) -> str:
     return "".join(f"{k}: {v}\n" for k, v in headers)
 
 
+def joined_headers(pairs: list[tuple[str, str]]) -> dict[str, str]:
+    """One value for each name. HTTP lets a client join the values of a repeated header."""
+    joined: dict[str, str] = {}
+    for name, value in pairs:
+        joined[name] = f"{joined[name]}, {value}" if name in joined else value
+    return joined
+
+
 def no_base(cfg: Config) -> RigError:
     return RigError(
         f"the run of {cfg.repo} has no base URL",
@@ -297,7 +305,9 @@ def call(ctx: Ctx) -> Result:
         f"REQUEST BODY:\n{args.body or ''}\nSTATUS: {status}\n"
         f"RESPONSE HEADERS:\n{header_block(masked)}RESPONSE BODY:\n{body}",
     )
-    return Result(0, {"status": status, "headers": dict(masked), "body": parsed(body)}, body)
+    return Result(
+        0, {"status": status, "headers": joined_headers(masked), "body": parsed(body)}, body
+    )
 
 
 OPENAPI_METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}

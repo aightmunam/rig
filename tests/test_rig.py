@@ -3232,6 +3232,8 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
                 self.send_response(int(self.path[1:]))
                 self.send_header("Set-Cookie", "first=1")
                 self.send_header("Set-Cookie", "second=2")
+                self.send_header("Link", "<a>; rel=first")
+                self.send_header("Link", "<b>; rel=last")
                 self.end_headers()
                 self.wfile.write(b"{}")
 
@@ -3254,7 +3256,9 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
                     line for line in self.proof(name).splitlines() if line.startswith("Set-Cookie:")
                 ]
                 self.assertEqual(cookies, ["Set-Cookie: <masked>", "Set-Cookie: <masked>"])
-                self.assertEqual(json.loads(r.stdout)["headers"]["Set-Cookie"], "<masked>")
+                headers = json.loads(r.stdout)["headers"]
+                self.assertEqual(headers["Set-Cookie"], "<masked>, <masked>")
+                self.assertEqual(headers["Link"], "<a>; rel=first, <b>; rel=last")
 
     def test_run_checked_raises_with_output_tail(self):
         with self.assertRaises(errors.RigError) as caught:
