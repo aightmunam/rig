@@ -1268,6 +1268,12 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             (1, Lease("b", 1, False, "t0")),
         )
 
+    def test_max_runs_error_names_only_live_lanes(self):
+        self.demo_checkout()
+        cfg = config.load_config(self.tmp / "verify" / "demo")
+        leases = [slots_domain.Lease("a", 0, True, ""), slots_domain.Lease("c", 2, False, "")]
+        self.assertIn("(up lanes: a)", slots_domain.max_runs_reached(cfg, leases).msg)
+
     def test_lease_slot_counts_live_lanes_above_lowered_max_runs(self):
         Lease = slots_domain.Lease
         self.assertIsNone(

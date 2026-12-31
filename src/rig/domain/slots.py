@@ -43,7 +43,7 @@ def lease_slot(leases: list[Lease], max_runs: int) -> tuple[int, Lease | None] |
 
 
 def max_runs_reached(cfg: Config, leases: list[Lease]) -> RigError:
-    names = ", ".join(sorted(lease.lane for lease in leases))
+    names = ", ".join(sorted(lease.lane for lease in leases if lease.live))
     return RigError(
         f"max_runs {cfg.max_runs} reached for {cfg.repo} (up lanes: {names})",
         "rig cleanup --lane <name>, or raise max_runs in rig.toml",
