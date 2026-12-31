@@ -241,8 +241,8 @@ class RigTest(unittest.TestCase):
         self.addCleanup(run_rig, "cleanup", cwd=tree, env=self.env)
         return tree
 
-    def worker_up(self, text: str = WORKER) -> tuple[Path, int]:
-        tree = self.worker_checkout(text)
+    def worker_up(self) -> tuple[Path, int]:
+        tree = self.worker_checkout()
         self.up_ok(tree)
         pid = int(run_rig("info", "pid", cwd=tree, env=self.env).stdout)
         self.addCleanup(kill_quietly, pid)
@@ -931,7 +931,6 @@ class RigTest(unittest.TestCase):
         tree = self.demo_checkout(self.REMOTE_DB)
         r = run_rig("check", "--json", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn('"problems"', r.stdout)
         data = json.loads(r.stdout)
         self.assertEqual((data["repo"], data["ok"], len(data["problems"])), ("demo", False, 1))
         self.assertIn("DATABASE_URL", data["problems"][0])
@@ -986,13 +985,11 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     PORTS = "ports = { app = 18999, db = 18998 }\n"
 
-    def full_checkout(self, extra: str = "", replace: dict[str, str] | None = None) -> Path:
+    def full_checkout(self, replace: dict[str, str] | None = None) -> Path:
         text = self.FULL
         for old, new in (replace or {}).items():
             text = text.replace(old, new)
-        tree = self.demo_checkout(
-            text + extra, replace={"{ app = 18999 }": "{ app = 18999, db = 18998 }"}
-        )
+        tree = self.demo_checkout(text, replace={"{ app = 18999 }": "{ app = 18999, db = 18998 }"})
         (tree / "venv").mkdir()
         (self.tmp / "verify" / "demo" / "broker.py").write_text("", encoding="utf-8")
         (self.tmp / "verify" / "demo" / "compose.yaml").write_text("", encoding="utf-8")
@@ -1025,7 +1022,6 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         tree = self.full_checkout(replace={'venv = "venv"': 'venv = "poetry"'})
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
-        (bin_dir / "python3").symlink_to(sys.executable)
         (bin_dir / "git").symlink_to(shutil.which("git"))
         r = run_rig("check", cwd=tree, env={**self.env, "PATH": str(bin_dir)})
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
@@ -1261,8 +1257,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
 
     def test_each_shape_reads_back_what_it_wrote(self):
         lane = lanes.Lane("demo", "main")
-        fields = dataclasses.asdict(self.run_state(run_domain.Phase.UP))
-        fields = {**fields, "phase": run_domain.Phase.UP}
+        fields = dataclasses.asdict(self.run_state())
         del fields["pid"]
         states = [
             run_domain.ServerRun(**fields, pid=7),
@@ -3242,15 +3237,14 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
             env = context.app_env(cfg, cfg.modes[cfg.default_mode], {})
         self.assertEqual(list(env), ["PATH"])
 
-    def run_state(self, phase, pid: int | None = None):
+    def run_state(self):
         return run_domain.ServerRun(
-            phase=phase,
+            phase=run_domain.Phase.UP,
             repo="demo",
             tree=str(self.tmp / "demo"),
             branch="main",
             head="abc1234",
             mode="default",
-            pid=pid,
             ports={"app": 18999},
             base="http://127.0.0.1:18999",
             evidence=str(self.tmp / "cache" / "demo" / "evidence" / "r1"),
@@ -3259,7 +3253,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
     def test_move_rejects_up_to_starting(self):
         with self.assertRaises(errors.StateError):
-            run_domain.move(self.run_state(run_domain.Phase.UP), run_domain.Phase.STARTING)
+            run_domain.move(self.run_state(), run_domain.Phase.STARTING)
 
     def test_db_start_failure_has_fix(self):
         tree = self.db_checkout()
