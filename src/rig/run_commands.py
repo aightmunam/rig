@@ -533,9 +533,7 @@ def mark_up(lane: Lane, state: RunState) -> RunState:
     return state
 
 
-def doctor(ctx: Ctx) -> Result:
-    cfg, lane = ctx.config, ctx.paths
-    rig_up, rig_cleanup = (for_lane(c, lane.name) for c in ("rig up", "rig cleanup"))
+def check_startup(lane: Lane, rig_up: str) -> None:
     current = read_state(lane)
     if current is not None and current.phase is Phase.FAILED:
         raise failed_start(current)
@@ -551,6 +549,12 @@ def doctor(ctx: Ctx) -> Result:
             f"the run of {current.repo} is still starting (rig up pid {current.rig_pid})",
             "wait for rig up to finish",
         )
+
+
+def doctor(ctx: Ctx) -> Result:
+    cfg, lane = ctx.config, ctx.paths
+    rig_up, rig_cleanup = (for_lane(c, lane.name) for c in ("rig up", "rig cleanup"))
+    check_startup(lane, rig_up)
     state = require_up(ctx)
     port = state.ports.get("app")
     if not isinstance(state, ToolRun) and (state.pid is None or not alive(state.pid)):
