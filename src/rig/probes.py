@@ -21,6 +21,10 @@ PROBE_TIMEOUT = 5
 HTTP_TIMEOUT = 30
 
 
+class NoBody(Exception):
+    """The probe got no body to test for contains."""
+
+
 def call_headers(cfg: Config, ctx: dict[str, str], timeout: float) -> dict[str, str]:
     if cfg.call_header_cmd is None:
         return {}
@@ -58,7 +62,7 @@ def url_body(
             body: bytes = response.read()
             return body.decode("utf-8", "replace")
     except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
-        return f"<{e}>"
+        raise NoBody(str(e)) from e
 
 
 def cmd_body(
@@ -84,8 +88,8 @@ def cmd_body(
             timeout=timeout,
             env=compose_env(state.ports),
         ).stdout
-    except subprocess.TimeoutExpired:
-        return f"<probe timed out after {timeout:.0f}s>"
+    except subprocess.TimeoutExpired as e:
+        raise NoBody(f"probe timed out after {timeout:.0f}s") from e
 
 
 def host_cmd_body(
@@ -111,12 +115,12 @@ def host_cmd_body(
             start_new_session=True,
         )
     except OSError as e:
-        return f"<{e}>"
+        raise NoBody(str(e)) from e
     try:
         return proc.communicate(timeout=timeout)[0]
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
         stop_reaping(proc)
-        return f"<probe timed out after {timeout:.0f}s>"
+        raise NoBody(f"probe timed out after {timeout:.0f}s") from e
 
 
 def log_body(
@@ -128,11 +132,9 @@ def log_body(
     headers: dict[str, str],
 ) -> str:
     path = Path(subs["run"]) / probe.log
-    return (
-        path.read_text(encoding="utf-8", errors="replace")
-        if path.is_file()
-        else f"<no file {path}>"
-    )
+    if not path.is_file():
+        raise NoBody(f"no file {path}")
+    return path.read_text(encoding="utf-8", errors="replace")
 
 
 Body = Callable[[Any, dict[str, str], Config, float | None, RunState, dict[str, str]], str]
@@ -163,8 +165,16 @@ def failing_probes(
     headers: dict[str, str],
     deadline: float | None = None,
 ) -> dict[str, str]:
-    bodies = [(p, probe_body(p, ctx, cfg, deadline, state, headers)) for p in probes]
-    return {p.name: body[:200] for p, body in bodies if p.contains not in body}
+    failing = {}
+    for p in probes:
+        try:
+            body = probe_body(p, ctx, cfg, deadline, state, headers)
+        except NoBody as e:
+            failing[p.name] = f"<{e}>"[:200]
+            continue
+        if p.contains not in body:
+            failing[p.name] = body[:200]
+    return failing
 
 
 def not_ready(

@@ -3132,6 +3132,17 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         )
         self.assertEqual(self.probe_failures(doctor), {"a": "one\n"})
 
+    def test_error_text_of_rig_satisfies_no_probe(self):
+        for doctor in (
+            '{ name = "a", log = "worker.log", contains = "worker" }',
+            '{ name = "a", url = "http://127.0.0.1:1/health", contains = "error" }',
+            '{ name = "a", host_cmd = ["/nonexistent/x"], contains = "" }',
+        ):
+            with self.subTest(doctor=doctor):
+                failing = self.probe_failures(doctor)
+                self.assertEqual(list(failing), ["a"])
+                self.assertRegex(failing["a"], r"\A<.+>\Z")
+
     def test_parse_queues_reads_rows(self):
         QueueRow = drive_commands.QueueRow
         self.assertEqual(drive_commands.parse_queues("a\t0\t1\t1\n"), [QueueRow("a", 0, 1, 1)])
