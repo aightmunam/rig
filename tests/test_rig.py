@@ -198,6 +198,14 @@ class RigTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("fix: cd into", r.stderr)
 
+    def test_error_of_git_itself_is_not_a_missing_checkout(self):
+        tree = make_checkout(self.tmp, "demo")
+        env = {**self.env, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+        r = run_rig("info", cwd=tree, env=env)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("safe.directory", r.stderr)
+        self.assertNotIn("is not inside a git checkout", r.stderr)
+
     def test_json_error_has_fix(self):
         r = run_rig("info", "--json", cwd=self.outside, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)

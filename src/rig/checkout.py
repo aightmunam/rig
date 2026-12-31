@@ -54,28 +54,30 @@ def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
     start = Path(override).expanduser() if override else cwd
     # Without a commit, git fails on HEAD after it printed the three paths.
     # So read the lines and not the exit code.
-    lines = (
-        subprocess.run(
-            [
-                "git",
-                "-C",
-                str(start),
-                "rev-parse",
-                "--path-format=absolute",
-                "--show-toplevel",
-                "--git-common-dir",
-                "--absolute-git-dir",
-                "--short",
-                "HEAD",
-            ],
-            check=False,
-            capture_output=True,
-            text=True,
-            env=git_env(),
-        )
-        .stdout.strip()
-        .split("\n")
+    r = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(start),
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--git-common-dir",
+            "--absolute-git-dir",
+            "--short",
+            "HEAD",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        env=git_env(),
     )
+    lines = r.stdout.strip().split("\n")
+    if lines == [""] and "not a git repository" not in r.stderr:
+        raise RigError(
+            f"git found no checkout in {start}:\n{r.stderr.strip()}",
+            "fix the git error above, or set RIG_REPO to the path of a checkout",
+        )
     if lines == [""]:
         raise RigError(
             f"{start} is not inside a git checkout",
