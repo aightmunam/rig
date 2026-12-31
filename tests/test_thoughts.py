@@ -303,6 +303,14 @@ class ThoughtsTest(unittest.TestCase):
         )
         git(a, "merge-base", "--is-ancestor", b_sha, "HEAD")
 
+    def test_state_of_repo_without_commit_has_no_head(self):
+        bare = self.tmp / "empty.git"
+        git(self.tmp, "init", "-q", "--bare", str(bare))
+        clone = self.tmp / "a"
+        git(self.tmp, "clone", "-q", str(bare), str(clone))
+        self.assertEqual(self.sync(clone).returncode, 1)
+        self.assertIsNone(self.sync_state()["head"])
+
     def test_push_rejected_by_hook_keeps_git_stderr(self):
         remote = Remote(self.tmp / "git")
         a = remote.clone("a")

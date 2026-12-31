@@ -561,9 +561,10 @@ def save_changes(s: Settings) -> list[str]:
 
 def head_or_none(repo: Path) -> str | None:
     try:
-        return out(git(repo, "rev-parse", "HEAD", step=Step.RECOVER, check=False)) or None
+        r = git(repo, "rev-parse", "--verify", "-q", "HEAD", step=Step.RECOVER, check=False)
     except SyncFailed:
         return None
+    return out(r) or None
 
 
 def write_state(s: Settings, state: SyncState) -> None:
