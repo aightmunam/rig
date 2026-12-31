@@ -12,7 +12,6 @@ import os
 import shlex
 import shutil
 import socket
-import stat
 import subprocess
 import sys
 import tempfile
@@ -25,6 +24,7 @@ from pathlib import Path
 from typing import IO
 
 from rig.checkout import git_env
+from rig.config import private_dir
 
 
 @dataclass(frozen=True)
@@ -418,7 +418,7 @@ def acquire(lock: IO[str], wait: float) -> bool:
 
 
 def sync(s: Settings, message: str | None) -> SyncState:
-    private_log_dir(s)
+    private_dir(s.log_dir)
     if not (s.repo / ".git").is_dir():
         return record(
             s,
@@ -469,13 +469,6 @@ def sync(s: Settings, message: str | None) -> SyncState:
                 conflicts=conflicts + copies,
             )
         return record(s, prev, new)
-
-
-def private_log_dir(s: Settings) -> None:
-    s.log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    log_stat = s.log_dir.stat()
-    if log_stat.st_uid == os.getuid() and stat.S_IMODE(log_stat.st_mode) != 0o700:
-        s.log_dir.chmod(0o700)
 
 
 def clear_stale_index_lock(repo: Path) -> None:
