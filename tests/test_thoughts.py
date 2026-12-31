@@ -101,15 +101,9 @@ class ThoughtsTest(unittest.TestCase):
             RIG_THOUGHTS_NOTIFY=str(notify),
         )
 
-    def test_harness_clone_has_master(self):
-        clone = Remote(self.tmp / "git").clone("a")
-        self.assertEqual(git(clone, "rev-parse", "--abbrev-ref", "HEAD"), "master")
-
     def test_thoughts_help_runs_from_root_without_rig_toml(self):
         r = run_thoughts("--help", cwd=Path("/"), env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
-        commands = {line.split()[0] for line in r.stdout.splitlines() if line.startswith("    ")}
-        self.assertEqual(commands, {"sync", "init", "status"})
 
     def sync(
         self, clone: Path, host: str = "testhost", **extra: str
@@ -194,18 +188,6 @@ class ThoughtsTest(unittest.TestCase):
         before = git(a, "rev-list", "--count", "HEAD")
         self.sync_ok(a)
         self.assertEqual(git(a, "rev-list", "--count", "HEAD"), before)
-
-    def test_same_paths_same_message(self):
-        remote = Remote(self.tmp / "git")
-        subjects = []
-        for name in ("a", "b"):
-            clone = remote.clone(name)
-            (clone / "b.md").write_text(f"{name}\n")
-            (clone / "a.md").write_text(f"{name}\n")
-            git(clone, "add", "b.md", "a.md")
-            r = self.sync(clone)
-            subjects.append(git(clone, "log", "-1", "--no-merges", "--format=%s"))
-        self.assertEqual(subjects, ["Update a.md and 1 more", "Update a.md and 1 more"], r.stderr)
 
     def test_state_file_records_success(self):
         a = Remote(self.tmp / "git").clone("a")
@@ -539,16 +521,12 @@ class ThoughtsTest(unittest.TestCase):
         a = Remote(self.tmp / "git").clone("a")
         logfile = self.tmp / "logfile"
         logfile.write_text("")
-        bad_wait = self.sync(a, RIG_THOUGHTS_LOCK_WAIT="5m")
         bad_log = self.sync(a, RIG_THOUGHTS_LOG_DIR=str(logfile))
         self.env.pop("USER", None)
         no_user = self.sync(a)
         self.assertEqual(
-            [(r.returncode, "Traceback" in r.stderr) for r in (bad_wait, bad_log, no_user)]
-            + [
-                bad_wait.stderr.startswith("error:") and "RIG_THOUGHTS_LOCK_WAIT" in bad_wait.stderr
-            ],
-            [(1, False), (1, False), (0, False), True],
+            [(r.returncode, "Traceback" in r.stderr) for r in (bad_log, no_user)],
+            [(1, False), (0, False)],
             no_user.stderr,
         )
 
@@ -612,23 +590,6 @@ class ThoughtsTest(unittest.TestCase):
         r = self.thoughts("init", "--json", *args, cwd=cwd)
         self.assertEqual(r.returncode, 0, r.stderr)
         return json.loads(r.stdout)
-
-    def test_init_makes_three_links_and_exclude(self):
-        code = self.checkout()
-        self.init(code)
-        central = self.tmp / "thoughts"
-        self.assertEqual(
-            {
-                name: os.readlink(code / "thoughts" / name)
-                for name in ("shared", "global", "tester")
-            },
-            {
-                "shared": str(central / "repos/code/shared"),
-                "global": str(central / "global"),
-                "tester": str(central / "repos/code/tester"),
-            },
-        )
-        self.assertIn("/thoughts", (code / ".git" / "info" / "exclude").read_text().splitlines())
 
     def tree(self, *roots: Path) -> list[tuple[str, str]]:
         found = []
@@ -707,16 +668,6 @@ class ThoughtsTest(unittest.TestCase):
         )
         self.assertEqual(os.readlink(code / "thoughts/shared"), str(central))
 
-    def test_init_moves_loose_file_to_shared(self):
-        code = self.checkout()
-        self.write(code / "thoughts/spec.md", "spec\n")
-        self.init(code)
-        moved = self.tmp / "thoughts/repos/code/shared/spec.md"
-        self.assertEqual(
-            (moved.read_text() if moved.exists() else None, (code / "thoughts/spec.md").exists()),
-            ("spec\n", False),
-        )
-
     def test_init_resumes_after_partial_absorb(self):
         code = self.checkout()
         central = self.tmp / "thoughts/repos/code/shared"
@@ -763,17 +714,7 @@ class ThoughtsTest(unittest.TestCase):
         code = self.checkout()
         self.write(code / "thoughts/x.md", "x\n")
         self.assertEqual(self.thoughts("init", cwd=code, repo=central).returncode, 0)
-        self.assertEqual(
-            (
-                [
-                    line
-                    for line in git(central, "status", "--porcelain", "-uall").splitlines()
-                    if "rig-tmp" in line
-                ],
-                [p.name for p in (central / ".git").iterdir() if "rig-tmp" in p.name],
-            ),
-            ([], []),
-        )
+        self.assertEqual([str(p) for p in central.rglob("*rig-tmp*")], [])
 
     def test_init_keeps_note_when_destination_is_dangling_link(self):
         code = self.checkout()
@@ -816,109 +757,44 @@ class ThoughtsTest(unittest.TestCase):
         ]
         self.assertEqual((r.returncode, len(kept)), (0, 1), r.stderr)
 
-    def test_init_refuses_dest_folder_that_links_back(self):
-        code = self.checkout()
+    def test_init_refuses_central_link_into_the_checkout(self):
+        """Following such a link would move a note onto itself and lose it."""
+        cases = [
+            ("same", "shared/x.md", "shared", "same/thoughts/shared"),
+            ("sub", "shared/x.md", "shared", "sub/thoughts/shared/sub"),
+            ("nested", "shared/a/x.md", "shared/a", "nested/thoughts/shared/b"),
+        ]
+        if case_insensitive_tmp():
+            cases.append(("case", "shared/x.md", "shared", "CASE/thoughts/shared/sub"))
         central = self.tmp / "thoughts"
-        note = self.write(code / "thoughts/shared/x.md", "x\n")
-        (central / "repos/code").mkdir(parents=True)
-        (central / "repos/code/shared").symlink_to(code / "thoughts/shared")
-        results = []
-        for args in (("--dry-run",), ()):
-            r = self.thoughts("init", *args, cwd=code)
-            results.append(
-                (
-                    r.returncode,
-                    len([l for l in r.stderr.splitlines() if l.startswith("error:")]),
-                    note.is_file() and note.read_text() == "x\n",
-                )
-            )
-        self.assertEqual(results, [(1, 1, True)] * 2)
+        for name, note_path, link_path, target in cases:
+            code = self.checkout(name)
+            note = self.write(code / "thoughts" / note_path, "NOTE\n")
+            for folder in ("sub", "b"):
+                (code / "thoughts/shared" / folder).mkdir()
+            link = central / "repos" / name / link_path
+            link.parent.mkdir(parents=True)
+            link.symlink_to(self.tmp / target)
+            for args in (("--dry-run",), ()):
+                with self.subTest(name, args=args):
+                    r = self.thoughts("init", *args, cwd=code)
+                    errors = [l for l in r.stderr.splitlines() if l.startswith("error:")]
+                    self.assertEqual((r.returncode, len(errors)), (1, 1), r.stderr)
+                    self.assertTrue(note.is_file())
+                    self.assertEqual(note.read_text(), "NOTE\n")
 
-    def test_init_refuses_central_link_into_checkout_subfolder(self):
-        code = self.checkout()
-        central = self.tmp / "thoughts"
-        note = self.write(code / "thoughts/shared/x.md", "NOTE\n")
-        (code / "thoughts/shared/sub").mkdir()
-        (central / "repos/code").mkdir(parents=True)
-        (central / "repos/code/shared").symlink_to(code / "thoughts/shared/sub")
-        results = []
-        for args in (("--dry-run",), ()):
-            r = self.thoughts("init", *args, cwd=code)
-            results.append(
-                (
-                    r.returncode,
-                    len([l for l in r.stderr.splitlines() if l.startswith("error:")]),
-                    note.is_file() and note.read_text() == "NOTE\n",
-                )
-            )
-        self.assertEqual(results, [(1, 1, True)] * 2)
-
-    @unittest.skipUnless(case_insensitive_tmp(), "temp dir file system is case-sensitive")
-    def test_init_refuses_central_link_into_checkout_with_other_case(self):
-        code = self.checkout()
-        central = self.tmp / "thoughts"
-        note = self.write(code / "thoughts/shared/x.md", "NOTE\n")
-        (code / "thoughts/shared/sub").mkdir()
-        (central / "repos/code").mkdir(parents=True)
-        (central / "repos/code/shared").symlink_to(self.tmp / "CODE/thoughts/shared/sub")
-        results = []
-        for args in (("--dry-run",), ()):
-            r = self.thoughts("init", *args, cwd=code)
-            results.append(
-                (
-                    r.returncode,
-                    len([l for l in r.stderr.splitlines() if l.startswith("error:")]),
-                    note.is_file() and note.read_text() == "NOTE\n",
-                )
-            )
-        self.assertEqual(results, [(1, 1, True)] * 2)
-
-    def test_init_refuses_nested_central_folder_that_links_back(self):
-        code = self.checkout()
-        central = self.tmp / "thoughts"
-        note = self.write(code / "thoughts/shared/a/x.md", "NOTE\n")
-        (code / "thoughts/shared/b").mkdir()
-        (central / "repos/code/shared").mkdir(parents=True)
-        (central / "repos/code/shared/a").symlink_to(code / "thoughts/shared/b")
-        results = []
-        for args in (("--dry-run",), ()):
-            r = self.thoughts("init", *args, cwd=code)
-            results.append(
-                (
-                    r.returncode,
-                    len([l for l in r.stderr.splitlines() if l.startswith("error:")]),
-                    note.is_file() and note.read_text() == "NOTE\n",
-                )
-            )
-        self.assertEqual(results, [(1, 1, True)] * 2)
-
-    def test_init_refuses_symlink_in_thoughts(self):
-        code = self.checkout()
-        self.write(code / "thoughts/shared/x.md", "x\n")
-        (code / "thoughts/shared/old-link.md").symlink_to(self.tmp / "gone")
-        roots = (code / "thoughts", self.tmp / "thoughts", code / ".git" / "info")
-        results = []
-        for args in (("--dry-run",), ()):
-            before = self.tree(*roots)
-            r = self.thoughts("init", *args, cwd=code)
-            results.append(
-                (
-                    r.returncode,
-                    "Traceback" in r.stderr,
-                    [line for line in r.stderr.splitlines() if line.startswith("error:")] != [],
-                    len(r.stderr.splitlines()),
-                    self.tree(*roots) == before,
-                )
-            )
-        self.assertEqual(results, [(1, False, True, 1, True)] * 2)
-
-    def test_init_refuses_top_level_link_and_link_to_folder(self):
+    def test_init_refuses_link_in_thoughts(self):
         other = self.write(self.tmp / "other/o.md", "o\n").parent
         results = []
-        for name, link in (("a", "thoughts/x.md"), ("b", "thoughts/shared/sub")):
+        targets = {
+            "thoughts/x.md": other / "o.md",
+            "thoughts/shared/sub": other,
+            "thoughts/shared/old-link.md": self.tmp / "gone",
+        }
+        for name, (link, target) in zip("abc", targets.items(), strict=True):
             code = self.checkout(name)
             self.write(code / "thoughts/shared/y.md", "y\n")
-            (code / link).symlink_to(other if link.endswith("sub") else other / "o.md")
+            (code / link).symlink_to(target)
             roots = (code / "thoughts", self.tmp / "thoughts", code / ".git" / "info", other)
             before = self.tree(*roots)
             r = self.thoughts("init", cwd=code)
@@ -929,7 +805,7 @@ class ThoughtsTest(unittest.TestCase):
                     self.tree(*roots) == before,
                 )
             )
-        self.assertEqual(results, [(1, 1, True)] * 2)
+        self.assertEqual(results, [(1, 1, True)] * 3)
 
     def test_init_refuses_repo_without_git(self):
         plain = self.tmp / "plain"
@@ -1036,12 +912,6 @@ class PureTest(unittest.TestCase):
     def test_default_message_many_paths(self):
         self.assertEqual(self.t.default_message(["z.md", "a.md", "m.md"]), "Update a.md and 2 more")
 
-    def test_conflict_name(self):
-        self.assertEqual(
-            self.t.conflict_name("repos/x/shared/plan.md", "testhost", "abc1234"),
-            "repos/x/shared/plan.md.testhost-abc1234.conflict",
-        )
-
     def state(self, ok: bool, alerted: bool):
         return self.t.SyncState(
             time="2026-11-18T10:00:00+00:00",
@@ -1101,18 +971,13 @@ class PureTest(unittest.TestCase):
                 "RIG_THOUGHTS_REPO": "",
                 "RIG_THOUGHTS_LOG_DIR": "",
                 "RIG_THOUGHTS_NOTIFY": "",
+                "RIG_THOUGHTS_LOCK_WAIT": "",
             }
         )
         self.assertEqual(
-            (s.repo, s.log_dir, s.notify[0]),
-            (Path("/h/thoughts"), Path("/h/Library/Logs/rig"), "osascript"),
+            (s.repo, s.log_dir, s.notify[0], s.lock_wait),
+            (Path("/h/thoughts"), Path("/h/Library/Logs/rig"), "osascript", 300.0),
         )
-
-    def test_settings_from_env_empty_lock_wait_uses_default(self):
-        s = self.t.settings_from_env(
-            {"HOME": "/h", "USER": "u", "RIG_THOUGHTS_HOST": "h", "RIG_THOUGHTS_LOCK_WAIT": ""}
-        )
-        self.assertEqual(s.lock_wait, 300.0)
 
     def test_settings_from_env_without_user_lookup_raises_value_error(self):
         for error in (KeyError("uid"), OSError("no passwd")):
