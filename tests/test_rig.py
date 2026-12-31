@@ -1733,7 +1733,8 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             time.sleep(0.05)
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("already up in", r.stderr)
+        self.assertIn("lane main is busy", r.stderr)
+        self.assertIn("fix: wait for it to finish, then rig up", r.stderr)
         cleanup.wait(timeout=30)
         r = run_rig("up", cwd=tree, env=self.env)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -1896,7 +1897,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                 self.addCleanup(kill_quietly, json.loads(out)["pid"])
         self.assertEqual(sorted(code for code, _, _ in results), [0, 1], results)
         refused = next(err for code, _, err in results if code == 1)
-        self.assertIn("already up in", refused)
+        self.assertRegex(refused, "already up in|lane main is busy")
         started = next(json.loads(out)["pid"] for code, out, _ in results if code == 0)
         self.assertEqual(json.loads(self.state_file.read_text())["pid"], started)
 

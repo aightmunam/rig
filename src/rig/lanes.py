@@ -182,11 +182,12 @@ def hold_lane(lane: Lane, busy: Callable[[RunState | None], RigError]) -> Iterat
 
 def start_lease(lane: Lane, tree: Path) -> contextlib.AbstractContextManager[None]:
     def busy(state: RunState | None) -> RigError:
-        if state is None:
-            return RigError(
-                f"another rig up of lane {lane.name} is starting", "wait for it to finish"
-            )
-        return already_up(state, tree)
+        if state is not None and state.phase is Phase.UP:
+            return already_up(state, tree)
+        return RigError(
+            f"lane {lane.name} is busy: another rig up or rig cleanup of it still runs",
+            f"wait for it to finish, then {for_lane('rig up', lane.name)}",
+        )
 
     return hold_lane(lane, busy)
 
