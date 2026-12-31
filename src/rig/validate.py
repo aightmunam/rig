@@ -281,15 +281,14 @@ PORT_VAR = re.compile(r"\$\{(VERIFY_\w+_PORT)\b")
 
 
 def compose_problems(name: str, text: str, rig_vars: set[str]) -> list[str]:
-    uncommented = "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+    lines = [line.split("#", 1)[0] for line in text.splitlines()]
     problems = [
         f"{name}: {var} is not set by rig (rig sets {', '.join(sorted(rig_vars))})"
-        for var in dict.fromkeys(PORT_VAR.findall(uncommented))
+        for var in dict.fromkeys(PORT_VAR.findall("\n".join(lines)))
         if var not in rig_vars
     ]
     ports_indent = None
-    for line in text.splitlines():
-        body = line.split("#", 1)[0]
+    for body in lines:
         if not body.strip():
             continue
         indent = len(body) - len(body.lstrip())
