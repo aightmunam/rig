@@ -52,7 +52,7 @@ def url_body(
     probe: UrlProbe,
     subs: dict[str, str],
     cfg: Config,
-    deadline: float | None,
+    deadline: float,
     state: RunState,
     headers: dict[str, str],
 ) -> str:
@@ -69,7 +69,7 @@ def cmd_body(
     probe: CmdProbe,
     subs: dict[str, str],
     cfg: Config,
-    deadline: float | None,
+    deadline: float,
     state: RunState,
     headers: dict[str, str],
 ) -> str:
@@ -78,7 +78,7 @@ def cmd_body(
         *(expand(t, subs) for t in probe.cmd),
     ]
     # At least 1 s, so the last probe before the deadline still reports a real body.
-    timeout = None if deadline is None else max(1.0, deadline - time.monotonic())
+    timeout = max(1.0, deadline - time.monotonic())
     try:
         r = subprocess.run(
             argv,
@@ -100,12 +100,12 @@ def host_cmd_body(
     probe: HostCmdProbe,
     subs: dict[str, str],
     cfg: Config,
-    deadline: float | None,
+    deadline: float,
     state: RunState,
     headers: dict[str, str],
 ) -> str:
     argv = [expand(t, subs) for t in probe.cmd]
-    timeout = None if deadline is None else max(1.0, deadline - time.monotonic())
+    timeout = max(1.0, deadline - time.monotonic())
     try:
         proc = subprocess.Popen(
             argv,
@@ -131,7 +131,7 @@ def log_body(
     probe: LogProbe,
     subs: dict[str, str],
     cfg: Config,
-    deadline: float | None,
+    deadline: float,
     state: RunState,
     headers: dict[str, str],
 ) -> str:
@@ -141,7 +141,7 @@ def log_body(
     return path.read_text(encoding="utf-8", errors="replace")
 
 
-Body = Callable[[Any, dict[str, str], Config, float | None, RunState, dict[str, str]], str]
+Body = Callable[[Any, dict[str, str], Config, float, RunState, dict[str, str]], str]
 BODIES: dict[type[Probe], Body] = {
     UrlProbe: url_body,
     CmdProbe: cmd_body,
@@ -156,7 +156,7 @@ def failing_probes(
     probes: tuple[Probe, ...],
     ctx: dict[str, str],
     headers: dict[str, str],
-    deadline: float | None = None,
+    deadline: float,
 ) -> dict[str, str]:
     failing = {}
     for p in probes:

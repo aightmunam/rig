@@ -6,8 +6,6 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-MAX_RUNS_DEFAULT = 4
-
 
 @dataclass(frozen=True)
 class Step:
@@ -66,8 +64,8 @@ class Config:
     settle_queues: tuple[str, ...]
     settle_timeout: int
     call_header_cmd: tuple[str, ...] | None
-    deps: Deps | None = None
-    max_runs: int = MAX_RUNS_DEFAULT
+    deps: Deps | None
+    max_runs: int
 
 
 @dataclass(frozen=True)

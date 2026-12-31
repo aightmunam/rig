@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 from rig.domain.app import (
-    MAX_RUNS_DEFAULT,
     CmdProbe,
     Config,
     Deps,
@@ -48,6 +47,7 @@ def docker_bin() -> str:
     return os.environ.get("RIG_DOCKER", "docker")
 
 
+MAX_RUNS_DEFAULT = 4
 SETTLE_TIMEOUT_DEFAULT = 10
 MAX_PORT = 65535
 
