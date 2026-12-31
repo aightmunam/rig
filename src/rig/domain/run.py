@@ -7,9 +7,8 @@ from enum import Enum
 from typing import ClassVar
 
 from rig.domain.app import AppShape
+from rig.domain.lane import MAIN_LANE
 from rig.errors import StateError
-
-MAIN_LANE = "main"
 
 
 class Phase(Enum):

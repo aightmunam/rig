@@ -1,28 +1,30 @@
 from __future__ import annotations
 
 import argparse
-import json
+import importlib
 from collections.abc import Callable
-from dataclasses import dataclass
 from enum import Enum
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-from rig.checkout import Checkout
-from rig.domain.app import Config
-from rig.domain.run import MAIN_LANE, Failure, Phase, RunState
-from rig.errors import RigError, StateError
-from rig.lanes import Lane, is_live, read_state, readable_lane_states, stateless_slot
+from rig.domain.lane import MAIN_LANE
+
+if TYPE_CHECKING:
+    from rig.checkout import Checkout
+    from rig.domain.app import Config
+    from rig.domain.run import RunState
+    from rig.errors import RigError
+    from rig.lanes import Lane
 
 
-@dataclass
-class Result:
+class Result(NamedTuple):
     code: int
     data: dict[str, Any] | list[Any]
     text: str
 
 
 def emit(result: Result, as_json: bool) -> int:
+    import json
+
     print(json.dumps(result.data) if as_json else result.text)
     return result.code
 
@@ -34,8 +36,7 @@ class Group(Enum):
     STREAM = "Streaming"
 
 
-@dataclass(frozen=True)
-class Ctx:
+class Ctx(NamedTuple):
     checkout: Checkout
     config: Config
     args: argparse.Namespace
@@ -43,6 +44,8 @@ class Ctx:
 
     @property
     def paths(self) -> Lane:
+        from rig.lanes import Lane
+
         return Lane(self.config.repo, self.lane)
 
 
@@ -50,16 +53,21 @@ def no_args(parser: argparse.ArgumentParser) -> None:
     pass
 
 
-@dataclass(frozen=True)
-class Command:
+class Command(NamedTuple):
     name: str
     group: Group
     help: str
     example: str
     destructive: bool
-    run: Callable[[Ctx], Result]
+    run: str
     add_args: Callable[[argparse.ArgumentParser], None] = no_args
     owner_check: bool = True
+
+
+def load(target: str) -> Callable[[Ctx], Result]:
+    module, _, name = target.partition(":")
+    command: Callable[[Ctx], Result] = getattr(importlib.import_module(module), name)
+    return command
 
 
 def check_owner(checkout: Checkout, lane: Lane, command: str) -> None:
@@ -67,6 +75,11 @@ def check_owner(checkout: Checkout, lane: Lane, command: str) -> None:
 
     An example is a second clone of the repo that also uses lane main.
     """
+    from pathlib import Path
+
+    from rig.errors import RigError, StateError
+    from rig.lanes import read_state
+
     try:
         state = read_state(lane)
     except StateError:
@@ -82,6 +95,10 @@ def check_owner(checkout: Checkout, lane: Lane, command: str) -> None:
 
 
 def require_up(ctx: Ctx) -> RunState:
+    from rig.domain.run import Phase
+    from rig.errors import RigError
+    from rig.lanes import is_live, read_state, readable_lane_states
+
     lane = ctx.paths
     state = read_state(lane)
     if state is None:
@@ -104,12 +121,17 @@ def require_up(ctx: Ctx) -> RunState:
 
 
 def lane_slot(ctx: Ctx) -> int:
+    from rig.lanes import read_state, stateless_slot
+
     current = read_state(ctx.paths)
     slot = current.slot if current else stateless_slot(ctx.paths)
     return require_up(ctx).slot if slot is None else slot
 
 
 def failed_start(state: RunState) -> RigError:
+    from rig.domain.run import Failure
+    from rig.errors import RigError
+
     f = state.failure or Failure(None, None, "no cause recorded", None)
     where = f"step {f.step}" if f.step else "startup"
     code = f" (exit {f.exit_code})" if f.exit_code is not None else ""
