@@ -1,4 +1,4 @@
-"""The notes that fit a prompt, and the text that shows them."""
+"""The notes that fit a prompt."""
 
 from __future__ import annotations
 

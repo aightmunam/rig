@@ -51,7 +51,7 @@ class IndexLine:
 
 def link_targets(text: bytes) -> list[bytes]:
     """The path of each note that the text links."""
-    # Without the cut, each open link reads the rest of the text.
+    # Without the cut, each link with a title or an anchor and no ")" reads the rest of the text.
     return LINK_TARGET.findall(text[: text.rfind(b")") + 1])
 
 

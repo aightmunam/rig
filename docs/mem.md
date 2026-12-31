@@ -124,6 +124,7 @@ A file that has a shared path and a private link to it is in the list one time, 
 | All other folders, also one that was deleted | shared notes only | shared notes only |
 
 In the last row, a private note looks the same as a note that does not exist.
+`rig mem scope <note> private` is the exception: it stops with an error when the private side has a note at the same place.
 
 ## The folder list
 
@@ -142,7 +143,8 @@ With no list file, each note outside `~/memory/shared` is private, and each fold
 A line that `rig mem` cannot read stops each command with exit code 2.
 
 Write each path with the same upper and lower case as the folder has.
-A path that does not exist has no effect, so check each `private` line for typos.
+A mistyped path protects nothing, so check each `private` line.
+The line of a deleted folder still counts for its Claude notes, because `rig mem` compares names.
 
 ## Limit of the Claude folder names
 
@@ -354,7 +356,9 @@ A `cd` in one step, a script that opens a file, or a wide search such as `rg x ~
 It also does not find:
 
 - A shell word with no `/`, such as `rg x secret` in the parent folder of `secret`.
-- A path typed with another upper or lower case.
+- A path typed with another upper or lower case, or in another Unicode form.
+- A path from a shell variable other than `$HOME`, or from a command, such as `$PWD/x`, `$(pwd)/x` or `$P/x`.
+- A path that is joined to a flag, such as `-f/path` or `-C/path`.
 - A glob or brace form of a path, such as `~/mem*/private` or `~/{memory,x}/private`.
 - A path in a command so long that the check takes more than 1 second.
 
