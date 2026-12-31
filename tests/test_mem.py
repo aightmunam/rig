@@ -339,6 +339,27 @@ class DomainTest(unittest.TestCase):
                     Note(path, name, description, body, Scope.SHARED, "app", "2026-01-02"),
                 )
 
+    def test_best_notes_table(self):
+        from rig.domain.notes import Note, Scope
+        from rig.domain.recall import best_notes
+
+        notes = [
+            Note(Path(f"/m/{name}.md"), name, "", "", Scope.SHARED, repo, "")
+            for name, repo in (("b", ""), ("a", ""), ("app", "app"), ("few", "app"))
+        ]
+        scores = [(0, 2.0), (1, 2.0), (2, 1.6), (3, 9.0)]
+        in_head = {0: 4, 1: 5, 2: 4, 3: 3}
+        for words, repo, limit, expected in (
+            (6, "", 3, ["a", "b", "app"]),
+            (6, "app", 3, ["app", "a", "b"]),
+            (6, "app", 1, ["app"]),
+            (3, "", 2, ["few", "a"]),
+            (4, "other", 9, ["a", "b", "app"]),
+        ):
+            with self.subTest(words=words, repo=repo, limit=limit):
+                found = best_notes(notes, scores, in_head, words, repo, limit)
+                self.assertEqual([note.name for note in found], expected)
+
     def test_folder_list_table(self):
         from rig.domain.access import Folders, parse_folders
         from rig.errors import ConfigError

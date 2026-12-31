@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from rig.domain.recall import MIN_HEAD_WORDS, MIN_WORDS, query_words
+from rig.domain.recall import MIN_WORDS, best_notes, query_words
 
 if TYPE_CHECKING:
     import sqlite3
@@ -13,7 +13,6 @@ if TYPE_CHECKING:
 
 TOKENIZER = "porter unicode61"
 WEIGHTS = (4.0, 4.0, 1.0)
-REPO_BOOST = 1.3
 
 
 def one_word_per_stem(db: sqlite3.Connection, words: list[str]) -> list[str]:
@@ -59,18 +58,8 @@ def recall(notes: list[Note], prompt: str, repo: str, limit: int = 3) -> list[No
                 "SELECT rowid FROM docs WHERE docs MATCH ?", (f'{{name description}} : "{word}"',)
             ):
                 in_head[row] = in_head.get(row, 0) + 1
-        needed = min(MIN_HEAD_WORDS, len(words))
         scores = db.execute(
             "SELECT rowid, -bm25(docs, ?, ?, ?) FROM docs WHERE docs MATCH ?",
             (*WEIGHTS, " OR ".join(f'"{word}"' for word in words)),
         )
-        ranked = sorted(
-            (
-                -score * (REPO_BOOST if repo and notes[row].repo == repo else 1),
-                str(notes[row].path),
-                row,
-            )
-            for row, score in scores
-            if in_head.get(row, 0) >= needed
-        )
-        return [notes[row] for _, _, row in ranked[:limit]]
+        return best_notes(notes, scores, in_head, len(words), repo, limit)

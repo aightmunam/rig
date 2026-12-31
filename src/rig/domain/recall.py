@@ -6,13 +6,14 @@ import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable, Mapping
     from pathlib import Path
 
     from rig.domain.notes import Note
 
 MIN_WORDS = 3
 MIN_HEAD_WORDS = 4
+REPO_BOOST = 1.3
 PROMPT_CHARS = 4000
 PROMPT_WORDS = 40
 DESCRIPTION_CHARS = 300
@@ -45,6 +46,32 @@ def query_words(prompt: str) -> list[str]:
         return []
     words = re.findall(r"\w+", text[:PROMPT_CHARS].lower())
     return list(dict.fromkeys(w for w in words if len(w) > 1 and w not in STOPWORDS))[:PROMPT_WORDS]
+
+
+def best_notes(
+    notes: list[Note],
+    scores: Iterable[tuple[int, float]],
+    in_head: Mapping[int, int],
+    words: int,
+    repo: str,
+    limit: int,
+) -> list[Note]:
+    """The notes to show, best first.
+
+    scores has (row, score) of each note with a word of the prompt. in_head has how many of the
+    words the name and description of a row hold. A note with too few of them is left out.
+    """
+    needed = min(MIN_HEAD_WORDS, words)
+    ranked = sorted(
+        (
+            -score * (REPO_BOOST if repo and notes[row].repo == repo else 1),
+            str(notes[row].path),
+            row,
+        )
+        for row, score in scores
+        if in_head.get(row, 0) >= needed
+    )
+    return [notes[row] for _, _, row in ranked[:limit]]
 
 
 def recall_text(notes: list[Note], shown: Callable[[Path], str]) -> tuple[str, list[Note]]:
