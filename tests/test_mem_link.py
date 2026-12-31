@@ -416,29 +416,20 @@ class JoinedLineTest(LinkTools, MemCase):
         self.assertEqual(self.linked(), ("", self.lost("elm.md")))
 
     def test_a_part_that_names_another_private_note_is_unclear(self):
-        self.memory("hidden.md", "h\n")
-        self.index("- [s](secret.md) hush; [elm](elm.md) near hidden\n")
-        self.assertEqual(self.linked(), ("", self.lost("elm.md")))
-
-    def test_a_part_that_links_another_private_note_with_a_title_is_unclear(self):
-        self.memory("hidden.md", "h\n")
-        self.index('- [s](secret.md) hush; [elm](elm.md) by [h](hidden.md "mum")\n')
-        self.assertEqual(self.linked(), ("", self.lost("elm.md")))
-
-    def test_an_encoded_form_of_another_private_note_is_unclear(self):
-        self.folder_list(
-            FOLDERS + f"private {self.folder()}/secret.md\nprivate {self.folder()}/hidden note.md\n"
-        )
+        names = ("secret.md", "hidden.md", "hidden note.md")
+        self.folder_list(FOLDERS + "".join(f"private {self.folder()}/{n}\n" for n in names))
         for part in (
             "[h](hidden%20note.md) mum; [elm](elm.md)",
             "[elm](elm.md) by hidden%20note",
             "[elm](elm.md) by [h](Hidden%20Note.md)",
+            "[elm](elm.md) near hidden",
+            '[elm](elm.md) by [h](hidden.md "mum")',
         ):
             with self.subTest(part):
                 shutil.rmtree(self.home / "memory/shared", ignore_errors=True)
                 shutil.rmtree(self.home / "memory/private/projects", ignore_errors=True)
                 self.folder().unlink() if self.folder().is_symlink() else None
-                for name in ("secret.md", "hidden note.md", "elm.md"):
+                for name in (*names, "elm.md"):
                     self.memory(name, "x\n")
                 self.index(f"- [s](secret.md) hush; {part}\n")
                 self.assertEqual(self.linked(), ("", self.lost("elm.md")))
@@ -458,18 +449,15 @@ class JoinedLineTest(LinkTools, MemCase):
         )
         self.assertEqual(self.linked(), ("", self.lost("elm.md")))
 
-    def test_a_part_that_links_a_readme_that_goes_private_is_unclear(self):
-        self.folder_list(FOLDERS + f"private {self.folder()}/sub\n")
-        self.memory("sub/secret.md", "s\n")
-        self.memory("sub/README.md", "r\n")
-        self.index("- [s](sub/secret.md) hush; [d](sub/readme.md) mum; [elm](elm.md)\n")
-        self.assertEqual(self.linked(), ("", self.lost("elm.md")))
-
     def test_a_part_that_links_another_file_that_goes_private_is_unclear(self):
         self.folder_list(FOLDERS + f"private {self.folder()}/sub\n")
         self.memory("sub/secret.md", "s\n")
+        self.memory("sub/README.md", "r\n")
         self.memory("sub/table.csv", "t\n")
-        self.index("- [s](sub/secret.md) hush; [elm](elm.md) by [t](sub/table.csv)\n")
+        self.index(
+            "- [s](sub/secret.md) hush; [d](sub/readme.md) mum; [elm](elm.md)\n"
+            "- [s](sub/secret.md) hush; [elm](elm.md) by [t](sub/table.csv)\n"
+        )
         self.assertEqual(self.linked(), ("", self.lost("elm.md")))
 
     def test_an_index_that_is_not_shared_is_not_named(self):
