@@ -5,12 +5,11 @@ from __future__ import annotations
 import argparse
 
 
-MAIN_LANE = "main"
-
-
 def run_name(name: str) -> str:
     if not name or "/" in name or name.startswith(".") or name in ("latest", "latest.tmp"):
-        raise argparse.ArgumentTypeError(f"{name!r} must be one dir name, not latest, and not start with a dot")
+        raise argparse.ArgumentTypeError(
+            f"{name!r} must be one dir name, not latest, and not start with a dot"
+        )
     return name
 
 
@@ -35,12 +34,16 @@ def routes_args(parser: argparse.ArgumentParser) -> None:
 
 def db_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("sql", help="the SQL, passed as the last argument of the db step")
-    parser.add_argument("--proof", type=run_name, help="append the SQL and its output to evidence/<run>/<proof>.txt")
+    parser.add_argument(
+        "--proof", type=run_name, help="append the SQL and its output to evidence/<run>/<proof>.txt"
+    )
 
 
 def url_path(path: str) -> str:
     if not path.startswith("/"):
-        raise argparse.ArgumentTypeError(f"{path!r} must start with /, it is appended to the base URL")
+        raise argparse.ArgumentTypeError(
+            f"{path!r} must start with /, it is appended to the base URL"
+        )
     return path
 
 
@@ -52,20 +55,42 @@ def header_arg(value: str) -> tuple[str, str]:
 
 
 def call_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("proof", type=run_name, help="append the exchange to evidence/<run>/<proof>.txt")
+    parser.add_argument(
+        "proof", type=run_name, help="append the exchange to evidence/<run>/<proof>.txt"
+    )
     parser.add_argument("method", help="the HTTP method, for example GET")
-    parser.add_argument("path", type=url_path, help="the path after the base URL, for example /items")
+    parser.add_argument(
+        "path", type=url_path, help="the path after the base URL, for example /items"
+    )
     parser.add_argument("body", nargs="?", help="the request body, sent as application/json")
-    parser.add_argument("-H", "--header", type=header_arg, action="append", default=[], help="an extra 'Name: value' header")
+    parser.add_argument(
+        "-H",
+        "--header",
+        type=header_arg,
+        action="append",
+        default=[],
+        help="an extra 'Name: value' header",
+    )
 
 
 RUN_TIMEOUT = 600
 
 
 def run_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("proof", type=run_name, help="append the command and its output to evidence/<run>/<proof>.txt")
-    parser.add_argument("--cwd", default="{tree}", help="the working dir; placeholders expand (default: {tree})")
-    parser.add_argument("--timeout", type=float, default=RUN_TIMEOUT, help=f"stop the command after this many seconds (default: {RUN_TIMEOUT})")
+    parser.add_argument(
+        "proof",
+        type=run_name,
+        help="append the command and its output to evidence/<run>/<proof>.txt",
+    )
+    parser.add_argument(
+        "--cwd", default="{tree}", help="the working dir; placeholders expand (default: {tree})"
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=RUN_TIMEOUT,
+        help=f"stop the command after this many seconds (default: {RUN_TIMEOUT})",
+    )
     parser.add_argument("argv", nargs="+", help="the command, after --")
 
 
@@ -75,7 +100,9 @@ def logs_args(parser: argparse.ArgumentParser) -> None:
 
 
 def wait_settle_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--timeout", type=float, help="seconds to wait (default: settle_timeout in rig.toml)")
+    parser.add_argument(
+        "--timeout", type=float, help="seconds to wait (default: settle_timeout in rig.toml)"
+    )
 
 
 def publish_args(parser: argparse.ArgumentParser) -> None:
