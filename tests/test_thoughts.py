@@ -303,6 +303,29 @@ class ThoughtsTest(unittest.TestCase):
         )
         git(a, "merge-base", "--is-ancestor", b_sha, "HEAD")
 
+    def test_sync_adds_batch_mode_to_the_configured_ssh_command(self):
+        a = Remote(self.tmp / "git").clone("a")
+        git(a, "config", "remote.origin.url", "ssh://host.invalid/notes.git")
+        calls = self.tmp / "ssh calls"
+        ssh = self.tmp / "my ssh"
+        ssh.write_text(f'#!/bin/sh\necho "$@" >> {shlex.quote(str(calls))}\nexit 1\n')
+        ssh.chmod(0o755)
+        command = shlex.quote(str(ssh))
+        cases = [
+            ("host.invalid", None, {"GIT_SSH": str(ssh)}),
+            ("-i config", f"{command} -i config", {"GIT_SSH": "false"}),
+            ("-i env", "false", {"GIT_SSH_COMMAND": f"{command} -i env"}),
+        ]
+        for wanted, config, env in cases:
+            with self.subTest(wanted):
+                calls.write_text("")
+                if config:
+                    git(a, "config", "core.sshCommand", config)
+                self.assertEqual(self.sync(a, **env).returncode, 1)
+                last = (self.lines(calls) or [""])[-1]
+                self.assertIn("-o BatchMode=yes", last)
+                self.assertIn(wanted, last)
+
     def test_state_of_repo_without_commit_has_no_head(self):
         bare = self.tmp / "empty.git"
         git(self.tmp, "init", "-q", "--bare", str(bare))

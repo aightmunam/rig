@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import os
+import shlex
 import shutil
 import socket
 import stat
@@ -226,7 +227,6 @@ def link_targets(s: Settings, repo: str) -> dict[str, Path]:
     return {s.user if name == "<user>" else name: target(s, repo) for name, target in LINKS.items()}
 
 
-GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": "ssh -o BatchMode=yes"}
 NETWORK_TIMEOUT = 120
 NOTIFY_TIMEOUT = 10
 LOCK_POLL = 0.5
@@ -254,14 +254,23 @@ def now() -> str:
 
 
 def git(
-    repo: Path, *args: str, step: Step, check: bool = True, timeout: float | None = None
+    repo: Path,
+    *args: str,
+    step: Step,
+    check: bool = True,
+    timeout: float | None = None,
+    ssh: str = "ssh",
 ) -> subprocess.CompletedProcess[bytes]:
     try:
         r = subprocess.run(
             ["git", "-C", str(repo), *args],
             check=False,
             capture_output=True,
-            env={**git_env(), **GIT_ENV},
+            env={
+                **git_env(),
+                "GIT_TERMINAL_PROMPT": "0",
+                "GIT_SSH_COMMAND": f"{ssh} -o BatchMode=yes",
+            },
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
@@ -360,8 +369,25 @@ def merge(s: Settings, upstream: str) -> list[str]:
     return [copy for copy in copies if copy]
 
 
+def ssh_command(repo: Path, step: Step) -> str:
+    """Return the ssh command that git picks for this repo, in the order of git."""
+    return (
+        os.environ.get("GIT_SSH_COMMAND")
+        or out(git(repo, "config", "--get", "core.sshCommand", step=step, check=False))
+        or shlex.quote(os.environ.get("GIT_SSH") or "ssh")
+    )
+
+
 def fetch(repo: Path) -> None:
-    git(repo, "fetch", "-q", "origin", step=Step.FETCH, timeout=NETWORK_TIMEOUT)
+    git(
+        repo,
+        "fetch",
+        "-q",
+        "origin",
+        step=Step.FETCH,
+        timeout=NETWORK_TIMEOUT,
+        ssh=ssh_command(repo, Step.FETCH),
+    )
 
 
 def push(repo: Path, branch: str, check: bool) -> subprocess.CompletedProcess[bytes]:
@@ -374,6 +400,7 @@ def push(repo: Path, branch: str, check: bool) -> subprocess.CompletedProcess[by
         step=Step.PUSH,
         check=check,
         timeout=NETWORK_TIMEOUT,
+        ssh=ssh_command(repo, Step.PUSH),
     )
 
 

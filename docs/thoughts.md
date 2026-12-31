@@ -26,7 +26,7 @@ Run `init` again at any time. It gives the same tree.
 `init --dry-run` prints the actions and changes nothing.
 
 `sync` commits all changes, merges the remote branch, and pushes.
-It never asks for input.
+It never asks for input. It uses the ssh command that you set for git, with `-o BatchMode=yes` added.
 When both sides change a file, it keeps the remote file and writes your local version next to it as `<file>.<host>-<short sha>.conflict`.
 When one side deletes a file and the other side changes it, the changed file stays and no `.conflict` copy is made.
 When both sides delete a file, it stays deleted.
