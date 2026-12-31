@@ -10,12 +10,12 @@
     in
     {
       packages = forAll (pkgs: {
-        default = pkgs.python3Packages.buildPythonApplication {
+        default = pkgs.python314Packages.buildPythonApplication {
           pname = "rig";
           version = "0.4.0";
           pyproject = true;
           src = ./.;
-          build-system = [ pkgs.python3Packages.setuptools ];
+          build-system = [ pkgs.python314Packages.setuptools ];
           doCheck = false;
           meta = {
             description = "Start, drive and check a scratch copy of your app from the command line";
