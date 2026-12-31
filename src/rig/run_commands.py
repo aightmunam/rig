@@ -92,11 +92,7 @@ def check(ctx: Ctx) -> Result:
     if problems and not ctx.args.json:
         raise invalid(ctx.config, problems)
     data = {"repo": ctx.config.repo, "ok": not problems, "problems": problems}
-    return (
-        Result(1, data, "\n".join(problems))
-        if problems
-        else Result(0, data, f"ok {ctx.config.repo}")
-    )
+    return Result(1 if problems else 0, data, f"ok {ctx.config.repo}")
 
 
 def up_args(parser: argparse.ArgumentParser) -> None:
@@ -314,7 +310,6 @@ def launch(
 def run_dep(step: Step, ctx: dict[str, str]) -> tuple[int, Path, list[str], str]:
     argv, cwd = [expand(t, ctx) for t in step.cmd], expand(step.cwd, ctx)
     run_dir = Path(ctx["run"])
-    run_dir.mkdir(parents=True, exist_ok=True)
     log = run_dir / f"{step.name}.log"
     return run_step(step, argv, cwd, dict(os.environ), log), log, argv, cwd
 
@@ -376,7 +371,6 @@ def record_failure(lane: Lane, e: RigError | OSError) -> None:
 def start(cfg: Config, lane: Lane, state: RunState, plan: LaunchPlan, run: str) -> Result:
     start_compose(cfg, plan, state)
     run_dir = Path(plan.subs["run"])
-    run_dir.mkdir(parents=True, exist_ok=True)
     link_latest(Path(state.evidence), run)
     run_setup(plan, run_dir, state.lane)
     if plan.app is None or isinstance(state, ToolRun):

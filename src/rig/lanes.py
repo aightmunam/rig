@@ -131,12 +131,9 @@ def lane_states(repo: str) -> list[tuple[Lane, RunState]]:
 
 
 def readable_lane_states(repo: str) -> list[tuple[Lane, RunState]]:
-    found = []
-    for lane in repo_lanes(repo):
-        with contextlib.suppress(StateError):
-            if (state := read_state(lane)) is not None:
-                found.append((lane, state))
-    return found
+    return [
+        (lane, state) for lane in repo_lanes(repo) if (state := readable_state(lane)) is not None
+    ]
 
 
 def stateless_slot(lane: Lane) -> int | None:

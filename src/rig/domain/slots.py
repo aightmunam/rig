@@ -35,11 +35,11 @@ def lease_slot(leases: list[Lease], max_runs: int) -> tuple[int, Lease | None] |
     free = next((slot for slot in range(max_runs) if slot not in held), None)
     if free is not None:
         return free, None
-    dead = sorted(
+    dead = min(
         (lease for lease in leases if not lease.live and lease.slot < max_runs),
         key=lambda lease: lease.started,
     )
-    return (dead[0].slot, dead[0]) if dead else None
+    return dead.slot, dead
 
 
 def max_runs_reached(cfg: Config, leases: list[Lease]) -> RigError:

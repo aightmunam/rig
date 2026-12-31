@@ -17,7 +17,7 @@ from rig.lanes import Lane
 POETRY = "poetry"
 
 
-def venv_path(venv: str, tree: Path, deadline: float | None = None) -> Path:
+def venv_path(venv: str, tree: Path, deadline: float | None) -> Path:
     if venv != POETRY:
         return tree / venv
     try:
@@ -111,7 +111,7 @@ def compose_env(ports: dict[str, int]) -> dict[str, str]:
     return {**os.environ, **port_vars(ports)}
 
 
-def compose_argv(cfg: Config, what: str, slot: int = 0) -> list[str]:
+def compose_argv(cfg: Config, what: str, slot: int) -> list[str]:
     project, file = slot_project(cfg, slot), compose_path(cfg)
     if project is None or file is None:
         raise RigError(
