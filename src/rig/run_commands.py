@@ -132,7 +132,7 @@ def up(ctx: Ctx) -> Result:
 
 
 def down_leftover(cfg: Config, slot: int) -> None:
-    if cfg.compose_project is None:
+    if not cfg.compose_project:
         return
     compose, env = compose_argv(cfg, "up", slot), compose_env(slot_ports(cfg, slot))
     fix = f"check docker, then run {shlex.join(compose)} down"

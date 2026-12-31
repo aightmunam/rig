@@ -380,6 +380,14 @@ class RigTest(unittest.TestCase):
         self.assertTrue(r.stdout.startswith("ready mode=default"), r.stdout)
         self.assertIn("seeded", (self.state_file.parent / "seed.log").read_text())
 
+    def test_up_treats_an_empty_compose_project_as_no_compose(self):
+        tree = self.worker_checkout('compose = { project = "", file = "c.yml" }\n' + self.TOOL)
+        (self.tmp / "verify" / "demo" / "c.yml").write_text("services: {}\n", encoding="utf-8")
+        for name in ("up", "cleanup"):
+            with self.subTest(name=name):
+                r = run_rig(name, cwd=tree, env=self.env)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def tool_up(self) -> Path:
         tree = self.worker_checkout(self.TOOL)
         r = run_rig("up", cwd=tree, env=self.env)
@@ -1436,6 +1444,14 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         cfg = self.slot_config()
         self.assertEqual(slots_domain.slot_project(cfg, 0), "verify-demo")
         self.assertEqual(slots_domain.slot_project(cfg, 2), "verify-demo-2")
+
+    def test_slot_project_is_none_without_a_project(self):
+        base = self.slot_config()
+        for project in (None, ""):
+            cfg = dataclasses.replace(base, compose_project=project)
+            with self.subTest(project=project):
+                self.assertIsNone(slots_domain.slot_project(cfg, 0))
+                self.assertIsNone(slots_domain.slot_project(cfg, 1))
 
     def test_lease_slot_picks_lowest_free(self):
         Lease = slots_domain.Lease
