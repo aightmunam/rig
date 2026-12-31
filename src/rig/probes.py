@@ -6,14 +6,15 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from rig.config import AppShape, CmdProbe, Config, HostCmdProbe, LogProbe, Probe, UrlProbe, expand
 from rig.context import app_env, compose_argv, compose_env
 from rig.errors import RigError
 from rig.lanes import RunState
 from rig.process import port_owner, run_bounded, stop_reaping
-
 
 PROBE_TIMEOUT = 5
 HTTP_TIMEOUT = 30
@@ -44,7 +45,8 @@ def url_body(probe: UrlProbe, subs: dict[str, str], cfg: Config, deadline: float
     request = urllib.request.Request(expand(probe.url, subs), headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=PROBE_TIMEOUT) as response:
-            return response.read().decode("utf-8", "replace")
+            body: bytes = response.read()
+            return body.decode("utf-8", "replace")
     except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
         return f"<{e}>"
 
@@ -55,7 +57,7 @@ def cmd_body(probe: CmdProbe, subs: dict[str, str], cfg: Config, deadline: float
     # At least 1 s, so the last probe before the deadline still reports a real body.
     timeout = None if deadline is None else max(1.0, deadline - time.monotonic())
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=compose_env(state.ports)).stdout
+        return subprocess.run(argv, check=False, capture_output=True, text=True, timeout=timeout, env=compose_env(state.ports)).stdout
     except subprocess.TimeoutExpired:
         return f"<probe timed out after {timeout:.0f}s>"
 
@@ -83,7 +85,8 @@ def log_body(probe: LogProbe, subs: dict[str, str], cfg: Config, deadline: float
     return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else f"<no file {path}>"
 
 
-BODIES = {UrlProbe: url_body, CmdProbe: cmd_body, HostCmdProbe: host_cmd_body, LogProbe: log_body}
+Body = Callable[[Any, dict[str, str], Config, float | None, RunState, dict[str, str]], str]
+BODIES: dict[type[Probe], Body] = {UrlProbe: url_body, CmdProbe: cmd_body, HostCmdProbe: host_cmd_body, LogProbe: log_body}
 
 
 def probe_body(probe: Probe, subs: dict[str, str], cfg: Config, deadline: float | None,

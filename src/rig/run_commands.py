@@ -8,7 +8,7 @@ import shlex
 import subprocess
 import sys
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -43,15 +43,28 @@ from rig.lanes import (
     write_state,
 )
 from rig.probes import HTTP_TIMEOUT, PROBE_TIMEOUT, call_headers, failing_probes, not_ready
-from rig.process import APP_LOG_TAIL_LINES, APP_PID, LOG_TAIL_LINES, alive, exit_text, owns_port, port_owner, record_process, run_bounded, run_step, spawn, tail
+from rig.process import (
+    APP_LOG_TAIL_LINES,
+    APP_PID,
+    LOG_TAIL_LINES,
+    alive,
+    exit_text,
+    owns_port,
+    port_owner,
+    record_process,
+    run_bounded,
+    run_step,
+    spawn,
+    tail,
+)
 from rig.teardown import COMPOSE_TIMEOUT, evidence_kept, recover, tear_down, teardown_plan
 from rig.validate import check_config, deps_problems, invalid
 
 
 def check(ctx: Ctx) -> Result:
-    problems = check_config(ctx.config, ctx.checkout, ctx.paths)
-    if not problems and (problems := deps_problems(ctx.config, ctx.checkout, ctx.paths)) and not ctx.args.json:
-        sync = shlex.join(ctx.config.deps.sync.cmd)
+    problems, deps = check_config(ctx.config, ctx.checkout, ctx.paths), ctx.config.deps
+    if not problems and deps and (problems := deps_problems(ctx.config, ctx.checkout, ctx.paths)) and not ctx.args.json:
+        sync = shlex.join(deps.sync.cmd)
         raise RigError(f"dependencies of {ctx.config.repo} are not ready:\n  " + "\n  ".join(problems),
                        f"rig up (it runs deps.sync: {sync}), or run {sync} yourself")
     if problems and not ctx.args.json:
@@ -154,10 +167,13 @@ def starting_state(cfg: Config, checkout: Checkout, lane: Lane, lease: Lease, mo
         phase=Phase.STARTING, repo=cfg.repo, tree=str(checkout.tree), branch=checkout.branch, head=checkout.head,
         mode=mode, pid=None, ports=slot_ports(cfg, lease.slot), base=base, evidence=str(evidence),
         started=lease.started, rig_pid=os.getpid(), lane=lane.name, slot=lease.slot,
-        compose_project=slot_project(cfg, lease.slot) if cfg.compose_project else None,
-        compose_file=compose_path(cfg) if cfg.compose_project else None,
+        compose_project=slot_project(cfg, lease.slot),
+        compose_file=compose_path(cfg),
         shape=app_shape(cfg.modes[mode].app or cfg.app, cfg.ports),
     )
+
+
+ResolvedStep = tuple[Step, list[str], str]
 
 
 @dataclass(frozen=True)
@@ -166,8 +182,8 @@ class LaunchPlan:
     subs: dict[str, str]
     env: dict[str, str]
     compose_up: list[str] | None
-    setup: list[tuple[Step, list[str], str]]
-    app: tuple[Step, list[str], str] | None
+    setup: list[ResolvedStep]
+    app: ResolvedStep | None
 
     def lines(self) -> list[str]:
         return ([f"compose: {shlex.join(self.compose_up)}"] if self.compose_up else []) + [
@@ -182,7 +198,7 @@ def launch(cfg: Config, checkout: Checkout, lane: Lane, state: RunState, prepare
     subs = {**base, "mode": mode.name, "evidence": state.evidence}
     compose_up = [*compose_argv(cfg, "up", state.slot), "up", "-d", "--wait", "--wait-timeout", str(cfg.ready_timeout),
                   *cfg.compose_services] if cfg.compose_project else None
-    def resolved(s: Step) -> tuple[Step, list[str], str]:
+    def resolved(s: Step) -> ResolvedStep:
         return s, [expand(t, subs) for t in s.cmd], expand(s.cwd, subs)
 
     app = mode.app or cfg.app
@@ -249,14 +265,14 @@ def start(cfg: Config, lane: Lane, state: RunState, plan: LaunchPlan, run: str) 
     if plan.app is None:
         wait_probes(cfg, state, plan)
     else:
-        proc, state = spawn_app(plan, lane, state)
-        wait_ready(cfg, state, proc, plan)
+        proc, state = spawn_app(plan, plan.app, lane, state)
+        wait_ready(cfg, state, proc, plan, plan.app[0])
     state = mark_up(lane, state)
     data = {"pid": state.pid, "base": state.base, "mode": state.mode, "evidence": state.evidence}
     return Result(0, data, "ready " + fields_text(data, data))
 
 
-def fields_text(data: dict[str, object], keys: Iterable[str]) -> str:
+def fields_text(data: Mapping[str, object], keys: Iterable[str]) -> str:
     return " ".join(f"{k}={data[k]}" for k in keys if data[k] is not None)
 
 
@@ -287,8 +303,8 @@ def run_setup(plan: LaunchPlan, run_dir: Path) -> None:
                               "fix the step, then rig up", step.name, code, log)
 
 
-def spawn_app(plan: LaunchPlan, lane: Lane, state: RunState) -> tuple[subprocess.Popen, RunState]:
-    app, argv, cwd = plan.app
+def spawn_app(plan: LaunchPlan, resolved: ResolvedStep, lane: Lane, state: RunState) -> tuple[subprocess.Popen[bytes], RunState]:
+    app, argv, cwd = resolved
     run_dir = Path(plan.subs["run"])
     with (run_dir / "app.log").open("w") as out:
         proc = spawn(app, argv, cwd, plan.env, out)
@@ -319,8 +335,8 @@ def wait_probes(cfg: Config, state: RunState, plan: LaunchPlan) -> None:
         time.sleep(next(delays))
 
 
-def wait_ready(cfg: Config, state: RunState, proc: subprocess.Popen, plan: LaunchPlan) -> None:
-    app, app_log = plan.app[0], Path(plan.subs["run"]) / "app.log"
+def wait_ready(cfg: Config, state: RunState, proc: subprocess.Popen[bytes], plan: LaunchPlan, app: Step) -> None:
+    app_log = Path(plan.subs["run"]) / "app.log"
     deadline = time.monotonic() + cfg.ready_timeout
     headers = call_headers(cfg, plan.subs, deadline - time.monotonic())
     delays = ready_delays()
@@ -369,8 +385,8 @@ def doctor(ctx: Ctx) -> Result:
     port = state.ports.get("app")
     if state.shape is not AppShape.TOOL and (state.pid is None or not alive(state.pid)):
         raise RigError(f"app pid {state.pid} is not running", "read run/app.log, then rig cleanup and rig up")
-    if state.shape is AppShape.SERVER and not owns_port(state.pid, port):
-        raise RigError(f"port {port} is not owned by app pid {state.pid}:\n{port_owner(port)}", "rig cleanup, then rig up")
+    if state.shape is AppShape.SERVER and state.pid is not None and not owns_port(state.pid, app_port := state.ports["app"]):
+        raise RigError(f"port {app_port} is not owned by app pid {state.pid}:\n{port_owner(app_port)}", "rig cleanup, then rig up")
     if state.shape is AppShape.WORKER and not holds_app(lane, state):
         raise RigError(f"app pid {state.pid} is not the process rig started", "rig cleanup, then rig up")
     dctx = run_ctx(cfg, state)

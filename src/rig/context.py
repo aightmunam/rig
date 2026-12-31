@@ -11,7 +11,6 @@ from rig.config import Config, Mode, docker_bin, expand
 from rig.errors import ConfigError, RigError
 from rig.lanes import Lane, RunState, slot_ports, slot_project
 
-
 POETRY = "poetry"
 
 
@@ -19,7 +18,7 @@ def venv_path(venv: str, tree: Path, deadline: float | None = None) -> Path:
     if venv != POETRY:
         return tree / venv
     try:
-        r = subprocess.run([POETRY, "env", "info", "-p"], cwd=tree, capture_output=True, text=True,
+        r = subprocess.run([POETRY, "env", "info", "-p"], check=False, cwd=tree, capture_output=True, text=True,
                            timeout=None if deadline is None else deadline - time.monotonic())
     except FileNotFoundError as e:
         raise ConfigError("venv: poetry is not on PATH", "install poetry, or set venv to a path") from e
@@ -36,6 +35,7 @@ VENV_LATER = "{venv}"
 
 def placeholders(cfg: Config, checkout: Checkout, lane: Lane, deadline: float | None = None,
                  venv: bool = True, slot: int = 0) -> dict[str, str]:
+    project = slot_project(cfg, slot)
     ctx = {
         "tree": str(checkout.tree),
         "skill": str(cfg.skill_dir),
@@ -43,7 +43,7 @@ def placeholders(cfg: Config, checkout: Checkout, lane: Lane, deadline: float | 
         "evidence": str(lane.evidence_dir / "check"),
         "mode": cfg.default_mode,
         **{f"port.{k}": str(v) for k, v in slot_ports(cfg, slot).items()},
-        **({"compose.project": slot_project(cfg, slot)} if cfg.compose_project else {}),
+        **({"compose.project": project} if project else {}),
     }
     if cfg.venv is not None and not venv:
         ctx["venv"] = VENV_LATER
@@ -77,13 +77,14 @@ def compose_env(ports: dict[str, int]) -> dict[str, str]:
 
 
 def compose_argv(cfg: Config, what: str, slot: int = 0) -> list[str]:
-    if cfg.compose_project is None:
+    project, file = slot_project(cfg, slot), compose_path(cfg)
+    if project is None or file is None:
         raise RigError(f"{what} needs compose, and rig.toml has none", "add compose to rig.toml: compose = { project, file }")
-    return compose_cmd(slot_project(cfg, slot), compose_path(cfg))
+    return compose_cmd(project, file)
 
 
-def compose_path(cfg: Config) -> str:
-    return str(cfg.skill_dir / cfg.compose_file)
+def compose_path(cfg: Config) -> str | None:
+    return None if cfg.compose_file is None else str(cfg.skill_dir / cfg.compose_file)
 
 
 def compose_cmd(project: str, file: str) -> list[str]:

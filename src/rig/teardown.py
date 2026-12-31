@@ -12,7 +12,6 @@ from rig.errors import RigError
 from rig.lanes import Lane, Phase, RunState, holds_app, move, running_setup, stateless_slot
 from rig.process import APP_PID, PidRecord, alive, exit_text, is_recorded, leads_group, recorded_process, run_bounded, stop
 
-
 COMPOSE_TIMEOUT = 600
 
 
@@ -47,7 +46,8 @@ def teardown_plan(cfg: Config, lane: Lane, state: RunState | None) -> TeardownPl
     if state is not None and pid is None and record is not None and is_recorded(record):
         pid = record.pid
     reused = pid is not None and record is not None and record.pid == pid and alive(pid) and not is_recorded(record)
-    kill = pid is not None and alive(pid) and not reused and (state.phase is not Phase.UP or holds_app(lane, state))
+    kill = (state is not None and pid is not None and alive(pid) and not reused
+            and (state.phase is not Phase.UP or holds_app(lane, state)))
     slot = state.slot if state else stateless_slot(lane)
     if state and state.compose_project and state.compose_file:
         compose = compose_cmd(state.compose_project, state.compose_file)
@@ -70,7 +70,7 @@ def pid_line(pid: int | None, kill: bool, reused: bool, record: PidRecord | None
         return f"stop pid {pid}"
     if pid is None:
         return "no app pid"
-    if reused:
+    if reused and record is not None:
         return f"skip pid {pid}: another process has this pid now (rig started its app at {record.started})"
     if port is None:
         return f"skip pid {pid}: it is not running, or it is not the process rig started"

@@ -31,7 +31,6 @@ from rig.errors import RigError
 from rig.lanes import Lane
 from rig.run_commands import check, cleanup, doctor, info, info_args, up, up_args
 
-
 COMMANDS: dict[str, Command] = {
     c.name: c
     for c in (

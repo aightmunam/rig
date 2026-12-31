@@ -19,6 +19,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
@@ -73,7 +74,7 @@ def rig_env(env: dict[str, str]) -> dict[str, str]:
 
 
 def run_rig(*args, cwd, env) -> subprocess.CompletedProcess:
-    return subprocess.run([*rig_cmd(), *args], cwd=cwd, env=rig_env(env), capture_output=True, text=True)
+    return subprocess.run([*rig_cmd(), *args], check=False, cwd=cwd, env=rig_env(env), capture_output=True, text=True)
 
 
 def tracked_files() -> list[Path]:
@@ -271,12 +272,12 @@ class RigTest(unittest.TestCase):
     def test_ready_polls_start_fast_and_slow_down(self):
         self.worker_checkout()
         cfg = config.load_config(self.tmp / "verify" / "demo")
-        plan = mock.Mock(subs={"run": str(self.tmp)}, app=(mock.Mock(), [], ""))
+        plan = mock.Mock(subs={"run": str(self.tmp)})
         proc = mock.Mock(**{"poll.return_value": None})
         failing = [{"started": "no"}] * 6 + [{}]
         waits = {
             "wait_probes": lambda: run_commands.wait_probes(cfg, mock.Mock(), plan),
-            "wait_ready": lambda: run_commands.wait_ready(cfg, mock.Mock(shape=config.AppShape.TOOL), proc, plan),
+            "wait_ready": lambda: run_commands.wait_ready(cfg, mock.Mock(shape=config.AppShape.TOOL), proc, plan, mock.Mock()),
         }
         for name, wait in waits.items():
             with (self.subTest(name), mock.patch.object(run_commands, "not_ready", side_effect=failing),
@@ -519,7 +520,7 @@ class RigTest(unittest.TestCase):
         self.addCleanup(run_rig, "cleanup", cwd=tree, env=self.env)
         read_end, write_end = os.pipe()
         self.addCleanup(os.close, write_end)
-        r = subprocess.run([*rig_cmd(), "up"], cwd=tree, env=rig_env(self.env), stdin=read_end, capture_output=True, text=True)
+        r = subprocess.run([*rig_cmd(), "up"], check=False, cwd=tree, env=rig_env(self.env), stdin=read_end, capture_output=True, text=True)
         os.close(read_end)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
@@ -1094,7 +1095,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             '    return real(f, op)\n'
             'with mock.patch.object(fcntl, "flock", flock):\n'
             '    runpy.run_module("rig", run_name="__main__")\n')
-        r = subprocess.run([sys.executable, "-c", launcher, "cleanup", "--dry-run"], cwd=tree,
+        r = subprocess.run([sys.executable, "-c", launcher, "cleanup", "--dry-run"], check=False, cwd=tree,
                            env=self.env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("-p verify-demo-raced", r.stdout)
@@ -1202,7 +1203,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertFalse(self.state_file.exists())
 
     def test_bad_state_in_other_lane_names_its_cleanup(self):
-        lane_a, lane_b = self.two_lanes()
+        _, lane_b = self.two_lanes()
         bad = self.tmp / "cache" / "demo" / "lanes" / "lane-a" / "run" / "state.json"
         bad.parent.mkdir(parents=True)
         bad.write_text("{not json", encoding="utf-8")
@@ -1662,7 +1663,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             'import rig.run_commands\n'
             'with mock.patch.object(rig.run_commands, "PROBE_TIMEOUT", 1):\n'
             '    runpy.run_module("rig", run_name="__main__")\n')
-        r = subprocess.run([sys.executable, "-c", launcher, "doctor"], cwd=tree, env=self.env,
+        r = subprocess.run([sys.executable, "-c", launcher, "doctor"], check=False, cwd=tree, env=self.env,
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(r.stdout.startswith("doctor ok pid="), r.stdout)
@@ -1682,7 +1683,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             'with mock.patch.object(rig.teardown, "COMPOSE_TIMEOUT", 1), '
             'mock.patch.object(rig.run_commands, "COMPOSE_TIMEOUT", 1):\n'
             '    runpy.run_module("rig", run_name="__main__")\n')
-        return subprocess.run([sys.executable, "-c", launcher, *args], cwd=tree, env=env, capture_output=True, text=True)
+        return subprocess.run([sys.executable, "-c", launcher, *args], check=False, cwd=tree, env=env, capture_output=True, text=True)
 
     def test_up_bounds_a_hanging_compose_up(self):
         tree = self.run_checkout()
@@ -1724,7 +1725,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             '["python3", "{skill}/serve.py", "--bind", "127.0.0.1", "{port.app}"]', f'["sh", "-c", "python3 {SERVE} --bind 127.0.0.1 {{port.app}}; true"]'))
         r = run_rig("up", cwd=tree, env=self.env)
         state = json.loads(self.state_file.read_text())
-        self.addCleanup(lambda: subprocess.run(["kill", "--", f"-{state['pid']}"], capture_output=True))
+        self.addCleanup(lambda: subprocess.run(["kill", "--", f"-{state['pid']}"], check=False, capture_output=True))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(state["phase"], "UP")
         r = run_rig("doctor", cwd=tree, env=self.env)
@@ -1748,7 +1749,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             '["python3", "{skill}/serve.py", "--bind", "127.0.0.1", "{port.app}"]', f'["python3", "{launcher}", "{{port.app}}"]'))
         r = run_rig("up", cwd=tree, env=self.env)
         state = json.loads(self.state_file.read_text())
-        self.addCleanup(lambda: subprocess.run(["kill", "--", f"-{state['pid']}"], capture_output=True))
+        self.addCleanup(lambda: subprocess.run(["kill", "--", f"-{state['pid']}"], check=False, capture_output=True))
         daemon = int((self.state_file.parent / "app.log").read_text().split()[0])
         self.addCleanup(kill_quietly, daemon)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
@@ -1888,11 +1889,11 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
     def test_doctor_and_cleanup_refuse_run_of_other_clone(self):
         tree = self.run_checkout()
         other = self.write_other_clone_state()
-        for command in ("doctor", "cleanup", "logs"):
-            r = run_rig(command, cwd=tree, env=self.env)
-            self.assertEqual(r.returncode, 1, command + r.stdout + r.stderr)
-            self.assertIn(f"lane main of demo belongs to {other}", r.stderr, command)
-            self.assertIn(f"rig {command} --lane main", r.stderr, command)
+        for name in ("doctor", "cleanup", "logs"):
+            r = run_rig(name, cwd=tree, env=self.env)
+            self.assertEqual(r.returncode, 1, name + r.stdout + r.stderr)
+            self.assertIn(f"lane main of demo belongs to {other}", r.stderr, name)
+            self.assertIn(f"rig {name} --lane main", r.stderr, name)
         self.assertTrue(self.state_file.exists())
 
     def test_lane_flag_acts_on_run_of_other_clone(self):
@@ -2034,14 +2035,9 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             ctx = command.Ctx(checkout.Checkout(tree, "demo", "main", "abc1234"),
                               config.load_config(self.tmp / "verify" / "demo"),
                               argparse.Namespace(dry_run=False, json=False))
-            with mock.patch.object(os, "kill", side_effect=PermissionError):
-                raised = None
-                try:
-                    run_commands.cleanup(ctx)
-                except Exception as e:
-                    raised = e
-        self.assertIsInstance(raised, errors.RigError)
-        self.assertIn("99999", raised.msg)
+            with mock.patch.object(os, "kill", side_effect=PermissionError), self.assertRaises(errors.RigError) as raised:
+                run_commands.cleanup(ctx)
+        self.assertIn("99999", raised.exception.msg)
         self.assertIn("down -v --remove-orphans", self.docker_log.read_text())
         self.assertFalse(self.state_file.exists())
 
@@ -2394,10 +2390,10 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             evidence.mkdir(parents=True, exist_ok=True)
             proof = evidence / "proof.txt"
             proof.write_text("keep this evidence", encoding="utf-8")
-            for command in ("up", "cleanup"):
-                args = ("--run", "r1") if command == "up" else ()
-                r = run_rig(command, *args, *flags, cwd=tree, env=broken_env)
-                with self.subTest(command=command, flags=flags):
+            for name in ("up", "cleanup"):
+                args = ("--run", "r1") if name == "up" else ()
+                r = run_rig(name, *args, *flags, cwd=tree, env=broken_env)
+                with self.subTest(command=name, flags=flags):
                     self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                     self.assertEqual(r.stdout, "")
                     self.assertNotIn("Traceback", r.stderr)
@@ -2408,7 +2404,7 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
                         self.assertTrue(r.stderr.startswith("error:"), r.stderr)
                         error_text, fix = r.stderr.split("\nfix: ", 1)
                         error = {"error": error_text, "fix": fix}
-                    self.assertIn(command, error["error"])
+                    self.assertIn(name, error["error"])
                     self.assertIn(missing, error["error"])
                     self.assertIn("RIG_DOCKER", error["fix"])
                     self.assertIn("rig cleanup", error["fix"])
@@ -2545,7 +2541,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 """
-    RECORDING_APP = {
+    RECORDING_APP: ClassVar[dict[str, str]] = {
         '["python3", "{skill}/serve.py", "--bind", "127.0.0.1", "{port.app}"]': '["python3", "{skill}/app.py", "{port.app}", "{evidence}"]',
     }
 
@@ -2560,7 +2556,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
         (skill / "app.py").write_text(self.APP_PY, encoding="utf-8")
         return tree
 
-    MACOS_ENV = {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
+    MACOS_ENV = frozenset({"LC_CTYPE", "__CF_USER_TEXT_ENCODING"})
 
     def test_app_env_is_clean(self):
         tree = self.recording_checkout('env = { PORT = "{port.app}", DEMO_FLAG = "1" }\n')
@@ -2982,7 +2978,7 @@ settle_timeout = 1
                     start = time.monotonic()
                     r = subprocess.run(
                         [sys.executable, '-c', launcher, 'wait-settle', '--timeout', '2', *flags],
-                        cwd=tree, env=env, capture_output=True, text=True)
+                        check=False, cwd=tree, env=env, capture_output=True, text=True)
                     self.assertLess(time.monotonic() - start, 1.5, r.stdout + r.stderr)
                     if not blocked:
                         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -3056,7 +3052,7 @@ settle_timeout = 1
                         '    runpy.run_module("rig", run_name="__main__")\n')
                     r = subprocess.run(
                         [sys.executable, '-c', launcher, 'wait-settle', '--timeout', '0.75', *flags],
-                        cwd=tree, env=self.env, capture_output=True, text=True)
+                        check=False, cwd=tree, env=self.env, capture_output=True, text=True)
                     self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                     self.assertEqual(r.stdout, '')
                     self.assertNotIn('Traceback', r.stderr)
@@ -3125,13 +3121,13 @@ settle_timeout = 1
     def test_stream_limits_handle_boundary_values(self):
         tree = self.queue_checkout()
         (self.state_file.parent / 'app.log').write_text('one\ntwo\n')
-        for command, option, value in (('wait-settle', '--timeout', '-1'),
-                                        ('wait-settle', '--timeout', 'nan'),
-                                        ('wait-settle', '--timeout', 'inf'),
-                                        ('logs', '--lines', '-1')):
+        for name, option, value in (('wait-settle', '--timeout', '-1'),
+                                    ('wait-settle', '--timeout', 'nan'),
+                                    ('wait-settle', '--timeout', 'inf'),
+                                    ('logs', '--lines', '-1')):
             for flags in ((), ('--json',)):
-                with self.subTest(command=command, value=value, flags=flags):
-                    r = run_rig(command, option, value, *flags, cwd=tree, env=self.env)
+                with self.subTest(command=name, value=value, flags=flags):
+                    r = run_rig(name, option, value, *flags, cwd=tree, env=self.env)
                     self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                     self.assertNotIn('Traceback', r.stderr)
                     if flags:

@@ -15,11 +15,12 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Mapping
+from typing import IO
 
 
 @dataclass(frozen=True)
@@ -234,12 +235,12 @@ def read_state(s: Settings) -> SyncState | None:
 
 
 def now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def git(repo: Path, *args: str, step: Step, check: bool = True, timeout: float | None = None) -> subprocess.CompletedProcess:
+def git(repo: Path, *args: str, step: Step, check: bool = True, timeout: float | None = None) -> subprocess.CompletedProcess[bytes]:
     try:
-        r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
+        r = subprocess.run(["git", "-C", str(repo), *args], check=False, capture_output=True,
                            env={**os.environ, **GIT_ENV}, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise SyncFailed(step, f"git {' '.join(args)} timed out after {timeout} s") from None
@@ -250,11 +251,11 @@ def git(repo: Path, *args: str, step: Step, check: bool = True, timeout: float |
     return r
 
 
-def stderr_tail(r: subprocess.CompletedProcess) -> str:
+def stderr_tail(r: subprocess.CompletedProcess[bytes]) -> str:
     return "\n".join(r.stderr.decode(errors="replace").splitlines()[-20:])
 
 
-def out(r: subprocess.CompletedProcess) -> str:
+def out(r: subprocess.CompletedProcess[bytes]) -> str:
     return r.stdout.decode().strip()
 
 
@@ -312,12 +313,12 @@ def fetch(repo: Path) -> None:
     git(repo, "fetch", "-q", "origin", step=Step.FETCH, timeout=NETWORK_TIMEOUT)
 
 
-def push(repo: Path, branch: str, check: bool) -> subprocess.CompletedProcess:
+def push(repo: Path, branch: str, check: bool) -> subprocess.CompletedProcess[bytes]:
     return git(repo, "push", "-q", "origin", f"HEAD:{branch}", step=Step.PUSH,
                check=check, timeout=NETWORK_TIMEOUT)
 
 
-def acquire(lock, wait: float) -> bool:
+def acquire(lock: IO[str], wait: float) -> bool:
     deadline = time.monotonic() + wait
     while True:
         try:
@@ -344,7 +345,8 @@ def sync(s: Settings, message: str | None) -> SyncState:
             append_log(s, state)
             return state
         prev = read_state(s)
-        committed, conflicts = False, []
+        committed = False
+        conflicts: list[str] = []
         try:
             clear_stale_index_lock(s.repo)
             recover_interrupted(s, conflicts)
@@ -473,7 +475,7 @@ def alert_text(state: SyncState) -> str:
 
 def notify(s: Settings, text: str) -> bool:
     try:
-        return subprocess.run([*s.notify, text], capture_output=True, timeout=NOTIFY_TIMEOUT).returncode == 0
+        return subprocess.run([*s.notify, text], check=False, capture_output=True, timeout=NOTIFY_TIMEOUT).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -495,7 +497,7 @@ class GitError(Exception):
 
 def git_out(cwd: Path, *args: str) -> str:
     try:
-        r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+        r = subprocess.run(["git", "-C", str(cwd), *args], check=False, capture_output=True, text=True)
     except OSError as e:
         raise GitError(str(e)) from None
     if r.returncode:

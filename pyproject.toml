@@ -18,6 +18,9 @@ classifiers = [
 ]
 dependencies = []
 
+[dependency-groups]
+dev = ["mypy==2.5.0", "ruff==0.17.8"]
+
 [project.urls]
 Homepage = "https://github.com/aightmunam/rig"
 Issues = "https://github.com/aightmunam/rig/issues"
@@ -27,3 +30,11 @@ rig = "rig:cli"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.ruff]
+line-length = 140
+
+[tool.mypy]
+strict = true
+python_version = "3.14"
+files = ["src"]

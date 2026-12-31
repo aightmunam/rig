@@ -9,14 +9,16 @@ import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import IO
 
 from rig.config import Step
 from rig.errors import RigError
 
 
-def run_bounded(argv: list[str], what: str, timeout: float, fix: str, **kwargs) -> subprocess.CompletedProcess[str]:
+def run_bounded(argv: list[str], what: str, timeout: float, fix: str,
+                env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, **kwargs)
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env, check=False)
     except subprocess.TimeoutExpired:
         raise RigError(f"{what} timed out after {round(timeout, 1):g} s", fix) from None
 
@@ -30,15 +32,16 @@ def exit_text(what: str, r: subprocess.CompletedProcess[str]) -> str:
     return f"{what} exited {r.returncode}:\n{(r.stdout + r.stderr)[-OUTPUT_TAIL:]}"
 
 
-def run_checked(argv: list[str], what: str, fix: str, **kw) -> subprocess.CompletedProcess[str]:
-    r = subprocess.run(argv, capture_output=True, text=True, **kw)
+def run_checked(argv: list[str], what: str, fix: str, cwd: str | None = None,
+                env: dict[str, str] | None = None, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+    r = subprocess.run(argv, capture_output=True, text=True, cwd=cwd, env=env, timeout=timeout, check=False)
     if r.returncode != 0:
         raise RigError(exit_text(what, r), fix)
     return r
 
 
 def port_owner(port: int) -> str | None:
-    r = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True)
+    r = subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"], check=False, capture_output=True, text=True)
     table = r.stdout.strip()
     if not table:
         return None
@@ -47,7 +50,7 @@ def port_owner(port: int) -> str | None:
 
 
 def process_cwd(pid: str) -> str:
-    r = subprocess.run(["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"], capture_output=True, text=True)
+    r = subprocess.run(["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"], check=False, capture_output=True, text=True)
     return next((line[1:] for line in r.stdout.splitlines() if line.startswith("n")), "an unknown directory")
 
 
@@ -57,7 +60,7 @@ def owns_port(pid: int, port: int) -> bool:
     rig starts each app in a new session, so the app pid leads its group. A wrapper such as npm run,
     cargo run or go run starts the server as a child in that group.
     """
-    r = subprocess.run(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True, text=True)
+    r = subprocess.run(["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"], check=False, capture_output=True, text=True)
     return any(int(listener) == pid or group_of(int(listener)) == pid for listener in r.stdout.split())
 
 
@@ -103,20 +106,21 @@ def stop_group(pid: int) -> None:
         stop(pid, group=True)
 
 
-def stop_reaping(proc: subprocess.Popen) -> str:
+def stop_reaping(proc: subprocess.Popen[str]) -> str:
     stopper = threading.Thread(target=stop_group, args=(proc.pid,))
     stopper.start()
     proc.wait()
     stopper.join()
     try:
-        output, _ = proc.communicate(timeout=DRAIN_WAIT)
+        output: str = proc.communicate(timeout=DRAIN_WAIT)[0]
     except subprocess.TimeoutExpired:
-        proc.stdout.close()
+        if proc.stdout is not None:
+            proc.stdout.close()
         return HELD_OPEN
     return output
 
 
-def wait_group(proc: subprocess.Popen, timeout: float) -> tuple[str, bool]:
+def wait_group(proc: subprocess.Popen[str], timeout: float) -> tuple[str, bool]:
     """Wait for the leader of a new-session proc, then stop the rest of its group.
 
     Return the output and whether the timeout expired. A background child that
@@ -158,7 +162,7 @@ def tail(path: Path, n: int) -> str:
     return "\n".join(lines[-n:])
 
 
-def spawn(step: Step, argv: list[str], cwd: str, env: dict[str, str], out) -> subprocess.Popen:
+def spawn(step: Step, argv: list[str], cwd: str, env: dict[str, str], out: IO[str]) -> subprocess.Popen[bytes]:
     try:
         return subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                 stderr=subprocess.STDOUT, start_new_session=True)
@@ -172,7 +176,7 @@ APP_PID = "app.pid"
 
 def process_started(pid: int) -> str | None:
     """The start time of pid, as ps prints it, or None. With the pid it names one process, also after pid reuse."""
-    r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+    r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], check=False, capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
     return " ".join(r.stdout.split()) or None if r.returncode == 0 else None
 
 

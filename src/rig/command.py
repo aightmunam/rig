@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Callable
+from typing import Any
 
-from rig.checkout import Checkout, MAIN_LANE
+from rig.checkout import MAIN_LANE, Checkout
 from rig.config import Config
 from rig.errors import RigError, StateError
 from rig.lanes import Failure, Lane, Phase, RunState, is_live, read_state, readable_lane_states, stateless_slot
@@ -16,7 +17,7 @@ from rig.lanes import Failure, Lane, Phase, RunState, is_live, read_state, reada
 @dataclass
 class Result:
     code: int
-    data: dict | list
+    data: dict[str, Any] | list[Any]
     text: str
 
 
