@@ -122,6 +122,14 @@ def session_lines(path: Path):
                 yield found
 
 
+def joined_parts(content: list) -> str | None:
+    """The text of the parts of a message. A message with a tool result has none."""
+    if any(not isinstance(part, dict) or part.get("type") == "tool_result" for part in content):
+        return None
+    texts = [part.get("text") for part in content if part.get("type") == "text"]
+    return "\n".join(texts) if strings(texts) else None
+
+
 def typed_text(line: dict) -> str:
     """The prompt that the user typed on a line, else an empty string.
 
@@ -138,10 +146,7 @@ def typed_text(line: dict) -> str:
     message = line.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     if isinstance(content, list):
-        if any(not isinstance(part, dict) or part.get("type") == "tool_result" for part in content):
-            return ""
-        texts = [part.get("text") for part in content if part.get("type") == "text"]
-        content = "\n".join(texts) if strings(texts) else None
+        content = joined_parts(content)
     text = content.strip() if isinstance(content, str) else ""
     return "" if text.startswith(AGENT_MESSAGE) or SLASH_COMMAND.match(text) else text
 
