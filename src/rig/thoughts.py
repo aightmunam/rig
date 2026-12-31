@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
@@ -75,13 +75,6 @@ def settings_from_env(env: Mapping[str, str]) -> Settings:
         if env.get("RIG_THOUGHTS_NOTIFY")
         else list(OSASCRIPT_NOTIFY),
     )
-
-
-LINKS: dict[str, Callable[[Settings, str], Path]] = {
-    "shared": lambda s, repo: s.repo / "repos" / repo / "shared",
-    "global": lambda s, repo: s.repo / "global",
-    "<user>": lambda s, repo: s.repo / "repos" / repo / s.user,
-}
 
 
 class Step(Enum):
@@ -224,7 +217,8 @@ def should_alert(prev: SyncState | None, new: SyncState) -> bool:
 
 
 def link_targets(s: Settings, repo: str) -> dict[str, Path]:
-    return {s.user if name == "<user>" else name: target(s, repo) for name, target in LINKS.items()}
+    notes = s.repo / "repos" / repo
+    return {"shared": notes / "shared", "global": s.repo / "global", s.user: notes / s.user}
 
 
 NETWORK_TIMEOUT = 120
