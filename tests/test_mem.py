@@ -1019,10 +1019,10 @@ class IndexLineTest(MemCase):
         self.assertEqual((r.returncode, r.stdout), (2, lost("elm.md")), r.stderr)
 
 
-def telling(numbers, index="MEMORY.md"):
+def telling(numbers, index="~/memory/shared/projects/app/MEMORY.md"):
     word, it = ("lines", "them") if "," in numbers else ("line", "it")
     return (
-        f"~/memory/shared/projects/app/{index}: {word} {numbers} can still tell about a note "
+        f"{index}: {word} {numbers} can still tell about a note "
         f"that went to the private side. Correct {it}\n"
     )
 
@@ -1112,7 +1112,7 @@ class TellingLineTest(MemCase):
             "moved to private\n"
             "if a sync pushed the note, it stays in the git history of the remote\n"
             + telling("1")
-            + telling("2", "other/MEMORY.md"),
+            + telling("2", "~/memory/shared/projects/app/other/MEMORY.md"),
         )
 
     def test_a_folder_that_sees_private_notes_changes_a_private_index(self):

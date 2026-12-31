@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.test_mem import FOLDERS, MemCase
+from tests.test_mem import FOLDERS, MemCase, lost, telling
 from tests.test_mem_hooks import HookCase
 from tests.test_thoughts import git
 
@@ -367,6 +367,9 @@ class LinkTest(LinkTools, MemCase):
         self.assertFalse((self.moved("Developer-app") / "n.md").exists())
 
 
+INDEX = "~/memory/shared/projects/Developer-app/MEMORY.md"
+
+
 class JoinedLineTest(LinkTools, MemCase):
     """link moves a private note that shares an index line with other notes."""
 
@@ -392,12 +395,6 @@ class JoinedLineTest(LinkTools, MemCase):
             self.assertNotIn(word, text)
         return text, r.stdout
 
-    def lost(self, names):
-        return (
-            f"~/memory/shared/projects/Developer-app/MEMORY.md: removed a line that "
-            f"also linked {names}. Add a line for each of them again\n"
-        )
-
     def test_a_new_project_keeps_the_other_notes_of_a_line(self):
         self.memory("hidden.md", "h\n")
         self.index("- Trees: [s](secret.md) hush; [h](hidden.md) mum; [elm](elm.md)\n")
@@ -413,7 +410,7 @@ class JoinedLineTest(LinkTools, MemCase):
     def test_an_unclear_line_names_no_private_note(self):
         self.memory("hidden.md", "h\n")
         self.index("- [s](secret.md) hush, [h](hidden.md) mum; [elm](elm.md)\n")
-        self.assertEqual(self.linked(), ("", self.lost("elm.md")))
+        self.assertEqual(self.linked(), ("", lost("elm.md", INDEX)))
 
     def test_a_part_that_names_another_private_note_is_unclear(self):
         names = ("secret.md", "hidden.md", "hidden note.md")
@@ -432,7 +429,7 @@ class JoinedLineTest(LinkTools, MemCase):
                 for name in (*names, "elm.md"):
                     self.memory(name, "x\n")
                 self.index(f"- [s](secret.md) hush; {part}\n")
-                self.assertEqual(self.linked(), ("", self.lost("elm.md")))
+                self.assertEqual(self.linked(), ("", lost("elm.md", INDEX)))
 
     def test_no_form_of_a_link_to_another_private_note_is_named(self):
         self.memory("hidden.md", "h\n")
@@ -447,7 +444,7 @@ class JoinedLineTest(LinkTools, MemCase):
         self.index(
             "".join(f"- [s](secret.md) hush, [h]({form}) mum, [elm](elm.md)\n" for form in forms)
         )
-        self.assertEqual(self.linked(), ("", self.lost("elm.md")))
+        self.assertEqual(self.linked(), ("", lost("elm.md", INDEX)))
 
     def test_a_part_that_links_another_file_that_goes_private_is_unclear(self):
         self.folder_list(FOLDERS + f"private {self.folder()}/sub\n")
@@ -458,7 +455,7 @@ class JoinedLineTest(LinkTools, MemCase):
             "- [s](sub/secret.md) hush; [d](sub/readme.md) mum; [elm](elm.md)\n"
             "- [s](sub/secret.md) hush; [elm](elm.md) by [t](sub/table.csv)\n"
         )
-        self.assertEqual(self.linked(), ("", self.lost("elm.md")))
+        self.assertEqual(self.linked(), ("", lost("elm.md", INDEX)))
 
     def test_an_index_that_is_not_shared_is_not_named(self):
         listed = (self.home / "memory/private/folders.txt").read_text()
@@ -536,7 +533,7 @@ class JoinedLineTest(LinkTools, MemCase):
         )
         out = self.run_link("link").stdout
         self.assertEqual(
-            (shared.read_text(), out), ("", self.lost("elm.md").replace("/MEMORY", "/sub/MEMORY"))
+            (shared.read_text(), out), ("", lost("elm.md", INDEX.replace("/MEMORY", "/sub/MEMORY")))
         )
         self.assertEqual(
             (self.moved("Developer-app", "private") / "sub/MEMORY.md").read_text(), text
@@ -545,19 +542,12 @@ class JoinedLineTest(LinkTools, MemCase):
     def test_two_copies_that_lose_one_note_name_the_index_once(self):
         self.target("- [s](secret.md) hush, [elm](elm.md)\n")
         self.index("- [s](secret.md) hush and [elm](elm.md)\n")
-        self.assertEqual(self.linked(), ("", self.lost("elm.md")))
+        self.assertEqual(self.linked(), ("", lost("elm.md", INDEX)))
 
     def test_a_note_that_the_joined_index_links_is_not_named(self):
         self.target("- [s](secret.md) hush, [elm](elm.md)\n")
         self.index("- [elm](elm.md)\n")
         self.assertEqual(self.linked(), ("- [elm](elm.md)\n", ""))
-
-    def telling(self, numbers):
-        word, it = ("lines", "them") if "," in numbers else ("line", "it")
-        return (
-            f"~/memory/shared/projects/Developer-app/MEMORY.md: {word} {numbers} can still tell "
-            f"about a note that went to the private side. Correct {it}\n"
-        )
 
     def test_the_lines_that_can_still_tell_are_named_after_the_other_messages(self):
         self.memory("secret.md", "---\nname: tall tree\n---\ns\n")
@@ -566,13 +556,13 @@ class JoinedLineTest(LinkTools, MemCase):
             "- [s](secret.md), [elm](elm.md)\n"
         )
         r = self.run_link("link")
-        self.assertEqual(r.stdout, self.lost("elm.md") + self.telling("1, 2"))
+        self.assertEqual(r.stdout, lost("elm.md", INDEX) + telling("1, 2", INDEX))
 
     def test_the_numbers_are_those_of_the_joined_index(self):
         self.target("- [a](a.md)\n- [b](b.md)\n")
         self.index("- [s](secret.md)\n  more of it\n- `secret.md`\n")
         r = self.run_link("link")
-        self.assertEqual(r.stdout, self.telling("3, 4"))
+        self.assertEqual(r.stdout, telling("3, 4", INDEX))
 
     def test_dry_run_names_no_line(self):
         self.index("- [[secret]]\n")
@@ -591,7 +581,7 @@ class JoinedLineTest(LinkTools, MemCase):
         private.chmod(0o500)
         self.addCleanup(private.chmod, 0o700)
         r = self.run_link("link", code=2)
-        self.assertEqual(r.stdout, self.lost("elm.md"))
+        self.assertEqual(r.stdout, lost("elm.md", INDEX))
 
 
 class ClaudeNameTest(LinkTools, MemCase):
