@@ -214,7 +214,7 @@ SETUP_PID = "setup.pid"
 APP_PID = "app.pid"
 
 
-def process_started(pid: int) -> str | None:
+def process_started(pid: int, timezone: str | None = "UTC") -> str | None:
     """The start time of pid, as ps prints it, or None.
 
     With the pid it names one process, also after pid reuse.
@@ -224,7 +224,7 @@ def process_started(pid: int) -> str | None:
         check=False,
         capture_output=True,
         text=True,
-        env={**os.environ, "LC_ALL": "C"},
+        env={**os.environ, "LC_ALL": "C", **({"TZ": timezone} if timezone else {})},
     )
     return " ".join(r.stdout.split()) or None if r.returncode == 0 else None
 
@@ -260,7 +260,11 @@ def is_recorded(record: PidRecord) -> bool:
 
     A later process with the same pid gives False.
     """
-    return record.started is None or process_started(record.pid) == " ".join(record.started.split())
+    if record.started is None:
+        return True
+    started = " ".join(record.started.split())
+    # rig 0.4 recorded the start time in the local timezone.
+    return started in (process_started(record.pid), process_started(record.pid, timezone=None))
 
 
 def run_step(step: Step, argv: list[str], cwd: str, env: dict[str, str], log: Path) -> int:

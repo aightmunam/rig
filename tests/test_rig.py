@@ -285,6 +285,30 @@ class RigTest(unittest.TestCase):
         self.assertIn(f"skip pid {pid}: another process has this pid now", r.stdout)
         self.assertTrue(process.alive(pid))
 
+    def test_process_start_time_does_not_change_with_the_timezone(self):
+        app = subprocess.Popen(["sleep", "300"], start_new_session=True)
+        self.addCleanup(app.wait)
+        self.addCleanup(app.kill)
+        record_path = self.tmp / "app.pid"
+        with mock.patch.dict(os.environ, TZ="Asia/Tokyo"):
+            process.record_process(record_path, app.pid, "app")
+        record = process.recorded_process(record_path)
+        with mock.patch.dict(os.environ, TZ="America/New_York"):
+            self.assertTrue(process.is_recorded(record))
+
+    def test_start_time_that_rig_0_4_recorded_in_local_time_still_matches(self):
+        app = subprocess.Popen(["sleep", "300"], start_new_session=True)
+        self.addCleanup(app.wait)
+        self.addCleanup(app.kill)
+        with mock.patch.dict(os.environ, TZ="Asia/Tokyo", LC_ALL="C"):
+            local = subprocess.run(
+                ["ps", "-o", "lstart=", "-p", str(app.pid)],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            self.assertTrue(process.is_recorded(process.PidRecord(app.pid, "app", local)))
+
     def test_worker_exit_after_ready_fails_up(self):
         tree = self.worker_checkout(
             self.WORKER.replace(
