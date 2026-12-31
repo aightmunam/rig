@@ -1,4 +1,5 @@
 """Which session folder sees which notes."""
+
 from __future__ import annotations
 
 import os

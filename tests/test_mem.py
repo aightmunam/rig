@@ -1,4 +1,5 @@
 """Tests for rig mem. Each test runs on a temporary home."""
+
 import importlib
 import os
 import re
@@ -64,8 +65,14 @@ class MemCase(unittest.TestCase):
         else:
             cmd = [sys.executable, "-m", "rig"]
             env["PYTHONPATH"] = str(ROOT / "src")
-        return subprocess.run([*cmd, "mem", *args], cwd=cwd or self.cwd, env=env, capture_output=True, text=True,
-                              preexec_fn=before)
+        return subprocess.run(
+            [*cmd, "mem", *args],
+            cwd=cwd or self.cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            preexec_fn=before,
+        )
 
 
 class MovedTest(MemCase):
@@ -76,9 +83,13 @@ class MovedTest(MemCase):
         return self.mem("check")
 
     def page_map(self, *rows):
-        self.write("thoughts/global/me/page-map.md", "".join(
-            f"| T | https://x.net/wiki/spaces/A/pages/{page} | {checked} | none |\n"
-            for page, checked in rows))
+        self.write(
+            "thoughts/global/me/page-map.md",
+            "".join(
+                f"| T | https://x.net/wiki/spaces/A/pages/{page} | {checked} | none |\n"
+                for page, checked in rows
+            ),
+        )
 
     def fake_atl(self, body):
         self.write(".agents/bin/atl", "#!/bin/sh\n" + body).chmod(0o755)
@@ -88,7 +99,9 @@ class MovedTest(MemCase):
         self.memory("other.md", "Invoices need a tax number.")
         r = self.search("dashboard reload")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(f"~/.claude/projects/{self.project('Developer-app')}/memory/reload.md", r.stdout)
+        self.assertIn(
+            f"~/.claude/projects/{self.project('Developer-app')}/memory/reload.md", r.stdout
+        )
         self.assertNotIn("other.md", r.stdout)
 
     def test_memories_and_thoughts_are_separate_lists(self):
@@ -104,7 +117,7 @@ class MovedTest(MemCase):
 
     def test_query_with_punctuation_is_plain_words(self):
         self.memory("ticket.md", "PLAN-999 needs a backfill.")
-        r = self.search("PLAN-999: \"backfill")
+        r = self.search('PLAN-999: "backfill')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("memory/ticket.md", r.stdout)
 
@@ -186,8 +199,10 @@ class MovedTest(MemCase):
     def test_check_without_atl_could_not_read_the_page(self):
         self.page_map(("11", "2026-05-01"))
         r = self.check()
-        self.assertEqual((r.returncode, r.stdout, r.stderr),
-                         (2, "https://x.net/wiki/spaces/A/pages/11: could not be read\n", ""))
+        self.assertEqual(
+            (r.returncode, r.stdout, r.stderr),
+            (2, "https://x.net/wiki/spaces/A/pages/11: could not be read\n", ""),
+        )
 
 
 class ScopeTest(MemCase):
@@ -211,28 +226,52 @@ class ScopeTest(MemCase):
         link = self.home / ".claude/projects" / self.project("Developer/y") / "memory"
         link.parent.mkdir(parents=True)
         link.symlink_to(self.home / "memory/shared/projects/y")
-        self.assertEqual(self.scopes(), {
-            "app.md": "shared", "dot.md": "shared", "scratch.md": "private", "shared.md": "shared",
-            "private.md": "private", "page.md": "private", "linked.md": "shared",
-        })
+        self.assertEqual(
+            self.scopes(),
+            {
+                "app.md": "shared",
+                "dot.md": "shared",
+                "scratch.md": "private",
+                "shared.md": "shared",
+                "private.md": "private",
+                "page.md": "private",
+                "linked.md": "shared",
+            },
+        )
         (self.home / "memory/private/folders.txt").unlink()
-        self.assertEqual(self.scopes(), {
-            "app.md": "private", "dot.md": "private", "scratch.md": "private", "shared.md": "shared",
-            "private.md": "private", "page.md": "private", "linked.md": "shared",
-        })
+        self.assertEqual(
+            self.scopes(),
+            {
+                "app.md": "private",
+                "dot.md": "private",
+                "scratch.md": "private",
+                "shared.md": "shared",
+                "private.md": "private",
+                "page.md": "private",
+                "linked.md": "shared",
+            },
+        )
 
     def test_a_note_has_its_repo_and_edit_date(self):
         from rig.mem.access import read_folders
         from rig.mem.notes import load_notes
 
         noon = 1777636800
-        for path in (self.memory("claude.md", "Fact."), self.write("memory/shared/projects/Developer-app/own.md", "Fact.")):
+        for path in (
+            self.memory("claude.md", "Fact."),
+            self.write("memory/shared/projects/Developer-app/own.md", "Fact."),
+        ):
             os.utime(path, (noon, noon))
         self.write("memory/shared/projects/Developer-app/README.md", "Readme.")
         (self.home / "memory/shared/gone.md").symlink_to(self.home / "nothing.md")
         notes = load_notes(self.home, read_folders(self.home))
-        self.assertEqual(sorted((n.path.name, n.repo, n.edited) for n in notes),
-                         [("claude.md", "Developer-app", "2026-05-01"), ("own.md", "Developer-app", "2026-05-01")])
+        self.assertEqual(
+            sorted((n.path.name, n.repo, n.edited) for n in notes),
+            [
+                ("claude.md", "Developer-app", "2026-05-01"),
+                ("own.md", "Developer-app", "2026-05-01"),
+            ],
+        )
 
     def test_access_table(self):
         from rig.mem.access import ACCESS, folder_of, read_folders
@@ -253,13 +292,20 @@ class ScopeTest(MemCase):
             Path("/tmp"): "WORK",
         }
         folders = read_folders(self.home)
-        self.assertEqual({cwd: folder_of(cwd, self.home, folders).name for cwd in expected}, expected)
         self.assertEqual(
-            {kind.name: ([s.value for s in a.recall], [s.value for s in a.search], a.guard)
-             for kind, a in ACCESS.items()},
-            {"PRIVATE": (["shared", "private"], ["shared", "private"], False),
-             "SCRATCH": (["shared"], ["shared", "private"], False),
-             "WORK": (["shared"], ["shared"], True)})
+            {cwd: folder_of(cwd, self.home, folders).name for cwd in expected}, expected
+        )
+        self.assertEqual(
+            {
+                kind.name: ([s.value for s in a.recall], [s.value for s in a.search], a.guard)
+                for kind, a in ACCESS.items()
+            },
+            {
+                "PRIVATE": (["shared", "private"], ["shared", "private"], False),
+                "SCRATCH": (["shared"], ["shared", "private"], False),
+                "WORK": (["shared"], ["shared"], True),
+            },
+        )
 
 
 class SearchTest(MemCase):
@@ -293,8 +339,10 @@ class SearchTest(MemCase):
     def test_excluded_folder_is_never_read(self):
         self.memory("old.md", "A zebra fact.", "Developer/dead")
         self.write("thoughts/repos/dead/page.md", "A zebra plan.")
-        self.folder_list(FOLDERS + f"exclude ~/.claude/projects/{self.project('Developer/dead')}\n"
-                         "exclude ~/thoughts/repos/dead\n")
+        self.folder_list(
+            FOLDERS + f"exclude ~/.claude/projects/{self.project('Developer/dead')}\n"
+            "exclude ~/thoughts/repos/dead\n"
+        )
         for cwd in (self.home, self.home / ".t3/scratch/x", self.cwd):
             with self.subTest(cwd=cwd):
                 r = self.mem("search", "zebra", cwd=cwd)
@@ -304,12 +352,16 @@ class SearchTest(MemCase):
         text = self.write("journal/doc.md", "A zebra fact.")
         self.link(f".claude/projects/{self.project('Developer/dead')}/memory/note.md", text)
         self.link("thoughts/repos/dead/page.md", text)
-        self.folder_list(FOLDERS + f"exclude ~/.claude/projects/{self.project('Developer/dead')}\n"
-                         "exclude ~/thoughts/repos/dead\n")
+        self.folder_list(
+            FOLDERS + f"exclude ~/.claude/projects/{self.project('Developer/dead')}\n"
+            "exclude ~/thoughts/repos/dead\n"
+        )
         for cwd in (self.home, self.home / ".t3/scratch/x", self.cwd):
             with self.subTest(cwd=cwd):
                 r = self.mem("search", "zebra", cwd=cwd)
-                self.assertEqual((r.returncode, r.stdout), (1, "## Memories\n## Thoughts\n"), r.stderr)
+                self.assertEqual(
+                    (r.returncode, r.stdout), (1, "## Memories\n## Thoughts\n"), r.stderr
+                )
 
     def results(self, cwd):
         r = self.mem("search", "zebra", cwd=cwd)
@@ -318,14 +370,26 @@ class SearchTest(MemCase):
     def test_a_private_link_to_a_shared_note_shows_only_the_shared_path(self):
         for name in ("one", "two"):
             self.write(f"memory/shared/projects/app/{name}.md", "A zebra fact.")
-        self.link(f".claude/projects/{self.project('journal')}/memory/one.md",
-                  self.home / "memory/shared/projects/app/one.md")
-        self.link("memory/private/projects/secret/two.md", self.home / "memory/shared/projects/app/two.md")
+        self.link(
+            f".claude/projects/{self.project('journal')}/memory/one.md",
+            self.home / "memory/shared/projects/app/one.md",
+        )
+        self.link(
+            "memory/private/projects/secret/two.md", self.home / "memory/shared/projects/app/two.md"
+        )
         for cwd in (self.cwd, self.home / "journal", self.home / ".t3/scratch/x"):
             with self.subTest(cwd=cwd):
                 code, paths = self.results(cwd)
-                self.assertEqual((code, sorted(paths)), (0, ["~/memory/shared/projects/app/one.md",
-                                                             "~/memory/shared/projects/app/two.md"]))
+                self.assertEqual(
+                    (code, sorted(paths)),
+                    (
+                        0,
+                        [
+                            "~/memory/shared/projects/app/one.md",
+                            "~/memory/shared/projects/app/two.md",
+                        ],
+                    ),
+                )
 
     def test_a_shared_link_to_a_shared_note_shows_the_path_of_the_file(self):
         found_later = self.memory("later.md", "A zebra fact.")
@@ -333,9 +397,16 @@ class SearchTest(MemCase):
         found_earlier = self.write("memory/shared/earlier.md", "A zebra fact.")
         self.link(f".claude/projects/{self.project('Developer/app')}/memory/last.md", found_earlier)
         code, paths = self.results(self.cwd)
-        self.assertEqual((code, sorted(paths)),
-                         (0, [f"~/.claude/projects/{self.project('Developer/app')}/memory/later.md",
-                              "~/memory/shared/earlier.md"]))
+        self.assertEqual(
+            (code, sorted(paths)),
+            (
+                0,
+                [
+                    f"~/.claude/projects/{self.project('Developer/app')}/memory/later.md",
+                    "~/memory/shared/earlier.md",
+                ],
+            ),
+        )
 
     def test_a_private_link_to_a_shared_page_shows_only_the_shared_path(self):
         page = self.write("thoughts/repos/app/page.md", "A zebra plan.")
@@ -347,7 +418,9 @@ class SearchTest(MemCase):
 
     def test_a_claude_note_folder_that_is_a_link_is_not_read(self):
         self.write("elsewhere/note.md", "A zebra fact.")
-        self.link(f".claude/projects/{self.project('Developer/app')}/memory", self.home / "elsewhere")
+        self.link(
+            f".claude/projects/{self.project('Developer/app')}/memory", self.home / "elsewhere"
+        )
         for cwd in (self.home, self.home / ".t3/scratch/x", self.cwd):
             with self.subTest(cwd=cwd):
                 self.assertEqual(self.results(cwd), (1, []))
@@ -375,15 +448,22 @@ class SearchTest(MemCase):
             with self.subTest(cwd=cwd):
                 self.assertEqual(self.results(cwd), (0, [note]))
                 r = self.mem("check", cwd=cwd)
-                self.assertEqual((r.returncode, r.stdout), (0, f"{note}: missing path ~/gone.md\n"), r.stderr)
+                self.assertEqual(
+                    (r.returncode, r.stdout), (0, f"{note}: missing path ~/gone.md\n"), r.stderr
+                )
 
     def test_rig_mem_home_replaces_the_home(self):
         self.write("memory/shared/projects/app/first.md", "A zebra fact.")
         self.write("second/memory/shared/projects/app/second.md", "A zebra fact.")
         r = self.mem("search", "zebra", mem_home=self.home / "second")
-        self.assertEqual((r.returncode, r.stdout),
-                         (0, "## Memories\n~/memory/shared/projects/app/second.md\n    A zebra fact.\n## Thoughts\n"),
-                         r.stderr)
+        self.assertEqual(
+            (r.returncode, r.stdout),
+            (
+                0,
+                "## Memories\n~/memory/shared/projects/app/second.md\n    A zebra fact.\n## Thoughts\n",
+            ),
+            r.stderr,
+        )
 
     def test_description_shapes(self):
         from rig.mem.access import read_folders
@@ -398,7 +478,9 @@ class SearchTest(MemCase):
         for name, text in shapes.items():
             self.write(f"memory/shared/{name}.md", text)
         notes = load_notes(self.home, read_folders(self.home))
-        self.assertEqual({n.path.stem: n.description for n in notes}, dict.fromkeys(shapes, "Fact text"))
+        self.assertEqual(
+            {n.path.stem: n.description for n in notes}, dict.fromkeys(shapes, "Fact text")
+        )
 
     def test_a_yaml_block_description_is_the_joined_lines(self):
         from rig.mem.access import read_folders
@@ -406,10 +488,14 @@ class SearchTest(MemCase):
 
         styles = {"folded": ">", "literal": "|", "strip": ">-", "keep": "|+"}
         for name, style in styles.items():
-            self.write(f"memory/shared/{name}.md",
-                       f"---\ndescription: {style}\n  Fact\n\n  text\nmetadata:\n  type: user\n---\nBody.\n")
+            self.write(
+                f"memory/shared/{name}.md",
+                f"---\ndescription: {style}\n  Fact\n\n  text\nmetadata:\n  type: user\n---\nBody.\n",
+            )
         notes = load_notes(self.home, read_folders(self.home))
-        self.assertEqual({n.path.stem: n.description for n in notes}, dict.fromkeys(styles, "Fact text"))
+        self.assertEqual(
+            {n.path.stem: n.description for n in notes}, dict.fromkeys(styles, "Fact text")
+        )
 
     def test_bad_folder_list_stops_the_search(self):
         path = self.home / "memory/private/folders.txt"
@@ -455,7 +541,9 @@ class SearchTest(MemCase):
         self.folder_list("shared ~/Developer\nprivate ~/journal-link\n")
         self.write("memory/private/projects/x/note.md", "A zebra fact.")
         r = self.mem("search", "zebra", cwd=real / "Developer/app")
-        self.assertEqual((r.returncode, "app.md" in r.stdout, "note.md" in r.stdout), (0, True, False), r.stderr)
+        self.assertEqual(
+            (r.returncode, "app.md" in r.stdout, "note.md" in r.stdout), (0, True, False), r.stderr
+        )
         r = self.mem("search", "zebra", cwd=real / "journal")
         self.assertIn("note.md", r.stdout)
 
@@ -471,7 +559,9 @@ class NoteScopeCommandTest(MemCase):
     def project_notes(self):
         self.write("memory/shared/projects/app/note.md", "A zebra fact.")
         self.write("memory/shared/projects/app/other.md", "Other.")
-        self.write("memory/shared/projects/app/MEMORY.md", "- [Note](note.md) zebra\n- [Other](other.md)\n")
+        self.write(
+            "memory/shared/projects/app/MEMORY.md", "- [Note](note.md) zebra\n- [Other](other.md)\n"
+        )
 
     def count(self, side):
         return len(list((self.home / "memory" / side).rglob("note.md")))
@@ -491,13 +581,21 @@ class NoteScopeCommandTest(MemCase):
 
     def test_scope_command_drops_a_nested_note_from_each_index_of_its_project(self):
         self.write("memory/shared/projects/app/sub/note.md", "A zebra fact.")
-        own = self.write("memory/shared/projects/app/sub/MEMORY.md", "- [Note](note.md) zebra\n- [Other](other.md)\n")
-        top = self.write("memory/shared/projects/app/MEMORY.md", "- [Note](sub/note.md) zebra\n- [Top](note.md)\n")
+        own = self.write(
+            "memory/shared/projects/app/sub/MEMORY.md",
+            "- [Note](note.md) zebra\n- [Other](other.md)\n",
+        )
+        top = self.write(
+            "memory/shared/projects/app/MEMORY.md",
+            "- [Note](sub/note.md) zebra\n- [Top](note.md)\n",
+        )
         outside = self.write("memory/shared/projects/MEMORY.md", "- [Note](app/sub/note.md)\n")
         r = self.mem("scope", "~/memory/shared/projects/app/sub/note.md", "private", cwd=self.home)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual([index.read_text() for index in (own, top, outside)],
-                         ["- [Other](other.md)\n", "- [Top](note.md)\n", "- [Note](app/sub/note.md)\n"])
+        self.assertEqual(
+            [index.read_text() for index in (own, top, outside)],
+            ["- [Other](other.md)\n", "- [Top](note.md)\n", "- [Note](app/sub/note.md)\n"],
+        )
         self.assertEqual((self.count("private/projects/app/sub"), self.count("shared")), (1, 0))
 
     def test_scope_command_keeps_the_mode_of_the_index(self):
@@ -507,7 +605,9 @@ class NoteScopeCommandTest(MemCase):
                 self.project_notes()
                 index = self.home / "memory/shared/projects/app/MEMORY.md"
                 index.chmod(mode)
-                r = self.mem("scope", "~/memory/shared/projects/app/note.md", "private", cwd=self.home)
+                r = self.mem(
+                    "scope", "~/memory/shared/projects/app/note.md", "private", cwd=self.home
+                )
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(index.read_text(), "- [Other](other.md)\n")
                 self.assertEqual(oct(stat.S_IMODE(index.stat().st_mode)), oct(mode))
@@ -533,8 +633,10 @@ class NoteScopeCommandTest(MemCase):
 
     def test_scope_command_drops_each_form_of_a_line(self):
         note = self.write("memory/shared/projects/app/n.md", "x")
-        index = self.write("memory/shared/projects/app/MEMORY.md",
-                           "- [N](n.md)\n- [N](./n.md)\n- [N](n.md#x)\n- [Other](an.md)\n- [Other](n.mdx)\n")
+        index = self.write(
+            "memory/shared/projects/app/MEMORY.md",
+            "- [N](n.md)\n- [N](./n.md)\n- [N](n.md#x)\n- [Other](an.md)\n- [Other](n.mdx)\n",
+        )
         self.assertEqual(self.mem("scope", str(note), "private", cwd=self.home).returncode, 0)
         self.assertEqual(index.read_text(), "- [Other](an.md)\n- [Other](n.mdx)\n")
 
@@ -603,14 +705,23 @@ class NoteScopeCommandTest(MemCase):
         self.project_notes()
         self.link("memory/private/projects/secret", self.home / "memory/shared/projects/app")
         missing = self.mem("scope", "~/memory/private/projects/secret/gone.md", "private")
-        forms = ("~/memory/private/projects/secret/note.md",
-                 os.path.relpath(self.home.resolve() / "memory/private/projects/secret/note.md", self.cwd.resolve()))
+        forms = (
+            "~/memory/private/projects/secret/note.md",
+            os.path.relpath(
+                self.home.resolve() / "memory/private/projects/secret/note.md", self.cwd.resolve()
+            ),
+        )
         for path in forms:
             with self.subTest(path=path):
                 r = self.mem("scope", path, "private")
                 self.assertEqual((r.returncode, r.stdout, r.stderr), (1, "", missing.stderr))
-        self.assertEqual((self.count("shared/projects/app"), (self.home / "memory/shared/projects/app/note.md").is_file()),
-                         (1, True))
+        self.assertEqual(
+            (
+                self.count("shared/projects/app"),
+                (self.home / "memory/shared/projects/app/note.md").is_file(),
+            ),
+            (1, True),
+        )
 
 
 def lost(names, index="~/memory/shared/projects/app/MEMORY.md"):
@@ -635,18 +746,41 @@ class IndexLineTest(MemCase):
         oak, elm, fir = b"[oak](oak.md) needs `sun`", b"[elm](elm.md) dry", b"[fir](fir.md) tall"
         line = b"- Trees: " + b"; ".join((oak, elm, fir)) + b"\n"
         for name, text, note, expected in (
-                ("first", line, "oak.md", b"- " + elm + b"; " + fir + b"\n"),
-                ("middle", line, "elm.md", b"- " + oak + b"; " + fir + b"\n"),
-                ("last", line, "fir.md", b"- " + oak + b"; " + elm + b"\n"),
-                ("twice", b"  * [elm](elm.md); [oak](./oak.md#top) sun; [more](oak.md) shade\n", "oak.md",
-                 b"  * [elm](elm.md)\n"),
-                ("crlf", b"1. [oak](oak.md) sun; [elm](elm.md)\r\nkeep\r\n", "oak.md", b"1. [elm](elm.md)\r\nkeep\r\n"),
-                ("no newline", b"+ [oak](oak.md) sun; [elm](elm.md)", "oak.md", b"+ [elm](elm.md)"),
-                ("not utf-8", b"- [oak](oak.md) sun\xff; [elm](elm.md) \xfe\n", "oak.md", b"- [elm](elm.md) \xfe\n"),
-                ("longer word", b"- [oak](oak.md) sun; [elm](elm.md) oak-like\n", "oak.md",
-                 b"- [elm](elm.md) oak-like\n"),
-                ("title", b"- [oak](oak.md 'Oak') sun; [elm](elm.md \"Elm (old)\") dry\n", "oak.md",
-                 b"- [elm](elm.md \"Elm (old)\") dry\n")):
+            ("first", line, "oak.md", b"- " + elm + b"; " + fir + b"\n"),
+            ("middle", line, "elm.md", b"- " + oak + b"; " + fir + b"\n"),
+            ("last", line, "fir.md", b"- " + oak + b"; " + elm + b"\n"),
+            (
+                "twice",
+                b"  * [elm](elm.md); [oak](./oak.md#top) sun; [more](oak.md) shade\n",
+                "oak.md",
+                b"  * [elm](elm.md)\n",
+            ),
+            (
+                "crlf",
+                b"1. [oak](oak.md) sun; [elm](elm.md)\r\nkeep\r\n",
+                "oak.md",
+                b"1. [elm](elm.md)\r\nkeep\r\n",
+            ),
+            ("no newline", b"+ [oak](oak.md) sun; [elm](elm.md)", "oak.md", b"+ [elm](elm.md)"),
+            (
+                "not utf-8",
+                b"- [oak](oak.md) sun\xff; [elm](elm.md) \xfe\n",
+                "oak.md",
+                b"- [elm](elm.md) \xfe\n",
+            ),
+            (
+                "longer word",
+                b"- [oak](oak.md) sun; [elm](elm.md) oak-like\n",
+                "oak.md",
+                b"- [elm](elm.md) oak-like\n",
+            ),
+            (
+                "title",
+                b"- [oak](oak.md 'Oak') sun; [elm](elm.md \"Elm (old)\") dry\n",
+                "oak.md",
+                b'- [elm](elm.md "Elm (old)") dry\n',
+            ),
+        ):
             with self.subTest(name):
                 self.assertEqual(self.scope(text, note), (expected, "moved to private\n"))
 
@@ -654,36 +788,53 @@ class IndexLineTest(MemCase):
         out = self.scope(b"- [oak](oak.md) sun; [elm](elm.md)\n", source="private", side="shared")
         self.assertEqual(out, (b"- [elm](elm.md)\n", "moved to shared\n"))
         out = self.scope(b"- [oak](oak.md) sun, [elm](elm.md)\n", source="private", side="shared")
-        self.assertEqual(out, (b"", "moved to shared\n" + lost("elm.md", "~/memory/private/projects/app/MEMORY.md")))
+        self.assertEqual(
+            out,
+            (b"", "moved to shared\n" + lost("elm.md", "~/memory/private/projects/app/MEMORY.md")),
+        )
 
     def test_an_unclear_line_is_removed_and_named(self):
         for name, text, names in (
-                ("text segment", b"- [oak](oak.md) sun; and more; [elm](elm.md)\n", "elm.md"),
-                ("two links", b"- [oak](oak.md) sun, [elm](./elm.md#a); [fir](fir.md)\n", "elm.md, fir.md"),
-                ("text before a link", b"- [oak](oak.md) sun; by the [elm](elm.md)\n", "elm.md"),
-                ("backticks", b"- [oak](oak.md) `sun; shade`; [elm](elm.md)\n", "elm.md"),
-                ("external link first", b"- [oak](oak.md) sun; [site](https://x.net/a.md) sun [elm](elm.md)\n",
-                 "elm.md"),
-                ("title", b"- [oak](oak.md) sun, [elm](elm.md \"Elm\")\n", "elm.md"),
-                ("title of the note", b"- [elm](elm.md) by [oak](oak.md \"sun\")\n", "elm.md"),
-                ("space after", b"- [oak](oak.md) sun, [elm](elm.md )\n", "elm.md"),
-                ("space before", b"- [oak](oak.md) sun, [elm]( elm.md)\n", "elm.md"),
-                ("angle brackets", b"- [oak](oak.md) sun, [elm](<elm.md>)\n", "elm.md"),
-                ("missing file", b"- [oak](oak.md) sun; [yew](yew.md)\n", "yew.md"),
-                ("home path", b"- [oak](oak.md) sun; [elm](~/elm.md)\n", "~/elm.md"),
-                ("other case", b"- [oak](oak.md) sun; [elm](Elm.md)\n", "Elm.md"),
-                ("named", b"- [oak](oak.md) sun; [elm](elm.md) near the Oak\n", "elm.md")):
+            ("text segment", b"- [oak](oak.md) sun; and more; [elm](elm.md)\n", "elm.md"),
+            (
+                "two links",
+                b"- [oak](oak.md) sun, [elm](./elm.md#a); [fir](fir.md)\n",
+                "elm.md, fir.md",
+            ),
+            ("text before a link", b"- [oak](oak.md) sun; by the [elm](elm.md)\n", "elm.md"),
+            ("backticks", b"- [oak](oak.md) `sun; shade`; [elm](elm.md)\n", "elm.md"),
+            (
+                "external link first",
+                b"- [oak](oak.md) sun; [site](https://x.net/a.md) sun [elm](elm.md)\n",
+                "elm.md",
+            ),
+            ("title", b'- [oak](oak.md) sun, [elm](elm.md "Elm")\n', "elm.md"),
+            ("title of the note", b'- [elm](elm.md) by [oak](oak.md "sun")\n', "elm.md"),
+            ("space after", b"- [oak](oak.md) sun, [elm](elm.md )\n", "elm.md"),
+            ("space before", b"- [oak](oak.md) sun, [elm]( elm.md)\n", "elm.md"),
+            ("angle brackets", b"- [oak](oak.md) sun, [elm](<elm.md>)\n", "elm.md"),
+            ("missing file", b"- [oak](oak.md) sun; [yew](yew.md)\n", "yew.md"),
+            ("home path", b"- [oak](oak.md) sun; [elm](~/elm.md)\n", "~/elm.md"),
+            ("other case", b"- [oak](oak.md) sun; [elm](Elm.md)\n", "Elm.md"),
+            ("named", b"- [oak](oak.md) sun; [elm](elm.md) near the Oak\n", "elm.md"),
+        ):
             with self.subTest(name):
-                self.assertEqual(self.scope(b"keep\n" + text), (b"keep\n", "moved to private\n" + lost(names)))
+                self.assertEqual(
+                    self.scope(b"keep\n" + text), (b"keep\n", "moved to private\n" + lost(names))
+                )
 
     def test_each_form_of_the_link_takes_the_note_out(self):
         for target in (b"oak.md ", b" oak.md", b"<oak.md>", b"<./oak.md#top>", b"<oak.md> 'Oak'"):
             with self.subTest(target):
-                out = self.scope(b"- [o](" + target + b") sun\n- [o](" + target + b") sun; [elm](<elm.md>) dry\n")
+                out = self.scope(
+                    b"- [o](" + target + b") sun\n- [o](" + target + b") sun; [elm](<elm.md>) dry\n"
+                )
                 self.assertEqual(out, (b"- [elm](<elm.md>) dry\n", "moved to private\n"))
 
     def test_an_encoded_link_takes_its_line(self):
-        out = self.scope(b"- [o](old%20oak.md) sun\n- [o](old%20oak.md) sun; [elm](elm.md)\n", "old oak.md")
+        out = self.scope(
+            b"- [o](old%20oak.md) sun\n- [o](old%20oak.md) sun; [elm](elm.md)\n", "old oak.md"
+        )
         self.assertEqual(out, (b"", "moved to private\n" + lost("elm.md")))
 
     def test_a_line_goes_when_the_note_is_the_second_link_of_a_part(self):
@@ -722,33 +873,54 @@ class CheckScopeTest(MemCase):
         r = self.mem("check")
         self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
         r = self.mem("check", cwd=self.home / "journal")
-        self.assertIn("~/memory/private/projects/journal/secret.md: missing path ~/gone.sh\n", r.stdout)
+        self.assertIn(
+            "~/memory/private/projects/journal/secret.md: missing path ~/gone.sh\n", r.stdout
+        )
         self.assertIn("claude.md: missing path ~/gone.sh\n", r.stdout)
         r = self.mem("check", cwd=self.home / ".t3/scratch/x")
-        self.assertIn("~/memory/private/projects/journal/secret.md [private]: missing path ~/gone.sh\n", r.stdout)
+        self.assertIn(
+            "~/memory/private/projects/journal/secret.md [private]: missing path ~/gone.sh\n",
+            r.stdout,
+        )
 
     def test_check_names_no_private_path_in_a_work_folder(self):
         self.folder_list(FOLDERS + "private ~/thoughts/global/hidden\n")
-        named = ["~/journal/gone.md", "~/memory/private/projects/x/gone.md",
-                 f"~/.claude/projects/{self.project('journal')}/memory/gone.md"]
+        named = [
+            "~/journal/gone.md",
+            "~/memory/private/projects/x/gone.md",
+            f"~/.claude/projects/{self.project('journal')}/memory/gone.md",
+        ]
         self.write("memory/shared/projects/app/note.md", " ".join([*named, "~/Developer/gone.md"]))
         self.write("memory/shared/projects/app/MEMORY.md", "- [Note](note.md)\n")
-        self.write("thoughts/global/hidden/page-map.md",
-                   "| T | https://x.net/wiki/spaces/A/pages/33 | 2026-05-01 | none |\n")
+        self.write(
+            "thoughts/global/hidden/page-map.md",
+            "| T | https://x.net/wiki/spaces/A/pages/33 | 2026-05-01 | none |\n",
+        )
         r = self.mem("check")
-        self.assertEqual((r.returncode, r.stdout),
-                         (0, "~/memory/shared/projects/app/note.md: missing path ~/Developer/gone.md\n"), r.stderr)
+        self.assertEqual(
+            (r.returncode, r.stdout),
+            (0, "~/memory/shared/projects/app/note.md: missing path ~/Developer/gone.md\n"),
+            r.stderr,
+        )
 
     def test_check_leaves_out_a_missing_private_root_in_a_work_folder(self):
         self.folder_list(FOLDERS + "private ~/Developer/hidden\n")
-        self.write("memory/shared/projects/app/note.md", "`~/Developer/hidden` and `~/Developer/gone.md`.")
+        self.write(
+            "memory/shared/projects/app/note.md", "`~/Developer/hidden` and `~/Developer/gone.md`."
+        )
         self.write("memory/shared/projects/app/MEMORY.md", "- [Note](note.md)\n")
         r = self.mem("check")
-        self.assertEqual((r.returncode, r.stdout),
-                         (0, "~/memory/shared/projects/app/note.md: missing path ~/Developer/gone.md\n"), r.stderr)
+        self.assertEqual(
+            (r.returncode, r.stdout),
+            (0, "~/memory/shared/projects/app/note.md: missing path ~/Developer/gone.md\n"),
+            r.stderr,
+        )
 
     def test_check_names_no_private_link_in_a_work_folder(self):
-        note = self.write("memory/shared/projects/app/note.md", "Start `~/journal/link.md` and `~/Developer/gone.md`.")
+        note = self.write(
+            "memory/shared/projects/app/note.md",
+            "Start `~/journal/link.md` and `~/Developer/gone.md`.",
+        )
         self.write("memory/shared/projects/app/MEMORY.md", "- [Note](note.md)\n")
         self.link("memory/private/projects/secret/note.md", note)
         self.link("journal/link.md", self.home / "Developer/gone.md")
@@ -756,12 +928,19 @@ class CheckScopeTest(MemCase):
         r = self.mem("check")
         self.assertEqual((r.returncode, r.stdout), (0, f"{shown}~/Developer/gone.md\n"), r.stderr)
         r = self.mem("check", cwd=self.home / "journal")
-        self.assertEqual((r.returncode, r.stdout),
-                         (0, f"{shown}~/Developer/gone.md\n{shown}~/journal/link.md\n"), r.stderr)
+        self.assertEqual(
+            (r.returncode, r.stdout),
+            (0, f"{shown}~/Developer/gone.md\n{shown}~/journal/link.md\n"),
+            r.stderr,
+        )
 
     def test_check_names_no_path_through_a_private_link_in_a_work_folder(self):
         private = f"~/.claude/projects/{self.project('journal')}"
-        named = [f"{private}/memory/gone.md", "~/journal/link/gone.md", "~/memory/private/projects/secret/gone.md"]
+        named = [
+            f"{private}/memory/gone.md",
+            "~/journal/link/gone.md",
+            "~/memory/private/projects/secret/gone.md",
+        ]
         self.link(private[2:], self.home / f".claude/projects/{self.project('Developer/app')}")
         self.memory("MEMORY.md", "")
         self.link("journal/link", self.home / "Developer/app")
@@ -772,17 +951,25 @@ class CheckScopeTest(MemCase):
         r = self.mem("check")
         self.assertEqual((r.returncode, r.stdout), (0, f"{shown}~/Developer/gone.md\n"), r.stderr)
         r = self.mem("check", cwd=self.home / "journal")
-        self.assertEqual((r.returncode, sorted(r.stdout.splitlines())),
-                         (0, sorted(shown + path for path in [*named, "~/Developer/gone.md"])), r.stderr)
+        self.assertEqual(
+            (r.returncode, sorted(r.stdout.splitlines())),
+            (0, sorted(shown + path for path in [*named, "~/Developer/gone.md"])),
+            r.stderr,
+        )
 
     def test_check_finds_a_nested_note_in_each_index_of_its_project(self):
         for name in ("top", "own", "lost"):
             self.write(f"memory/shared/projects/app/sub/{name}.md", "Fact.")
-        self.write("memory/shared/projects/app/MEMORY.md", "- [Top](sub/top.md)\n- [Lost](lost.md)\n")
+        self.write(
+            "memory/shared/projects/app/MEMORY.md", "- [Top](sub/top.md)\n- [Lost](lost.md)\n"
+        )
         self.write("memory/shared/projects/app/sub/MEMORY.md", "- [Own](own.md)\n")
         r = self.mem("check")
-        self.assertEqual((r.returncode, r.stdout),
-                         (0, "~/memory/shared/projects/app/sub/lost.md: not in MEMORY.md\n"), r.stderr)
+        self.assertEqual(
+            (r.returncode, r.stdout),
+            (0, "~/memory/shared/projects/app/sub/lost.md: not in MEMORY.md\n"),
+            r.stderr,
+        )
 
 
 if __name__ == "__main__":

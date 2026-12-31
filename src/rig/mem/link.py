@@ -1,4 +1,5 @@
 """Move the note folders of Claude to ~/memory and leave links, and put them back."""
+
 from __future__ import annotations
 
 import errno
@@ -10,14 +11,25 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from rig.errors import RigError
-from rig.mem.notes import (INDEX_NAMES, Scope, below, claude_name, drop_notes, lost_lines, scope_of, shared_project,
-                           write_index)
+from rig.mem.notes import (
+    INDEX_NAMES,
+    Scope,
+    below,
+    claude_name,
+    drop_notes,
+    lost_lines,
+    scope_of,
+    shared_project,
+    write_index,
+)
 from rig.mem.state import state_dir
 
 HOME_PROJECT = "_home"
 
-RELINK = ("if the folder list is wrong or missing, correct it. Else turn off each schedule of `rig mem sync`, and run "
-          "`rig mem unlink`, then `rig mem link`")
+RELINK = (
+    "if the folder list is wrong or missing, correct it. Else turn off each schedule of `rig mem sync`, and run "
+    "`rig mem unlink`, then `rig mem link`"
+)
 
 Move = namedtuple("Move", "folder project side files apart")
 
@@ -42,7 +54,9 @@ def known_projects(home: Path) -> set:
     names = set()
     for side in Scope:
         with suppress(FileNotFoundError):
-            names |= {entry.name for entry in os.scandir(projects_dir(home, side)) if entry.is_dir()}
+            names |= {
+                entry.name for entry in os.scandir(projects_dir(home, side)) if entry.is_dir()
+            }
     return names
 
 
@@ -58,7 +72,8 @@ def note_folders(home: Path, folders):
         if folder.is_symlink() or parent.is_symlink() or not parent.is_dir():
             continue
         if (project in known or any(next(os.walk(folder), ())[1:])) and not below(
-                os.path.realpath(folder), folders.exclude):
+            os.path.realpath(folder), folders.exclude
+        ):
             yield folder, project
 
 
@@ -72,8 +87,11 @@ def notes_in(files: list) -> list:
 
 def loose_notes(home: Path, folders) -> int:
     """How many notes are outside ~/memory."""
-    return sum(scope_of(note, home, folders) is not None
-               for folder, _ in note_folders(home, folders) for note in notes_in(files_in(folder)))
+    return sum(
+        scope_of(note, home, folders) is not None
+        for folder, _ in note_folders(home, folders)
+        for note in notes_in(files_in(folder))
+    )
 
 
 def plan(home: Path, folders) -> list:
@@ -86,7 +104,11 @@ def plan(home: Path, folders) -> list:
         if any(below(os.path.realpath(path), (folder,)) for path in folders.exclude):
             continue
         side = Scope.SHARED if shared_project(folder.parent.name, folders) else Scope.PRIVATE
-        apart = [path for path in files if side is Scope.SHARED and scope_of(path, home, folders) is not Scope.SHARED]
+        apart = [
+            path
+            for path in files
+            if side is Scope.SHARED and scope_of(path, home, folders) is not Scope.SHARED
+        ]
         moves.append(Move(folder, project, side, files, apart))
     return moves
 
@@ -98,7 +120,9 @@ def same_file(one: Path, other: Path) -> bool:
 
 
 def two_indexes(source: Path, target: Path) -> bool:
-    return source.name == "MEMORY.md" and all(path.is_file() and not path.is_symlink() for path in (source, target))
+    return source.name == "MEMORY.md" and all(
+        path.is_file() and not path.is_symlink() for path in (source, target)
+    )
 
 
 def taken(source: Path, target: Path) -> bool:
@@ -154,10 +178,16 @@ def link_folder(home: Path, move: Move, lost: dict) -> list:
 
     lost takes the other notes of the index lines that go, as in drop_notes.
     """
-    target, private = (projects_dir(home, side) / move.project for side in (move.side, Scope.PRIVATE))
+    target, private = (
+        projects_dir(home, side) / move.project for side in (move.side, Scope.PRIVATE)
+    )
     fresh = bool(move.files) and not os.path.lexists(target)
     apart = [(path, private / path.relative_to(move.folder)) for path in move.apart]
-    rest = [(path, target / path.relative_to(move.folder)) for path in move.files if path not in move.apart]
+    rest = [
+        (path, target / path.relative_to(move.folder))
+        for path in move.files
+        if path not in move.apart
+    ]
     kept = conflicts(apart + rest)
     if kept:
         return kept
@@ -220,26 +250,38 @@ def busy() -> RigError:
 
 def report(kept: list, failures: list) -> int:
     for source, target in kept:
-        print(f"error: two different files have one name: {source} and {target}\n"
-              "fix: rename or merge one of them, then run this again", file=sys.stderr)
+        print(
+            f"error: two different files have one name: {source} and {target}\n"
+            "fix: rename or merge one of them, then run this again",
+            file=sys.stderr,
+        )
     for folder, e in failures:
         reason = "~/memory is on another file system" if e.errno == errno.EXDEV else str(e)
-        print(f"error: cannot move {folder}: {reason}\nfix: correct this, then run this again", file=sys.stderr)
+        print(
+            f"error: cannot move {folder}: {reason}\nfix: correct this, then run this again",
+            file=sys.stderr,
+        )
     return 2 if kept or failures else 0
 
 
 def unshared_links(home: Path, folders) -> list:
     """The Claude note folders that link to the shared side although the folder list does not share them."""
-    return [folder for folder in sorted(home.glob(".claude/projects/*/memory"))
-            if folder.is_symlink() and below(os.path.realpath(folder), (home / "memory" / "shared",))
-            and not shared_project(folder.parent.name, folders)]
+    return [
+        folder
+        for folder in sorted(home.glob(".claude/projects/*/memory"))
+        if folder.is_symlink()
+        and below(os.path.realpath(folder), (home / "memory" / "shared",))
+        and not shared_project(folder.parent.name, folders)
+    ]
 
 
 def report_unshared(home: Path, folders) -> int:
     links = unshared_links(home, folders)
     for folder in links:
-        print(f"error: {folder} links to the shared side, but the folder list does not share it\nfix: {RELINK}",
-              file=sys.stderr)
+        print(
+            f"error: {folder} links to the shared side, but the folder list does not share it\nfix: {RELINK}",
+            file=sys.stderr,
+        )
     return 2 if links else 0
 
 
@@ -281,9 +323,16 @@ def unlink_folder(home: Path, folders, folder: Path, project: str) -> tuple:
     if target:
         folder.unlink()
     try:
-        pairs = [(path, folder / path.relative_to(side)) for side in (shared, private) for path in files_in(side)]
-        stay = [(path, place) for path, place in pairs
-                if path.is_relative_to(private) and scope_of(place, home, folders) is Scope.SHARED]
+        pairs = [
+            (path, folder / path.relative_to(side))
+            for side in (shared, private)
+            for path in files_in(side)
+        ]
+        stay = [
+            (path, place)
+            for path, place in pairs
+            if path.is_relative_to(private) and scope_of(place, home, folders) is Scope.SHARED
+        ]
         folder.mkdir(exist_ok=True)
         back = [pair for pair in pairs if pair not in stay]
         kept = conflicts(back) or move_files(back)
@@ -309,16 +358,23 @@ def has_remote(home: Path) -> bool:
 
 def unlink(home: Path, folders) -> int:
     if not folder_list(home).is_file() and files_in(projects_dir(home, Scope.PRIVATE)):
-        raise RigError("no folder list, and ~/memory/private/projects has notes",
-                       "restore ~/memory/private/folders.txt, then run this again")
+        raise RigError(
+            "no folder list, and ~/memory/private/projects has notes",
+            "restore ~/memory/private/folders.txt, then run this again",
+        )
     kept, failures, stayed = [], [], 0
     with locked(home) as mine:
         if not mine:
             raise busy()
         known = known_projects(home)
-        found = [(folder, project) for folder in sorted(home.glob(".claude/projects/*/memory"))
-                 if (project := linked_project(folder, home))]
-        found += [(folder, project) for folder, project in note_folders(home, folders) if project in known]
+        found = [
+            (folder, project)
+            for folder in sorted(home.glob(".claude/projects/*/memory"))
+            if (project := linked_project(folder, home))
+        ]
+        found += [
+            (folder, project) for folder, project in note_folders(home, folders) if project in known
+        ]
         for folder, project in found:
             try:
                 pairs, count = unlink_folder(home, folders, folder, project)
@@ -330,6 +386,8 @@ def unlink(home: Path, folders) -> int:
     if stayed:
         print(f"notes that stay private: {stayed}, in ~/memory/private/projects")
     if has_remote(home):
-        print("warning: the next rig mem sync deletes the shared notes that went back from the remote. "
-              "Turn off each schedule of rig mem sync first, or run rig mem link before it")
+        print(
+            "warning: the next rig mem sync deletes the shared notes that went back from the remote. "
+            "Turn off each schedule of rig mem sync first, or run rig mem link before it"
+        )
     return report(kept, failures)

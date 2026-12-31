@@ -1,4 +1,5 @@
 """Tests for rig mem sync. Each test runs on a temporary home and a local bare repo."""
+
 import importlib
 import os
 import re
@@ -26,8 +27,13 @@ class SyncCase(MemCase):
         config = root / "gitconfig"
         config.write_text("[user]\nname = t\nemail = t@t\n[commit]\ngpgsign = false\n")
         clean = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "RIG_"))}
-        clean.update(HOME=str(self.home), RIG_MEM_HOME=str(self.home), GIT_CONFIG_GLOBAL=str(config),
-                     GIT_CONFIG_NOSYSTEM="1", PATH=f"{fake.parent}{os.pathsep}{clean['PATH']}")
+        clean.update(
+            HOME=str(self.home),
+            RIG_MEM_HOME=str(self.home),
+            GIT_CONFIG_GLOBAL=str(config),
+            GIT_CONFIG_NOSYSTEM="1",
+            PATH=f"{fake.parent}{os.pathsep}{clean['PATH']}",
+        )
         if "RIG_BIN" in os.environ:
             clean["RIG_BIN"] = os.environ["RIG_BIN"]
         patch = mock.patch.dict(os.environ, clean, clear=True)
@@ -61,7 +67,10 @@ class SyncCase(MemCase):
         git(self.memory_repo, "commit", "-q", "-m", message)
 
     def refused(self, bare, name, reason="paths outside the shared side"):
-        remote, local = git(bare, "rev-parse", "master"), git(self.memory_repo, "rev-list", "--all", "--count")
+        remote, local = (
+            git(bare, "rev-parse", "master"),
+            git(self.memory_repo, "rev-list", "--all", "--count"),
+        )
         r = self.run_sync(code=2)
         self.assertEqual(git(bare, "rev-parse", "master"), remote)
         self.assertEqual(git(self.memory_repo, "rev-list", "--all", "--count"), local)
@@ -143,8 +152,20 @@ class SyncTest(SyncCase):
             self.commit()
             git(repo, "branch", "-q", "-M", "master")
 
-        for form in (untracked, odd_name, staged, beside_shared, link, committed_link, removed_link, nested_repo,
-                     committed_nested_repo, unpushed_commit, removed_again, in_a_merge):
+        for form in (
+            untracked,
+            odd_name,
+            staged,
+            beside_shared,
+            link,
+            committed_link,
+            removed_link,
+            nested_repo,
+            committed_nested_repo,
+            unpushed_commit,
+            removed_again,
+            in_a_merge,
+        ):
             with self.subTest(form.__name__):
                 bare = self.repo()
                 form(self.memory_repo)
@@ -250,7 +271,9 @@ class SyncTest(SyncCase):
             self.write(f"memory/private/{name}", "private\n")
             self.write(f"memory/shared/{name}", "shared\n")
         self.run_sync()
-        self.assertEqual(self.pushed(bare), sorted([*SHARED, *(f"shared/{name}" for name in names)]))
+        self.assertEqual(
+            self.pushed(bare), sorted([*SHARED, *(f"shared/{name}" for name in names)])
+        )
 
     def test_sync_refuses_an_unpushed_path_that_is_no_longer_on_disk(self):
         def deleted(note):
@@ -340,7 +363,10 @@ class SyncTest(SyncCase):
         head = git(bare, "rev-parse", "master")
         self.folder_list("nonsense\n")
         self.assertIn("folders.txt", self.run_sync(code=2).stderr)
-        self.assertEqual((git(bare, "rev-parse", "master"), git(self.memory_repo, "rev-parse", "HEAD")), (head, head))
+        self.assertEqual(
+            (git(bare, "rev-parse", "master"), git(self.memory_repo, "rev-parse", "HEAD")),
+            (head, head),
+        )
 
     def test_sync_finds_a_private_path_that_only_a_merge_commit_brings_in(self):
         bare = self.repo()
@@ -421,8 +447,10 @@ class SyncTest(SyncCase):
     def test_sync_keeps_its_own_state(self):
         self.repo()
         self.run_sync()
-        self.assertEqual(list(self.home.rglob("thoughts-sync.json")),
-                         [self.home / ".local/state/rig/mem/sync/thoughts-sync.json"])
+        self.assertEqual(
+            list(self.home.rglob("thoughts-sync.json")),
+            [self.home / ".local/state/rig/mem/sync/thoughts-sync.json"],
+        )
 
     def test_failed_sync_notifies_as_rig_mem(self):
         self.repo()
@@ -440,8 +468,11 @@ class SyncTest(SyncCase):
         self.refused(bare, "secretname")
         self.refused(bare, "secretname")
         alerts = re.findall(r"^sync failed at .*", self.notified.read_text(), re.M)
-        self.assertEqual([alert.partition(":")[0] for alert in alerts],
-                         ["sync failed at fetch", "sync failed at commit"], alerts)
+        self.assertEqual(
+            [alert.partition(":")[0] for alert in alerts],
+            ["sync failed at fetch", "sync failed at commit"],
+            alerts,
+        )
 
     def test_sync_notifies_once_when_the_check_before_a_second_push_refuses(self):
         bare = self.repo()
@@ -534,8 +565,13 @@ class RelinkTest(LinkTools, SyncCase):
         self.memory("n.md", "x\n", "journal")
         self.memory("secretname.md", "x\n", "journal")
         self.run_link("link")
-        r = self.mem("scope", str(self.moved("journal", "private") / "n.md"), "shared", cwd=self.home,
-                     mem_home=self.home)
+        r = self.mem(
+            "scope",
+            str(self.moved("journal", "private") / "n.md"),
+            "shared",
+            cwd=self.home,
+            mem_home=self.home,
+        )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.run_link("link")
         self.run_sync()
@@ -550,7 +586,9 @@ class ScopeTest(SyncCase):
         out = self.mem("scope", str(note), "private", mem_home=self.home).stdout
         self.assertIn("git history", out)
         moved = self.home / "memory/private/projects/a/n.md"
-        self.assertNotIn("git history", self.mem("scope", str(moved), "shared", mem_home=self.home).stdout)
+        self.assertNotIn(
+            "git history", self.mem("scope", str(moved), "shared", mem_home=self.home).stdout
+        )
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 """Search and keep the notes of your agents."""
+
 from __future__ import annotations
 
 import os
@@ -51,7 +52,9 @@ def rank(docs, query: str, limit: int) -> list:
     import sqlite3
 
     db = sqlite3.connect(":memory:")
-    db.execute("CREATE VIRTUAL TABLE docs USING fts5(path UNINDEXED, name, body, tokenize='porter unicode61')")
+    db.execute(
+        "CREATE VIRTUAL TABLE docs USING fts5(path UNINDEXED, name, body, tokenize='porter unicode61')"
+    )
     db.executemany("INSERT INTO docs VALUES (?, ?, ?)", docs)
     match = " OR ".join(f'"{word}"' for word in re.findall(r"\w+", query))
     return db.execute(
@@ -72,10 +75,21 @@ def search(args) -> int:
         raise RigError("the query has no words", "rig mem search <words>")
     home, folders, access = session()
     sources = (
-        ("Memories", ((n.path, f"{n.path.stem} {n.name} {n.description}", n.body, n.scope)
-                      for n in load_notes(home, folders))),
-        ("Thoughts", ((path, path.stem, text, scope) for path, scope in best_paths(thought_pages(home, folders))
-                      if (text := read_text(path)) is not None)),
+        (
+            "Memories",
+            (
+                (n.path, f"{n.path.stem} {n.name} {n.description}", n.body, n.scope)
+                for n in load_notes(home, folders)
+            ),
+        ),
+        (
+            "Thoughts",
+            (
+                (path, path.stem, text, scope)
+                for path, scope in best_paths(thought_pages(home, folders))
+                if (text := read_text(path)) is not None
+            ),
+        ),
     )
     log_event(home, "search", {"event": "search"})
     found = False
@@ -100,7 +114,9 @@ def last_edit(home, link: str):
     import subprocess
 
     try:
-        run = subprocess.run([home / ".agents/bin/atl", "page", link], capture_output=True, text=True)
+        run = subprocess.run(
+            [home / ".agents/bin/atl", "page", link], capture_output=True, text=True
+        )
     except OSError:
         return None
     found = re.search(r"^Last edit: (\S+)", run.stdout, re.M)
@@ -123,17 +139,27 @@ def check(args) -> int:
         name = shown(note.path, home) + label(note.scope, access)
         for path in sorted(set(re.findall(r"~/[\w./+@-]*\w", text.replace(str(home), "~")))):
             target = home / path[2:]
-            secret = Scope.PRIVATE not in access.search and hidden(target, home, folders, access.search)
+            secret = Scope.PRIVATE not in access.search and hidden(
+                target, home, folders, access.search
+            )
             if "..." not in path and not os.path.exists(target) and not secret:
                 print(f"{name}: missing path {path}")
-        if note.repo and not any(link in (read_text(index) or "")
-                                 for index, link in index_links(Path(location(note.path)), home)):
+        if note.repo and not any(
+            link in (read_text(index) or "")
+            for index, link in index_links(Path(location(note.path)), home)
+        ):
             print(f"{name}: not in MEMORY.md")
 
-    rows = [row for page_map, scope in thought_pages(home, folders)
-            if scope in access.search
-            and page_map.name == "page-map.md" and page_map.parent.parent == home / "thoughts" / "global"
-            for row in re.findall(r"\| (https://\S+) \| (\d{4}-\d\d-\d\d) \|", read_text(page_map) or "")]
+    rows = [
+        row
+        for page_map, scope in thought_pages(home, folders)
+        if scope in access.search
+        and page_map.name == "page-map.md"
+        and page_map.parent.parent == home / "thoughts" / "global"
+        for row in re.findall(
+            r"\| (https://\S+) \| (\d{4}-\d\d-\d\d) \|", read_text(page_map) or ""
+        )
+    ]
     with ThreadPoolExecutor(6) as pool:
         edits = list(pool.map(lambda row: last_edit(home, row[0]), rows))
     for (link, checked), edited in zip(rows, edits):
@@ -168,7 +194,9 @@ def scope(args) -> int:
     except OSError as e:
         for line in lost_lines(lost, home):
             print(line)
-        raise RigError(f"cannot move the note: {e.strerror}", "check the permissions of ~/memory") from None
+        raise RigError(
+            f"cannot move the note: {e.strerror}", "check the permissions of ~/memory"
+        ) from None
     print(f"moved to {side.value}" if moved else f"already {side.value}")
     for line in lost_lines(lost, home):
         print(line)
@@ -234,7 +262,11 @@ def install(args) -> int:
         check_binary()
         return report(each(home, clis, install_one))
     lines = []
-    errors = each(home, clis, lambda home, cli: lines.extend(f"{cli} {e}: {state}" for e, state in problems(home, cli)))
+    errors = each(
+        home,
+        clis,
+        lambda home, cli: lines.extend(f"{cli} {e}: {state}" for e, state in problems(home, cli)),
+    )
     print("".join(f"{line}\n" for line in lines), end="")
     return report(errors) or (1 if lines else 0)
 
@@ -251,25 +283,40 @@ def build_parser():
 
     parser = argparse.ArgumentParser(prog="rig mem", description=__doc__)
     commands = parser.add_subparsers(metavar="<command>")
-    p = commands.add_parser("search", help="Find notes and ~/thoughts pages that hold any of the words.")
+    p = commands.add_parser(
+        "search", help="Find notes and ~/thoughts pages that hold any of the words."
+    )
     p.add_argument("-n", type=int, default=5, help="results in each list (default: 5)")
     p.add_argument("words", nargs="+")
     p.set_defaults(run=search)
-    p = commands.add_parser("check", help="List the notes that need a second look. It changes nothing.")
+    p = commands.add_parser(
+        "check", help="List the notes that need a second look. It changes nothing."
+    )
     p.set_defaults(run=check)
-    p = commands.add_parser("scope", help="Move a note of ~/memory to the shared or the private side.")
+    p = commands.add_parser(
+        "scope", help="Move a note of ~/memory to the shared or the private side."
+    )
     p.add_argument("note", help="the path of the note")
     p.add_argument("side", choices=("shared", "private"))
     p.set_defaults(run=scope)
-    commands.add_parser("hook", help="Answer a hook of an agent CLI: start, prompt, compact or guard, with JSON on stdin.")
+    commands.add_parser(
+        "hook",
+        help="Answer a hook of an agent CLI: start, prompt, compact or guard, with JSON on stdin.",
+    )
     p = commands.add_parser("install", help="Add the hooks to the config of the agent CLIs.")
-    p.add_argument("--check", action="store_true", help="change nothing, and list what is missing or changed")
+    p.add_argument(
+        "--check", action="store_true", help="change nothing, and list what is missing or changed"
+    )
     p.add_argument("cli", nargs="*", help="claude, codex or gemini (default: all)")
     p.set_defaults(run=install)
     p = commands.add_parser("uninstall", help="Remove the hooks from the config of the agent CLIs.")
     p.set_defaults(run=uninstall)
-    p = commands.add_parser("link", help="Move the note folders of Claude to ~/memory and leave links.")
-    p.add_argument("--dry-run", action="store_true", help="change nothing, and count what would move")
+    p = commands.add_parser(
+        "link", help="Move the note folders of Claude to ~/memory and leave links."
+    )
+    p.add_argument(
+        "--dry-run", action="store_true", help="change nothing, and count what would move"
+    )
     p.set_defaults(run=link)
     p = commands.add_parser("unlink", help="Put the note folders of Claude back.")
     p.set_defaults(run=unlink)

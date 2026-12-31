@@ -1,4 +1,5 @@
 """Tests for the start of rig: what a help command loads, and what it prints."""
+
 import os
 import shlex
 import subprocess
@@ -8,8 +9,21 @@ import unittest
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parent.parent / "src"
-COMMANDS = ("up", "doctor", "cleanup", "check", "info", "routes", "db", "call", "run", "publish", "wait-settle",
-            "logs", "queues")
+COMMANDS = (
+    "up",
+    "doctor",
+    "cleanup",
+    "check",
+    "info",
+    "routes",
+    "db",
+    "call",
+    "run",
+    "publish",
+    "wait-settle",
+    "logs",
+    "queues",
+)
 LATE_MODULES = {"rig.run_commands", "rig.drive_commands", "http.client", "ssl"}
 
 HELP = {
@@ -315,14 +329,24 @@ class StartTest(unittest.TestCase):
         self.env.update(HOME=str(self.tmp), COLUMNS="80", NO_COLOR="1", PYTHON_COLORS="0")
 
     def run_python(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, *args], cwd=self.tmp, env={**self.env, "PYTHONPATH": str(SRC)},
-                              capture_output=True, text=True)
+        return subprocess.run(
+            [sys.executable, *args],
+            cwd=self.tmp,
+            env={**self.env, "PYTHONPATH": str(SRC)},
+            capture_output=True,
+            text=True,
+        )
 
     def run_rig(self, *args: str) -> subprocess.CompletedProcess:
         if "RIG_BIN" not in os.environ:
             return self.run_python("-m", "rig", *args)
-        return subprocess.run([*shlex.split(os.environ["RIG_BIN"]), *args], cwd=self.tmp, env=self.env,
-                              capture_output=True, text=True)
+        return subprocess.run(
+            [*shlex.split(os.environ["RIG_BIN"]), *args],
+            cwd=self.tmp,
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
 
     def test_help_does_not_load_the_run_modules(self):
         for words in [(), *((name,) for name in COMMANDS), ("thoughts",), ("mem",)]:

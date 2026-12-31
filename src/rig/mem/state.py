@@ -1,4 +1,5 @@
 """What the hooks keep in ~/.local/state/rig/mem: the notes that a session saw, and one log line for each event."""
+
 from __future__ import annotations
 
 import os
@@ -144,13 +145,19 @@ def use_counts(home: Path, folders, events: list) -> str:
     notes = {os.path.realpath(n.path) for n in load_notes(home, folders) if n.scope is Scope.SHARED}
 
     def logged(kind: str) -> set:
-        return {os.path.realpath(expand(path, home)) for event in events if event.get("event") == kind
-                for path in event.get("notes", ())} & notes
+        return {
+            os.path.realpath(expand(path, home))
+            for event in events
+            if event.get("event") == kind
+            for path in event.get("notes", ())
+        } & notes
 
     seen = logged("prompt")
     searches = sum(event.get("event") == "search" for event in events)
-    return (f"{len(seen)} of {len(notes)} notes shown, {len(seen & logged('opened'))} opened, "
-            f"{searches} search{'' if searches == 1 else 'es'}, {len(notes - seen)} never shown")
+    return (
+        f"{len(seen)} of {len(notes)} notes shown, {len(seen & logged('opened'))} opened, "
+        f"{searches} search{'' if searches == 1 else 'es'}, {len(notes - seen)} never shown"
+    )
 
 
 def when(event: dict) -> str:
@@ -171,11 +178,17 @@ def cli_line(cli: str, events: list) -> str:
 def status(home: Path) -> int:
     logs = {cli: read_log(home, cli) for cli in LOGS}
     since = time.time() - STATUS_DAYS * 86400
-    recent = [event for events in logs.values() for event in events if event.get("time", 0) >= since]
+    recent = [
+        event for events in logs.values() for event in events if event.get("time", 0) >= since
+    ]
     folder_list, folders = folder_list_state(home)
     print(f"folder list: {folder_list}")
     print(f"profile: {profile_state(home)}")
-    counts = use_counts(home, folders, recent) if folders else "no counts without a folder list that can be read"
+    counts = (
+        use_counts(home, folders, recent)
+        if folders
+        else "no counts without a folder list that can be read"
+    )
     print(f"{STATUS_DAYS} days: {counts}")
     print("gemini: opened notes are not counted, it has no guard")
     for cli in (*CLIS, *(["unknown"] if logs["unknown"] else [])):

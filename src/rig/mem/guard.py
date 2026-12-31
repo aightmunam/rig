@@ -1,4 +1,5 @@
 """The private paths that a tool call of a work session names, and the notes that a call opens."""
+
 from __future__ import annotations
 
 import os
@@ -7,7 +8,16 @@ from pathlib import Path
 
 from rig.mem.access import ACCESS, expand, folder_of
 from rig.mem.cli import shown
-from rig.mem.notes import INDEX_NAMES, Scope, below, claude_project, location, named, private_roots, scope_of
+from rig.mem.notes import (
+    INDEX_NAMES,
+    Scope,
+    below,
+    claude_project,
+    location,
+    named,
+    private_roots,
+    scope_of,
+)
 
 REASON = "This path is private to other folders. Ask the user if you need it."
 FIELDS = ("command", "file_path", "path", "notebook_path", "pattern")
@@ -25,26 +35,39 @@ BETWEEN_QUOTES = re.compile(r"""["'=<>();|&`\n]+""")
 
 def named_paths(tool: str, tool_input: dict) -> str:
     """The text of a tool call that can name a path, one value on each line."""
-    text = "\n".join(tool_input[field] for field in FIELDS if isinstance(tool_input.get(field), str))
+    text = "\n".join(
+        tool_input[field] for field in FIELDS if isinstance(tool_input.get(field), str)
+    )
     return "\n".join(PATCH_FILE.findall(text)) if tool == "apply_patch" else text
 
 
 def words_of(text: str) -> set:
     """Each part of a free text that can be a path, also one with a space in it."""
     plain = BETWEEN_WORDS.split(text)
-    unquoted = (QUOTING.sub(r"\1", word) for form in (SHELL_WORD, ESCAPED_WORD) for word in form.findall(text))
+    unquoted = (
+        QUOTING.sub(r"\1", word)
+        for form in (SHELL_WORD, ESCAPED_WORD)
+        for word in form.findall(text)
+    )
     spaced = (part.strip() for part in BETWEEN_QUOTES.split(text))
     return {word for word in (*plain, *unquoted, *spaced) if "/" in word}
 
 
 def paths_of(tool: str, tool_input: dict, cwd: str, home: Path) -> set:
     text = HOME_VARIABLE.sub("~", named_paths(tool, tool_input))
-    fields = {field: HOME_VARIABLE.sub("~", value) for field, value in tool_input.items()
-              if field in PATH_FIELDS and isinstance(value, str)}
+    fields = {
+        field: HOME_VARIABLE.sub("~", value)
+        for field, value in tool_input.items()
+        if field in PATH_FIELDS and isinstance(value, str)
+    }
     whole = text.split("\n") if tool == "apply_patch" else fields.values()
     bases = [cwd, *([os.path.join(cwd, expand(fields["path"], home))] if "path" in fields else [])]
-    return {os.path.join(base, expand(word, home)) for word in {*words_of(text), *whole}
-            if word and len(word) <= PATH_CHARS for base in bases}
+    return {
+        os.path.join(base, expand(word, home))
+        for word in {*words_of(text), *whole}
+        if word and len(word) <= PATH_CHARS
+        for base in bases
+    }
 
 
 def private_test(home: Path, folders):
@@ -62,12 +85,18 @@ def private_test(home: Path, folders):
         if os.path.commonpath((place, projects)) != projects:
             return False
         parts = os.path.relpath(place, projects).split(os.sep)
-        return parts[1:2] == ["memory"] and named(parts[0], folders.private) and not os.path.islink(place)
+        return (
+            parts[1:2] == ["memory"]
+            and named(parts[0], folders.private)
+            and not os.path.islink(place)
+        )
 
     def private(path: str) -> bool:
         try:
-            return any(map(private_place, {os.path.normpath(location(path)), os.path.realpath(path)}))
-        except (OSError, ValueError):
+            return any(
+                map(private_place, {os.path.normpath(location(path)), os.path.realpath(path)})
+            )
+        except OSError, ValueError:
             return False
 
     return private
@@ -77,12 +106,15 @@ def opened_note(path: str, home: Path, folders) -> str | None:
     """The name of a note in the log, or None when the path is not a note."""
     try:
         real = os.path.realpath(path)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     name = os.path.basename(real)
     if not name.endswith(".md") or name in INDEX_NAMES or not os.path.isfile(real):
         return None
-    if not (below(real, (home / "memory" / "shared", home / "memory" / "private")) or claude_project(real, home)):
+    if not (
+        below(real, (home / "memory" / "shared", home / "memory" / "private"))
+        or claude_project(real, home)
+    ):
         return None
     scope = scope_of(Path(path), home, folders)
     if scope is None:

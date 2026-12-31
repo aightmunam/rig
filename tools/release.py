@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Check the version of a release tag, and print its CHANGELOG.md entry.
 
-    python3 tools/release.py check vX.Y.Z
-    python3 tools/release.py notes vX.Y.Z
+python3 tools/release.py check vX.Y.Z
+python3 tools/release.py notes vX.Y.Z
 """
+
 from __future__ import annotations
 
 import argparse
@@ -27,7 +28,9 @@ class Versions:
 
 
 VERSIONS = {
-    "pyproject.toml": Versions(find=lambda text: [tomllib.loads(text)["project"]["version"]], count=1),
+    "pyproject.toml": Versions(
+        find=lambda text: [tomllib.loads(text)["project"]["version"]], count=1
+    ),
     "flake.nix": Versions(find=FLAKE_VERSION.findall, count=1),
     "README.md": Versions(find=INSTALL_PIN.findall, count=3),
 }
@@ -42,7 +45,7 @@ def changelog_entry(version: str) -> str:
     heading = rf"^## {re.escape(version)} - \d{{4}}-\d{{2}}-\d{{2}}[ \t]*$"
     try:
         found = re.search(rf"{heading}(.*?)(?=^## |\Z)", read("CHANGELOG.md"), re.M | re.S)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return ""
     return found[1].strip() if found else ""
 

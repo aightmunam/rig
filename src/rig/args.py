@@ -1,4 +1,5 @@
 """The arguments of each command. It imports little, so that help starts fast."""
+
 from __future__ import annotations
 
 import argparse

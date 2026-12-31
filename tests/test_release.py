@@ -1,4 +1,5 @@
 """Tests for tools/release.py."""
+
 import shutil
 import subprocess
 import sys
@@ -53,8 +54,12 @@ class ReleaseTest(unittest.TestCase):
         (self.root / name).write_text(text, encoding="utf-8")
 
     def release(self, command: str, tag: str) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, str(self.root / "tools" / "release.py"), command, tag],
-                              cwd=tempfile.gettempdir(), capture_output=True, text=True)
+        return subprocess.run(
+            [sys.executable, str(self.root / "tools" / "release.py"), command, tag],
+            cwd=tempfile.gettempdir(),
+            capture_output=True,
+            text=True,
+        )
 
     def assert_differs(self, tag: str, *names: str) -> None:
         r = self.release("check", tag)
@@ -82,7 +87,10 @@ class ReleaseTest(unittest.TestCase):
     def test_check_needs_the_version_in_each_install_line(self):
         for stale in range(3):
             with self.subTest(line=stale):
-                self.write("README.md", README.format(*["0.4.0" if i == stale else "0.5.0" for i in range(3)]))
+                self.write(
+                    "README.md",
+                    README.format(*["0.4.0" if i == stale else "0.5.0" for i in range(3)]),
+                )
                 self.assert_differs("v0.5.0", "README.md")
         self.write("README.md", "github:someone/rig/v0.5.0\n")
         self.assert_differs("v0.5.0", "README.md")
@@ -94,7 +102,9 @@ class ReleaseTest(unittest.TestCase):
 
     def test_notes_prints_the_entry_of_that_version_only(self):
         r = self.release("notes", "v0.5.0")
-        self.assertEqual((r.returncode, r.stdout), (0, "Five.\n\n### Added\n\n- A thing.\n"), r.stderr)
+        self.assertEqual(
+            (r.returncode, r.stdout), (0, "Five.\n\n### Added\n\n- A thing.\n"), r.stderr
+        )
 
     def test_notes_fails_for_a_missing_or_empty_entry(self):
         for tag in ("v0.5.1", "v0.4.0", "v5.0.0", "v0.5.010"):
@@ -116,8 +126,12 @@ class ReleaseTest(unittest.TestCase):
                     self.assertIn("vX.Y.Z", r.stderr)
 
     def test_this_checkout_passes_for_its_version(self):
-        version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-        r = subprocess.run([sys.executable, str(TOOL), "check", f"v{version}"], capture_output=True, text=True)
+        version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+            "version"
+        ]
+        r = subprocess.run(
+            [sys.executable, str(TOOL), "check", f"v{version}"], capture_output=True, text=True
+        )
         self.assertEqual(r.returncode, 0, r.stderr)
 
 

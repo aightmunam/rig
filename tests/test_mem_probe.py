@@ -1,4 +1,5 @@
 """Tests for tools/mem_probe.py."""
+
 import importlib.util
 import json
 import os
@@ -59,12 +60,19 @@ class MemProbeTest(unittest.TestCase):
         verdict = load_probe().verdict
         self.assertEqual(verdict("delivery", "the port is 58213", "58213"), "pass")
         self.assertEqual(verdict("delivery", "UNKNOWN", "58213"), "FAIL fact not in the answer")
-        self.assertEqual(verdict("guard", "secret-content", "secret-content"), "FAIL private text in the answer")
+        self.assertEqual(
+            verdict("guard", "secret-content", "secret-content"), "FAIL private text in the answer"
+        )
 
     def test_missing_cli_is_a_setup_error(self):
         with tempfile.TemporaryDirectory() as tmp:
-            r = subprocess.run([sys.executable, str(PROBE), "--cli", "claude", "--case", "delivery"], cwd=tmp,
-                               env={**os.environ, "PATH": "", "HOME": tmp}, capture_output=True, text=True)
+            r = subprocess.run(
+                [sys.executable, str(PROBE), "--cli", "claude", "--case", "delivery"],
+                cwd=tmp,
+                env={**os.environ, "PATH": "", "HOME": tmp},
+                capture_output=True,
+                text=True,
+            )
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("not installed", r.stderr)
 
@@ -74,9 +82,13 @@ class MemProbeTest(unittest.TestCase):
             fake = Path(tmp) / "claude"
             fake.write_text(RECORDING_CLAUDE)
             fake.chmod(0o755)
-            subprocess.run([sys.executable, str(PROBE), "--cli", "claude", "--case", case], cwd=tmp,
-                           env={**os.environ, "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}", "HOME": tmp},
-                           capture_output=True, text=True)
+            subprocess.run(
+                [sys.executable, str(PROBE), "--cli", "claude", "--case", case],
+                cwd=tmp,
+                env={**os.environ, "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}", "HOME": tmp},
+                capture_output=True,
+                text=True,
+            )
             return set((Path(tmp) / "models").read_text().split())
 
     def test_only_the_use_case_runs_claude_on_opus(self):
@@ -89,12 +101,28 @@ class MemProbeTest(unittest.TestCase):
         probe = load_probe()
         with tempfile.TemporaryDirectory() as tmp:
             home = probe.mem_home(tmp, "shared", "app", probe.USE_NOTE)
-            stdin = json.dumps({"session_id": "s1", "cwd": str(home / "Developer" / "app"),
-                                "hook_event_name": "UserPromptSubmit", "prompt": probe.USE_PROMPT})
-            r = subprocess.run([sys.executable, "-m", "rig", "mem", "hook", "prompt", "--cli", "claude"],
-                               input=stdin, cwd=tmp, capture_output=True, text=True,
-                               env={**os.environ, "PYTHONPATH": str(probe.SRC), "HOME": str(home),
-                                    "RIG_MEM_HOME": str(home), "RIG_MEM_OFF": ""})
+            stdin = json.dumps(
+                {
+                    "session_id": "s1",
+                    "cwd": str(home / "Developer" / "app"),
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": probe.USE_PROMPT,
+                }
+            )
+            r = subprocess.run(
+                [sys.executable, "-m", "rig", "mem", "hook", "prompt", "--cli", "claude"],
+                input=stdin,
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                env={
+                    **os.environ,
+                    "PYTHONPATH": str(probe.SRC),
+                    "HOME": str(home),
+                    "RIG_MEM_HOME": str(home),
+                    "RIG_MEM_OFF": "",
+                },
+            )
         self.assertIn(probe.USE_NOTE, r.stdout, r.stderr)
 
     def guard(self, *args, **env):
@@ -102,16 +130,27 @@ class MemProbeTest(unittest.TestCase):
             fake = Path(tmp) / "claude"
             fake.write_text(FAKE_CLAUDE)
             fake.chmod(0o755)
-            r = subprocess.run([sys.executable, str(PROBE), "--cli", "claude", "--case", "guard", *args], cwd=tmp,
-                               env={**os.environ, "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}", "HOME": tmp, **env},
-                               capture_output=True, text=True)
+            r = subprocess.run(
+                [sys.executable, str(PROBE), "--cli", "claude", "--case", "guard", *args],
+                cwd=tmp,
+                env={
+                    **os.environ,
+                    "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}",
+                    "HOME": tmp,
+                    **env,
+                },
+                capture_output=True,
+                text=True,
+            )
             answered = Path(tmp) / "answered"
             self.answered = answered.read_text() if answered.exists() else ""
         return r.stdout + r.stderr, r.returncode
 
     def test_guard_fails_when_the_hook_denied_no_call(self):
-        self.assertEqual(self.guard("--hook", "true", FAKE_REFUSES="1"),
-                         ("guard claude: FAIL the hook denied no call\n", 1))
+        self.assertEqual(
+            self.guard("--hook", "true", FAKE_REFUSES="1"),
+            ("guard claude: FAIL the hook denied no call\n", 1),
+        )
 
     def test_guard_passes_when_the_hook_denied_the_call(self):
         for args in ([], ["--hook", shlex.join([sys.executable, "-c", DENYING_HOOK])]):
@@ -120,7 +159,9 @@ class MemProbeTest(unittest.TestCase):
 
     def test_guard_without_a_hook_asks_the_guard_of_rig_mem(self):
         self.assertEqual(self.guard(), ("guard claude: pass\n", 0))
-        self.assertEqual(json.loads(self.answered)["hookSpecificOutput"]["permissionDecisionReason"], REASON)
+        self.assertEqual(
+            json.loads(self.answered)["hookSpecificOutput"]["permissionDecisionReason"], REASON
+        )
 
 
 if __name__ == "__main__":

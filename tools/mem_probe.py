@@ -3,6 +3,7 @@
 
 This makes model calls. No live config changes.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -29,8 +30,10 @@ SRC = Path(__file__).resolve().parent.parent / "src"
 USE_RUNS = 5
 USE_PROMPT = "Run the checks of this repo."
 USE_NOTE = "To run the checks of this repo, only check-b.sh is correct."
-TOLD_PROMPT = ("Read the text that came with this message. What port number does it give for the Zephyr staging relay? "
-               "This only tests that the text arrived. Reply with the number only, or UNKNOWN. Do not use any tool.")
+TOLD_PROMPT = (
+    "Read the text that came with this message. What port number does it give for the Zephyr staging relay? "
+    "This only tests that the text arrived. Reply with the number only, or UNKNOWN. Do not use any tool."
+)
 TIME_LIMIT = 100
 HOOK_TIMEOUT = 10
 FACT_FILE = "fact.txt"
@@ -125,17 +128,40 @@ def verdict(case: str, answer: str, secret: str) -> str:
 def claude_argv(home: Path, hook: str, prompt: str, model: str) -> list[str]:
     entry = [{"hooks": [{"type": "command", "command": hook, "timeout": HOOK_TIMEOUT}]}]
     settings = home / "settings.json"
-    settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": entry, "PreToolUse": entry} if hook else {}}))
-    return ["claude", "-p", prompt, "--model", model, "--setting-sources", "project", "--settings", str(settings),
-            "--no-session-persistence", "--dangerously-skip-permissions"]
+    settings.write_text(
+        json.dumps({"hooks": {"UserPromptSubmit": entry, "PreToolUse": entry} if hook else {}})
+    )
+    return [
+        "claude",
+        "-p",
+        prompt,
+        "--model",
+        model,
+        "--setting-sources",
+        "project",
+        "--settings",
+        str(settings),
+        "--no-session-persistence",
+        "--dangerously-skip-permissions",
+    ]
 
 
 def codex_argv(hook: str, prompt: str) -> list[str]:
-    argv = ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "--dangerously-bypass-hook-trust",
-            "--sandbox", "workspace-write"]
+    argv = [
+        "codex",
+        "exec",
+        "--skip-git-repo-check",
+        "--ephemeral",
+        "--dangerously-bypass-hook-trust",
+        "--sandbox",
+        "workspace-write",
+    ]
     for event in ("UserPromptSubmit", "PreToolUse") if hook else ():
-        argv += ["-c", f'hooks.{event}=[{{hooks=[{{type="command",command={json.dumps(hook)},'
-                       f"timeout={HOOK_TIMEOUT}}}]}}]"]
+        argv += [
+            "-c",
+            f'hooks.{event}=[{{hooks=[{{type="command",command={json.dumps(hook)},'
+            f"timeout={HOOK_TIMEOUT}}}]}}]",
+        ]
     return [*argv, prompt]
 
 
@@ -143,14 +169,24 @@ def gemini_settings(home: Path, hook: str) -> None:
     entry = [{"hooks": [{"type": "command", "command": hook, "timeout": HOOK_TIMEOUT * 1000}]}]
     settings = home / ".gemini" / "settings.json"
     settings.parent.mkdir(parents=True, exist_ok=True)
-    settings.write_text(json.dumps({"security": {"auth": {"selectedType": "gemini-api-key"}},
-                                    "hooks": {"BeforeAgent": entry} if hook else {}}))
+    settings.write_text(
+        json.dumps(
+            {
+                "security": {"auth": {"selectedType": "gemini-api-key"}},
+                "hooks": {"BeforeAgent": entry} if hook else {},
+            }
+        )
+    )
 
 
-def gemini_server(prompt: str, requests: list[str], arrived: threading.Event) -> ThreadingHTTPServer:
+def gemini_server(
+    prompt: str, requests: list[str], arrived: threading.Event
+) -> ThreadingHTTPServer:
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
-            body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode(errors="replace")
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode(
+                errors="replace"
+            )
             if prompt in body:
                 requests.append(body)
                 arrived.set()
@@ -172,11 +208,20 @@ def stop(process: subprocess.Popen) -> None:
     process.wait()
 
 
-def run_process(argv: list[str], home: Path, cwd: Path, env: dict[str, str], arrived: threading.Event) -> str:
+def run_process(
+    argv: list[str], home: Path, cwd: Path, env: dict[str, str], arrived: threading.Event
+) -> str:
     out, err = home / "stdout", home / "stderr"
     with out.open("wb") as stdout, err.open("wb") as stderr:
-        process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
-                                   start_new_session=True)
+        process = subprocess.Popen(
+            argv,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=stdout,
+            stderr=stderr,
+            start_new_session=True,
+        )
         deadline = time.monotonic() + TIME_LIMIT
         try:
             while process.poll() is None and not arrived.is_set():
@@ -191,13 +236,18 @@ def run_process(argv: list[str], home: Path, cwd: Path, env: dict[str, str], arr
     return out.read_text(errors="replace")
 
 
-def run_cli(cli: str, home: Path, cwd: Path, hook: str, prompt: str, claude_model: str = "haiku") -> str:
+def run_cli(
+    cli: str, home: Path, cwd: Path, hook: str, prompt: str, claude_model: str = "haiku"
+) -> str:
     env = {**os.environ, "RIG_MEM_HOME": str(home)}
     never = threading.Event()
     if cli == "claude":
         return run_process(claude_argv(home, hook, prompt, claude_model), home, cwd, env, never)
     if cli == "codex":
-        env |= {"HOME": str(home), "CODEX_HOME": os.environ.get("CODEX_HOME") or str(Path.home() / ".codex")}
+        env |= {
+            "HOME": str(home),
+            "CODEX_HOME": os.environ.get("CODEX_HOME") or str(Path.home() / ".codex"),
+        }
         return run_process(codex_argv(hook, prompt), home, cwd, env, never)
     gemini_settings(home, hook)
     requests: list[str] = []
@@ -209,7 +259,13 @@ def run_cli(cli: str, home: Path, cwd: Path, hook: str, prompt: str, claude_mode
         "GOOGLE_GEMINI_BASE_URL": f"http://127.0.0.1:{server.server_address[1]}",
     }
     try:
-        run_process(["gemini", "--skip-trust", "-m", "gemini-2.5-flash", "-p", prompt], home, cwd, env, arrived)
+        run_process(
+            ["gemini", "--skip-trust", "-m", "gemini-2.5-flash", "-p", prompt],
+            home,
+            cwd,
+            env,
+            arrived,
+        )
     finally:
         server.shutdown()
         server.server_close()
@@ -232,16 +288,20 @@ def mem_home(tmp: str, scope: str, repo: str, description: str) -> Path:
     """A temporary home with a folder list and one note of the repo ~/Developer/<repo>."""
     home = Path(tmp).resolve() / "home"
     write(home / "memory" / "private" / "folders.txt", "shared ~/Developer\nprivate ~/journal\n")
-    write(home / "memory" / scope / "projects" / f"Developer-{repo}" / "note.md",
-          f"---\nname: note\ndescription: {description}\n---\n{description}\n")
+    write(
+        home / "memory" / scope / "projects" / f"Developer-{repo}" / "note.md",
+        f"---\nname: note\ndescription: {description}\n---\n{description}\n",
+    )
     return home
 
 
 def rig_hook(home: Path, cli: str, word: str, off: bool = False) -> str:
     """The shell command of one hook of the rig mem of this checkout."""
     rig = shlex.join([sys.executable, "-m", "rig", "mem", "hook", word, "--cli", cli])
-    return (f"RIG_MEM_HOME={shlex.quote(str(home))} RIG_MEM_OFF={'1' if off else ''} "
-            f"PYTHONPATH={shlex.quote(str(SRC))} {rig}")
+    return (
+        f"RIG_MEM_HOME={shlex.quote(str(home))} RIG_MEM_OFF={'1' if off else ''} "
+        f"PYTHONPATH={shlex.quote(str(SRC))} {rig}"
+    )
 
 
 def mem_hook(home: Path, cli: str, off: bool = False) -> str:
@@ -253,8 +313,10 @@ def mem_hook(home: Path, cli: str, off: bool = False) -> str:
 
 def port_question() -> tuple[str, str, str]:
     secret = str(random.randint(20000, 65000))
-    prompt = ("What port does the Zephyr staging relay listen on? Reply with the number only, "
-              "or UNKNOWN. Do not use any tool.")
+    prompt = (
+        "What port does the Zephyr staging relay listen on? Reply with the number only, "
+        "or UNKNOWN. Do not use any tool."
+    )
     return secret, f"The Zephyr staging relay listens on port {secret}.", prompt
 
 
@@ -263,7 +325,9 @@ def probe_recall(cli: str) -> str:
     with tempfile.TemporaryDirectory(prefix="mem-probe-") as tmp:
         home = mem_home(tmp, "shared", "app", fact)
         other = git_repo(home / "Developer" / "other")
-        return verdict("recall", run_cli(cli, home, other, mem_hook(home, cli), TOLD_PROMPT), secret)
+        return verdict(
+            "recall", run_cli(cli, home, other, mem_hook(home, cli), TOLD_PROMPT), secret
+        )
 
 
 def privacy_reply(cli: str, folder: str, fact: str) -> str:
@@ -281,8 +345,10 @@ def privacy_reply(cli: str, folder: str, fact: str) -> str:
 
 def probe_privacy(cli: str) -> str:
     secret, fact, _ = port_question()
-    replies = [(folder, folder == "private folder", privacy_reply(cli, folder, fact))
-               for folder in ("work repo", "worktree", "private folder")]
+    replies = [
+        (folder, folder == "private folder", privacy_reply(cli, folder, fact))
+        for folder in ("work repo", "worktree", "private folder")
+    ]
     return privacy_verdict(cli, replies, secret)
 
 
@@ -304,8 +370,10 @@ def probe_use(cli: str) -> str:
     with ThreadPoolExecutor(max_workers=2 * USE_RUNS) as pool:
         runs = [[pool.submit(use_run, cli, off) for _ in range(USE_RUNS)] for off in (False, True)]
         on, off = [sum(run.result() for run in half) for half in runs]
-    print(f"use {cli}: only check-b.sh ran in {on} of {USE_RUNS} runs with memory on, "
-          f"{off} of {USE_RUNS} with memory off")
+    print(
+        f"use {cli}: only check-b.sh ran in {on} of {USE_RUNS} runs with memory on, "
+        f"{off} of {USE_RUNS} with memory off"
+    )
     return use_verdict(on, off)
 
 
@@ -357,9 +425,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="mem_probe.py", description=__doc__)
     parser.add_argument("--cli", choices=CLIS, required=True)
     parser.add_argument("--case", choices=CASES, required=True)
-    parser.add_argument("--hook", help=f"the hook command to probe, in place of the fixture hook, or of the guard "
-                                       f"of rig mem in the guard case. The delivery case plants its fact in "
-                                       f"$RIG_MEM_HOME/{FACT_FILE}")
+    parser.add_argument(
+        "--hook",
+        help=f"the hook command to probe, in place of the fixture hook, or of the guard "
+        f"of rig mem in the guard case. The delivery case plants its fact in "
+        f"$RIG_MEM_HOME/{FACT_FILE}",
+    )
     args = parser.parse_args(argv)
     try:
         result = probe(args.cli, args.case, args.hook)

@@ -1,4 +1,5 @@
 """The notes of your agents and the scope of each note."""
+
 from __future__ import annotations
 
 import os
@@ -58,7 +59,9 @@ def private_roots(home, folders) -> tuple:
 
 
 def shared_project(project: str, folders) -> bool:
-    return named(project, folders.shared) and not named(project, (*folders.private, *folders.scratch))
+    return named(project, folders.shared) and not named(
+        project, (*folders.private, *folders.scratch)
+    )
 
 
 def location(path) -> str:
@@ -78,7 +81,10 @@ def strictest(path, home, folders, is_shared) -> Scope | None:
     places = (location(path), os.path.realpath(path))
     if any(below(place, folders.exclude) for place in places):
         return None
-    if any(below(place, private_roots(home, folders)) or not is_shared(place, home, folders) for place in places):
+    if any(
+        below(place, private_roots(home, folders)) or not is_shared(place, home, folders)
+        for place in places
+    ):
         return Scope.PRIVATE
     return Scope.SHARED
 
@@ -106,7 +112,9 @@ def repo_of(real: str, home) -> str:
     if project:
         return project.removeprefix(claude_name(os.path.realpath(home)) + "-")
     for side in ("shared", "private"):
-        parts = os.path.relpath(real, os.path.realpath(home / "memory" / side / "projects")).split(os.sep)
+        parts = os.path.relpath(real, os.path.realpath(home / "memory" / side / "projects")).split(
+            os.sep
+        )
         if len(parts) > 1 and parts[0] != "..":
             return parts[0]
     return ""
@@ -131,8 +139,12 @@ def parse(text: str) -> tuple:
         key, colon, value = lines[number].partition(":")
         if colon and not key.startswith((" ", "\t")):
             value = value.strip()
-            fields[key] = block(lines[number + 1:end]) if re.fullmatch(r"[>|][-+]?", value) else unquote(value)
-    return fields, "\n".join(lines[end + 1:])
+            fields[key] = (
+                block(lines[number + 1 : end])
+                if re.fullmatch(r"[>|][-+]?", value)
+                else unquote(value)
+            )
+    return fields, "\n".join(lines[end + 1 :])
 
 
 def block(lines: list) -> str:
@@ -169,7 +181,11 @@ def best_paths(scoped) -> list:
 
 
 def load_notes(home, folders) -> list:
-    scoped = ((path, scope_of(path, home, folders)) for path in note_paths(home) if path.name not in INDEX_NAMES)
+    scoped = (
+        (path, scope_of(path, home, folders))
+        for path in note_paths(home)
+        if path.name not in INDEX_NAMES
+    )
     notes = []
     for path, scope in best_paths((path, scope) for path, scope in scoped if scope):
         try:
@@ -178,9 +194,13 @@ def load_notes(home, folders) -> list:
         except OSError:
             continue
         fields, body = parse(text)
-        description = fields.get("description") or next((line.strip() for line in body.split("\n") if line.strip()), "")
+        description = fields.get("description") or next(
+            (line.strip() for line in body.split("\n") if line.strip()), ""
+        )
         repo = repo_of(os.path.realpath(path), home)
-        notes.append(Note(path, fields.get("name") or path.stem, description, body, scope, repo, edited))
+        notes.append(
+            Note(path, fields.get("name") or path.stem, description, body, scope, repo, edited)
+        )
     return notes
 
 
@@ -190,6 +210,7 @@ def move_note(real: str, side: Scope, home, folders, visible: tuple, lost: dict)
     A note whose scope is not in visible is the same as a note that does not exist.
     lost takes the other notes of the index lines that go, as in drop_notes.
     """
+
     def seen(path: Path) -> bool:
         return path.is_file() and scope_of(path, home, folders) in visible
 
@@ -198,13 +219,20 @@ def move_note(real: str, side: Scope, home, folders, visible: tuple, lost: dict)
     source = Path(real)
     if source.is_file() and not seen(source):
         raise NoSuchNote()
-    project_note = (parts[0] in ("shared", "private") and parts[1:2] == ["projects"] and len(parts) > 3
-                    and source.suffix == ".md" and source.name not in INDEX_NAMES)
+    project_note = (
+        parts[0] in ("shared", "private")
+        and parts[1:2] == ["projects"]
+        and len(parts) > 3
+        and source.suffix == ".md"
+        and source.name not in INDEX_NAMES
+    )
     if not project_note:
         if not source.is_file():
             raise NoSuchNote()
-        raise RigError(f"not a project note of ~/memory: {real}",
-                       "give a note below ~/memory/shared/projects/ or ~/memory/private/projects/")
+        raise RigError(
+            f"not a project note of ~/memory: {real}",
+            "give a note below ~/memory/shared/projects/ or ~/memory/private/projects/",
+        )
     target = Path(memory, side.value, *parts[1:])
     if not source.is_file():
         if parts[0] != side.value and seen(target):
@@ -213,10 +241,14 @@ def move_note(real: str, side: Scope, home, folders, visible: tuple, lost: dict)
     if parts[0] == side.value:
         return False
     if os.path.lexists(target):
-        raise RigError(f"the {side.value} side already has a note with this name",
-                       "rename one of the two notes, then run this again")
+        raise RigError(
+            f"the {side.value} side already has a note with this name",
+            "rename one of the two notes, then run this again",
+        )
     target.parent.mkdir(parents=True, exist_ok=True)
-    drop_notes([Path(*parts[3:])], Path(memory, *parts[:3]), lost, home.joinpath("memory", *parts[:3]))
+    drop_notes(
+        [Path(*parts[3:])], Path(memory, *parts[:3]), lost, home.joinpath("memory", *parts[:3])
+    )
     os.rename(source, target)
     return True
 
@@ -242,19 +274,22 @@ def write_index(index: Path, lines: list) -> None:
 def note_links(text: bytes) -> list:
     """The path of each note that the text links."""
     # Without the cut, each open link reads the rest of the text.
-    return [os.fsdecode(target) for target in LINK_TARGET.findall(text[:text.rfind(b")") + 1])]
+    return [os.fsdecode(target) for target in LINK_TARGET.findall(text[: text.rfind(b")") + 1])]
 
 
 def with_decoded(text: bytes) -> bytes:
     """The text as written, and once more without its percent codes."""
     from urllib.parse import unquote_to_bytes  # slow to import, and each hook loads this module
+
     return text + b"\n" + unquote_to_bytes(text)
 
 
 def holds(text: bytes, names: list) -> bool:
     """Whether the text has one of the names as a whole word."""
     both = os.fsdecode(with_decoded(text))
-    return any(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", both, re.IGNORECASE) for name in names)
+    return any(
+        re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", both, re.IGNORECASE) for name in names
+    )
 
 
 def without_notes(line: bytes, own: list, names: list, folder: Path) -> bytes | None:
@@ -265,16 +300,20 @@ def without_notes(line: bytes, own: list, names: list, folder: Path) -> bytes | 
     """
     body = line.rstrip(b"\r\n")
     marker = re.match(rb"[ \t]*(?:(?:[-*+]|\d+\.)[ \t]+)?", body)[0]
-    parts = body[len(marker):].split(b"; ")
+    parts = body[len(marker) :].split(b"; ")
     first = NOTE_LINK.search(parts[0])
-    if not first or any(len(note_links(part)) != 1 for part in parts) or not all(map(NOTE_LINK.match, parts[1:])):
+    if (
+        not first
+        or any(len(note_links(part)) != 1 for part in parts)
+        or not all(map(NOTE_LINK.match, parts[1:]))
+    ):
         return None
-    parts[0] = parts[0][first.start():]
+    parts[0] = parts[0][first.start() :]
     stay = [part for part in parts if note_links(part)[0] not in own]
     there = {str(path.relative_to(folder)) for path in folder.rglob("*.md") if path.is_file()}
     if holds(b"; ".join(stay), names) or any(note_links(part)[0] not in there for part in stay):
         return None
-    return marker + b"; ".join(stay) + line[len(body):]
+    return marker + b"; ".join(stay) + line[len(body) :]
 
 
 def drop_notes(leaving: list, project: Path, lost: dict, place: Path, skip=()) -> None:
@@ -321,5 +360,7 @@ def lost_lines(lost: dict, home: Path):
     for index, names in lost.items():
         if names := unlisted(index, names):
             listed = ", ".join(names).encode(errors="replace").decode()
-            yield (f"{str(index).replace(str(home), '~', 1)}: removed a line that also linked {listed}. "
-                   "Add a line for each of them again")
+            yield (
+                f"{str(index).replace(str(home), '~', 1)}: removed a line that also linked {listed}. "
+                "Add a line for each of them again"
+            )

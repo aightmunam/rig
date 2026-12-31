@@ -1,4 +1,5 @@
 """Tests for rig mem install and uninstall. Each test runs on a temporary home."""
+
 import importlib
 import json
 import os
@@ -11,10 +12,16 @@ from unittest import mock
 
 from tests.test_mem import ROOT, MemCase
 
-WORDS = {"claude": {"SessionStart": "start", "UserPromptSubmit": "prompt", "PreToolUse": "guard"},
-         "codex": {"SessionStart": "start", "UserPromptSubmit": "prompt", "PreToolUse": "guard"},
-         "gemini": {"SessionStart": "start", "BeforeAgent": "prompt", "PreCompress": "compact"}}
-FILES = {"claude": ".claude/settings.json", "codex": ".codex/hooks.json", "gemini": ".gemini/settings.json"}
+WORDS = {
+    "claude": {"SessionStart": "start", "UserPromptSubmit": "prompt", "PreToolUse": "guard"},
+    "codex": {"SessionStart": "start", "UserPromptSubmit": "prompt", "PreToolUse": "guard"},
+    "gemini": {"SessionStart": "start", "BeforeAgent": "prompt", "PreCompress": "compact"},
+}
+FILES = {
+    "claude": ".claude/settings.json",
+    "codex": ".codex/hooks.json",
+    "gemini": ".gemini/settings.json",
+}
 GUARDED = "Bash|Read|Edit|Write|NotebookEdit|Grep|Glob"
 
 
@@ -27,11 +34,14 @@ def group(text, timeout=5, matcher=None):
     return {"matcher": matcher, **found} if matcher else found
 
 
-OTHERS = {"model": "x", "hooks": {
-    "SessionStart": [group("other one"), group("other two", matcher="startup")],
-    "PreToolUse": [group("other three")],
-    "Stop": [group("other four")],
-}}
+OTHERS = {
+    "model": "x",
+    "hooks": {
+        "SessionStart": [group("other one"), group("other two", matcher="startup")],
+        "PreToolUse": [group("other three")],
+        "Stop": [group("other four")],
+    },
+}
 
 
 class InstallCase(MemCase):
@@ -52,7 +62,9 @@ class InstallCase(MemCase):
         else:
             cmd = [sys.executable, "-m", "rig"]
             base["PYTHONPATH"] = str(ROOT / "src")
-        r = subprocess.run([*cmd, "mem", *args], cwd=self.cwd, env=base, capture_output=True, text=True)
+        r = subprocess.run(
+            [*cmd, "mem", *args], cwd=self.cwd, env=base, capture_output=True, text=True
+        )
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
         return r
 
@@ -74,8 +86,12 @@ class MergeTest(InstallCase):
         self.run_install("install", "codex")
         config = self.config("codex")
         start = config["hooks"]["SessionStart"]
-        self.assertEqual(start, [*OTHERS["hooks"]["SessionStart"], group(command("start", "codex"))])
-        self.assertEqual(config["hooks"]["PreToolUse"], [group("other three"), group(command("guard", "codex"))])
+        self.assertEqual(
+            start, [*OTHERS["hooks"]["SessionStart"], group(command("start", "codex"))]
+        )
+        self.assertEqual(
+            config["hooks"]["PreToolUse"], [group("other three"), group(command("guard", "codex"))]
+        )
         self.assertEqual(config["hooks"]["Stop"], OTHERS["hooks"]["Stop"])
         self.assertEqual(config["model"], "x")
 
@@ -100,10 +116,14 @@ class MergeTest(InstallCase):
 
     def test_changed_entry_is_replaced_in_place(self):
         old = group(command("start", "codex", "/old/place/rig"), timeout=3)
-        self.seed("codex", {"hooks": {"SessionStart": [group("other one"), old, group("other two")]}})
+        self.seed(
+            "codex", {"hooks": {"SessionStart": [group("other one"), old, group("other two")]}}
+        )
         self.run_install("install", "codex")
-        self.assertEqual(self.config("codex")["hooks"]["SessionStart"],
-                         [group("other one"), group(command("start", "codex")), group("other two")])
+        self.assertEqual(
+            self.config("codex")["hooks"]["SessionStart"],
+            [group("other one"), group(command("start", "codex")), group("other two")],
+        )
 
     def test_backup_has_the_old_text_and_mode(self):
         path = self.seed("codex")
@@ -134,7 +154,9 @@ class MergeTest(InstallCase):
         (self.home / ".nix-profile/bin/rig").unlink()
         self.seed("codex", {"hooks": {"SessionStart": [group(command("start", "codex"))]}})
         self.run_install("install", "codex", env={"RIG_MEM_BIN": str(other)})
-        self.assertEqual(self.config("codex")["hooks"]["SessionStart"], [group(command("start", "codex", other))])
+        self.assertEqual(
+            self.config("codex")["hooks"]["SessionStart"], [group(command("start", "codex", other))]
+        )
 
 
 class FailureTest(InstallCase):
@@ -147,7 +169,9 @@ class FailureTest(InstallCase):
                 self.assertEqual(bad.read_text(), text)
                 self.assertEqual(self.backups("codex"), [])
                 for cli in ("claude", "gemini"):
-                    self.assertEqual(list((self.config(cli) or {}).get("hooks", {})), list(WORDS[cli]))
+                    self.assertEqual(
+                        list((self.config(cli) or {}).get("hooks", {})), list(WORDS[cli])
+                    )
 
     def test_file_changed_during_merge_is_merged_again(self):
         path = self.seed("codex")
@@ -201,7 +225,9 @@ class FailureTest(InstallCase):
     def test_leftover_temporary_file_does_not_block(self):
         self.write(".codex/.rig-mem-leftover", "x")
         self.run_install("install", "codex")
-        self.assertEqual(sorted(os.listdir(self.home / ".codex")), [".rig-mem-leftover", "hooks.json"])
+        self.assertEqual(
+            sorted(os.listdir(self.home / ".codex")), [".rig-mem-leftover", "hooks.json"]
+        )
 
     def test_rig_without_mem_is_refused(self):
         for name, body in (("old", "exit 2"), ("missing", None)):
@@ -218,8 +244,11 @@ class FailureTest(InstallCase):
         self.rig("exec sleep 30")
         install = importlib.import_module("rig.mem.install")
         environ = {k: v for k, v in os.environ.items() if k != "RIG_MEM_BIN"}
-        with mock.patch.dict(os.environ, {**environ, "HOME": str(self.home)}, clear=True), \
-                mock.patch.object(install, "CHECK_TIMEOUT", 0.2), self.assertRaises(install.RigError):
+        with (
+            mock.patch.dict(os.environ, {**environ, "HOME": str(self.home)}, clear=True),
+            mock.patch.object(install, "CHECK_TIMEOUT", 0.2),
+            self.assertRaises(install.RigError),
+        ):
             install.check_binary()
 
     def test_binary_that_the_key_cannot_find_is_refused(self):
@@ -238,8 +267,13 @@ class FailureTest(InstallCase):
 class CheckTest(InstallCase):
     def trust(self, *positions):
         path = self.home.resolve() / FILES["codex"]
-        self.write(".codex/config.toml", "".join(
-            f'[hooks.state."{path}:{position}"]\ntrusted_hash = "sha256:0"\n' for position in positions))
+        self.write(
+            ".codex/config.toml",
+            "".join(
+                f'[hooks.state."{path}:{position}"]\ntrusted_hash = "sha256:0"\n'
+                for position in positions
+            ),
+        )
 
     def check(self, *args, code):
         return self.run_install("install", "--check", *args, code=code).stdout.splitlines()
@@ -266,15 +300,25 @@ class CheckTest(InstallCase):
         self.seed("codex")
         self.run_install("install", "codex")
         for name, positions, expected in (
-                ("no file", None, ["SessionStart", "UserPromptSubmit", "PreToolUse"]),
-                ("other positions", ("session_start:0:0", "user_prompt_submit:0:0", "pre_tool_use:0:0"),
-                 ["SessionStart", "PreToolUse"]),
-                ("our positions", ("session_start:2:0", "user_prompt_submit:0:0", "pre_tool_use:1:0"), [])):
+            ("no file", None, ["SessionStart", "UserPromptSubmit", "PreToolUse"]),
+            (
+                "other positions",
+                ("session_start:0:0", "user_prompt_submit:0:0", "pre_tool_use:0:0"),
+                ["SessionStart", "PreToolUse"],
+            ),
+            (
+                "our positions",
+                ("session_start:2:0", "user_prompt_submit:0:0", "pre_tool_use:1:0"),
+                [],
+            ),
+        ):
             with self.subTest(name):
                 if positions:
                     self.trust(*positions)
-                self.assertEqual(self.check("codex", code=1 if expected else 0),
-                                 [f"codex {event}: not trusted" for event in expected])
+                self.assertEqual(
+                    self.check("codex", code=1 if expected else 0),
+                    [f"codex {event}: not trusted" for event in expected],
+                )
 
     def test_config_toml_that_cannot_be_parsed_is_not_trusted(self):
         self.run_install("install", "codex")
@@ -286,15 +330,22 @@ class CheckTest(InstallCase):
     def test_status_names_the_state_of_the_hooks(self):
         self.run_install("install", "claude", "codex")
         lines = self.run_install("status").stdout.splitlines()
-        self.assertEqual([line for line in lines if " hooks: " in line],
-                         ["claude hooks: installed", "codex hooks: not trusted", "gemini hooks: missing"])
+        self.assertEqual(
+            [line for line in lines if " hooks: " in line],
+            ["claude hooks: installed", "codex hooks: not trusted", "gemini hooks: missing"],
+        )
 
 
 class UninstallTest(InstallCase):
     def test_uninstall_restores_the_other_hooks(self):
         empty = {"hooks": {"SessionStart": [], "Stop": []}}
-        for name, start in (("other groups", OTHERS), ("empty lists", empty), ("empty hooks", {"hooks": {}}),
-                            ("no hooks", {"model": "x"}), ("no file", None)):
+        for name, start in (
+            ("other groups", OTHERS),
+            ("empty lists", empty),
+            ("empty hooks", {"hooks": {}}),
+            ("no hooks", {"model": "x"}),
+            ("no file", None),
+        ):
             with self.subTest(name):
                 for cli, rel in FILES.items():
                     (self.home / rel).unlink(missing_ok=True)
@@ -310,13 +361,27 @@ class UninstallTest(InstallCase):
         self.run_install("install", "codex")
         config = self.config("codex")
         config["hooks"]["SessionStart"].append(group("later"))
-        config["hooks"]["UserPromptSubmit"][0]["hooks"].append({"type": "command", "command": "joined"})
+        config["hooks"]["UserPromptSubmit"][0]["hooks"].append(
+            {"type": "command", "command": "joined"}
+        )
         self.seed("codex", config)
         self.run_install("uninstall")
-        self.assertEqual(self.config("codex"), {"hooks": {
-            "SessionStart": [{"hooks": []}, group("later")],
-            "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "true"},
-                                            {"type": "command", "command": "joined"}]}]}})
+        self.assertEqual(
+            self.config("codex"),
+            {
+                "hooks": {
+                    "SessionStart": [{"hooks": []}, group("later")],
+                    "UserPromptSubmit": [
+                        {
+                            "hooks": [
+                                {"type": "command", "command": "true"},
+                                {"type": "command", "command": "joined"},
+                            ]
+                        }
+                    ],
+                }
+            },
+        )
 
 
 class CommandTest(InstallCase):
@@ -330,9 +395,15 @@ class CommandTest(InstallCase):
             for cli, events in WORDS.items():
                 for event in events:
                     with self.subTest((name, cli, event)):
-                        groups = (self.config(cli) or {}).get("hooks", {}).get(event, [group("false")])
-                        r = subprocess.run(["sh", "-c", groups[-1]["hooks"][0]["command"]], capture_output=True,
-                                           text=True, env={**os.environ, "HOME": str(self.home)})
+                        groups = (
+                            (self.config(cli) or {}).get("hooks", {}).get(event, [group("false")])
+                        )
+                        r = subprocess.run(
+                            ["sh", "-c", groups[-1]["hooks"][0]["command"]],
+                            capture_output=True,
+                            text=True,
+                            env={**os.environ, "HOME": str(self.home)},
+                        )
                         self.assertEqual((r.returncode, r.stdout), (0, ""))
 
 

@@ -1,4 +1,5 @@
 """Answer the hooks of the agent CLIs. A hook prints its JSON or nothing, and never fails."""
+
 from __future__ import annotations
 
 import os
@@ -14,8 +15,17 @@ from rig.mem.cli import shown as short_path
 from rig.mem.guard import guard
 from rig.mem.notes import claude_name, load_notes, read_text
 from rig.mem.recall import recall, recall_text
-from rig.mem.state import (CLIS, PROFILE_CHARS, forget, log_event, mark_shown, note_key, profile_path,
-                           remove_old_sessions, shown)
+from rig.mem.state import (
+    CLIS,
+    PROFILE_CHARS,
+    forget,
+    log_event,
+    mark_shown,
+    note_key,
+    profile_path,
+    remove_old_sessions,
+    shown,
+)
 
 TIME_LIMIT = 0.9
 
@@ -46,7 +56,7 @@ def main_checkout(cwd: Path) -> Path | None:
             return folder
         text = read_text(dot_git) if dot_git.is_file() else None
         if text and text.startswith("gitdir:"):
-            gitdir = Path(os.path.realpath(folder / text[len("gitdir:"):].strip()))
+            gitdir = Path(os.path.realpath(folder / text[len("gitdir:") :].strip()))
             if gitdir.parent.name != "worktrees":
                 return folder
             common = gitdir.parent.parent
@@ -58,7 +68,9 @@ def repo_name(cwd: Path, home: Path) -> str:
     checkout = main_checkout(cwd)
     if checkout is None:
         return ""
-    return claude_name(os.path.realpath(checkout)).removeprefix(claude_name(os.path.realpath(home)) + "-")
+    return claude_name(os.path.realpath(checkout)).removeprefix(
+        claude_name(os.path.realpath(home)) + "-"
+    )
 
 
 def profile_text(home: Path) -> str:
@@ -80,11 +92,16 @@ def start(call: Call) -> str:
 
 def prompt(call: Call) -> str:
     seen = shown(call.home, call.session)
-    notes = [n for n in load_notes(call.home, call.folders)
-             if n.scope in ACCESS[call.kind].recall and note_key(n.path) not in seen]
+    notes = [
+        n
+        for n in load_notes(call.home, call.folders)
+        if n.scope in ACCESS[call.kind].recall and note_key(n.path) not in seen
+    ]
     found = recall(notes, call.payload["prompt"], repo_name(call.cwd, call.home))
     text, used = recall_text(found, lambda path: short_path(path, call.home))
-    call.log["notes"] = [short_path(n.path, call.home) if n.scope.value == "shared" else "private" for n in used]
+    call.log["notes"] = [
+        short_path(n.path, call.home) if n.scope.value == "shared" else "private" for n in used
+    ]
     call.later.append(lambda: mark_shown(call.home, call.session, [n.path for n in used]))
     return text
 
@@ -111,8 +128,12 @@ def adds_context(handler):
     return lambda call: {"additionalContext": text} if (text := handler(call)) else {}
 
 
-HANDLERS = {"start": adds_context(start), "prompt": adds_context(prompt), "compact": adds_context(compact),
-            "guard": check_call}
+HANDLERS = {
+    "start": adds_context(start),
+    "prompt": adds_context(prompt),
+    "compact": adds_context(compact),
+    "guard": check_call,
+}
 
 
 def run_hook(word: str, cli: str, stdin: str, later: list) -> str:
@@ -126,7 +147,11 @@ def run_hook(word: str, cli: str, stdin: str, later: list) -> str:
         return ""
     home = mem_home()
     payload = json.loads(stdin)
-    cwd, session, event = Path(payload["cwd"]), str(payload["session_id"]), payload["hook_event_name"]
+    cwd, session, event = (
+        Path(payload["cwd"]),
+        str(payload["session_id"]),
+        payload["hook_event_name"],
+    )
     folders = read_folders(home)
     kind = folder_of(cwd, home, folders)
     log = {"event": word, "session": session[:80], "folder": kind.value}
@@ -174,5 +199,9 @@ def hook(argv: list) -> int:
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
     except Exception as e:
-        log_event(mem_home(), cli, {"event": word if word in HANDLERS else "unknown", "error": type(e).__name__})
+        log_event(
+            mem_home(),
+            cli,
+            {"event": word if word in HANDLERS else "unknown", "error": type(e).__name__},
+        )
     return 0
