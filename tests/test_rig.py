@@ -981,6 +981,18 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(r.stdout.strip(), "ok demo")
 
+    def test_roots_are_absolute(self):
+        for root, name, default in (
+            (config.verify_root, "RIG_VERIFY_DIR", "~/.agents/verify"),
+            (config.cache_root, "RIG_CACHE_DIR", "~/.cache/rig"),
+        ):
+            for value, expected in (("rel", Path.cwd() / "rel"), ("", Path(default).expanduser())):
+                with (
+                    self.subTest(name=name, value=value),
+                    mock.patch.dict(os.environ, {name: value}),
+                ):
+                    self.assertEqual(root(), expected)
+
     def test_expand_unknown_name_raises_config_error(self):
         self.assertEqual(config.expand("{port.app}/x", {"port.app": "18999"}), "18999/x")
         with self.assertRaises(errors.ConfigError):

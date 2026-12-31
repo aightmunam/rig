@@ -23,12 +23,17 @@ from rig.domain.app import (
 from rig.errors import ConfigError
 
 
+def _root(name: str, default: str) -> Path:
+    # Steps run in other dirs, so a relative path must not reach {run} or {skill}.
+    return Path(os.environ.get(name) or default).expanduser().absolute()
+
+
 def verify_root() -> Path:
-    return Path(os.environ.get("RIG_VERIFY_DIR", "~/.agents/verify")).expanduser()
+    return _root("RIG_VERIFY_DIR", "~/.agents/verify")
 
 
 def cache_root() -> Path:
-    return Path(os.environ.get("RIG_CACHE_DIR", "~/.cache/rig")).expanduser()
+    return _root("RIG_CACHE_DIR", "~/.cache/rig")
 
 
 def private_dir(path: Path) -> Path:
