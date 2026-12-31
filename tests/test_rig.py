@@ -1142,17 +1142,6 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             with self.subTest(text), self.assertRaisesRegex(errors.StateError, text):
                 self.read_changed_state(**changes)
 
-    def test_write_state_drops_server_shape(self):
-        lane = lanes.Lane("demo", "main")
-        with mock.patch.dict(os.environ, self.env):
-            lanes.write_state(lane, self.run_state(run_domain.Phase.UP))
-            self.assertNotIn("shape", json.loads(lane.state_path.read_text()))
-            fields = dataclasses.asdict(self.run_state(run_domain.Phase.UP))
-            lanes.write_state(
-                lane, run_domain.WorkerRun(**{**fields, "phase": run_domain.Phase.UP})
-            )
-            self.assertEqual(json.loads(lane.state_path.read_text())["shape"], "worker")
-
     def test_each_shape_reads_back_what_it_wrote(self):
         lane = lanes.Lane("demo", "main")
         fields = dataclasses.asdict(self.run_state(run_domain.Phase.UP))
@@ -1671,19 +1660,6 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
             encoding="utf-8",
         )
         return path
-
-    def test_main_state_file_keeps_0_2_1_keys(self):
-        tree = self.run_checkout()
-        self.up_ok(tree)
-        lane_a = self.make_worktree(tree, "lane-a")
-        self.up_ok(lane_a)
-        main = json.loads((self.tmp / "cache" / "demo" / "run" / "state.json").read_text())
-        self.assertNotIn("lane", main)
-        self.assertNotIn("slot", main)
-        named = json.loads(
-            (self.tmp / "cache" / "demo" / "lanes" / "lane-a" / "run" / "state.json").read_text()
-        )
-        self.assertEqual((named["lane"], named["slot"]), ("lane-a", 1))
 
     def test_cleanup_refuses_while_up_is_starting(self):
         lane_a, _ = self.two_lanes()

@@ -100,17 +100,6 @@ def write_state(lane: Lane, state: RunState) -> None:
         "pid": state.pid,
         "shape": state.shape.value,
     }
-    # Lane main at slot 0 drops lane and slot.
-    # So a 0.2.1 rig can read a state with no compose project.
-    if state.lane == MAIN_LANE:
-        del data["lane"]
-    if state.slot == 0:
-        del data["slot"]
-    if isinstance(state, ServerRun):
-        del data["shape"]
-    for key in ("compose_project", "compose_file"):
-        if data[key] is None:
-            del data[key]
     tmp.write_text(json.dumps(data), encoding="utf-8")
     os.replace(tmp, path)
 
