@@ -17,6 +17,7 @@ jobs:
       - run: ruff check --output-format=github .
       - run: ruff format --check .
       - run: mypy
+      - run: complexipy
 
   test:
     runs-on: ${{ matrix.os }}

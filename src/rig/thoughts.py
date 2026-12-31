@@ -720,6 +720,17 @@ def inside(path: Path, folder: Path) -> bool:
 REMOVED = ("searchable", "CLAUDE.md")
 
 
+def plan_link(s: Settings, local: Path, target: Path, planned: dict[Path, bytes]) -> list[Action]:
+    actions = []
+    if local.is_dir() and not local.is_symlink():
+        actions += plan_absorb(s, local, target, planned)
+    if local.is_symlink() and not links_to(local, target):
+        actions.append(Action("relink", str(local), str(target)))
+    elif not (local.is_symlink() and target.is_dir()):
+        actions.append(Action("link", str(local), str(target)))
+    return actions
+
+
 def plan_init(s: Settings, checkout: Path, common: Path) -> list[Action]:
     folder = checkout / "thoughts"
     targets = link_targets(s, checkout.name)
@@ -732,13 +743,7 @@ def plan_init(s: Settings, checkout: Path, common: Path) -> list[Action]:
         if p.name not in REMOVED and (p.is_symlink() and p.name not in targets or p.is_file())
     ]
     for name, target in targets.items():
-        local = folder / name
-        if local.is_dir() and not local.is_symlink():
-            actions += plan_absorb(s, local, target, planned)
-        if local.is_symlink() and not links_to(local, target):
-            actions.append(Action("relink", str(local), str(target)))
-        elif not (local.is_symlink() and target.is_dir()):
-            actions.append(Action("link", str(local), str(target)))
+        actions += plan_link(s, folder / name, target, planned)
     moves = [Path(a.detail) for a in actions if a.kind in ("absorb", "conflict")]
     for path in [*targets.values(), *moves]:
         if inside(path, folder):
