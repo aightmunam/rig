@@ -54,10 +54,11 @@ def resolve_checkout(cwd: Path, override: str | None) -> Checkout:
             f"{start} is not inside a git checkout",
             "cd into a checkout of the repo (main or a worktree), or set RIG_REPO to its path",
         )
-    if len(lines) not in (3, 4):
+    # A git older than 2.31 prints the unknown --path-format flag as the first line.
+    if len(lines) not in (3, 4) or not all(Path(line).is_absolute() for line in lines[:3]):
         raise RigError(
             f"git printed unexpected paths for {start}: {lines}",
-            "use git 2.31 or newer, and a checkout path without a newline",
+            "run git --version: rig needs git 2.31 or newer, and a checkout path without a newline",
         )
     tree, common, git_dir = lines[0], lines[1], Path(lines[2])
     return Checkout(
