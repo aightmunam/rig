@@ -233,7 +233,7 @@ def write_index(index: Path, lines: list[bytes]) -> None:
 
 def note_links(text: bytes) -> list[str]:
     """The path of each note that the text links."""
-    from rig.domain.index import link_targets  # slow to import, and each hook loads this module
+    from rig.domain.index import link_targets
 
     return list(map(os.fsdecode, link_targets(text)))
 

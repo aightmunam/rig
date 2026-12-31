@@ -19,8 +19,13 @@ NOTE_LINK = re.compile(LINK_TEXT + LINK_TARGET.pattern)
 
 @dataclass(frozen=True)
 class IndexPart:
+    """A text with exactly one link to a note."""
+
     text: bytes
-    target: bytes
+
+    @property
+    def target(self) -> bytes:
+        return link_targets(self.text)[0]
 
 
 @dataclass(frozen=True)
@@ -72,5 +77,4 @@ def split_line(line: bytes) -> IndexLine | None:
     ):
         return None
     texts[0] = texts[0][first.start() :]
-    parts = (IndexPart(text, link_targets(text)[0]) for text in texts)
-    return IndexLine(marker, tuple(parts), line[len(body) :])
+    return IndexLine(marker, tuple(map(IndexPart, texts)), line[len(body) :])

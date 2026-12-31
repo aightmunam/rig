@@ -544,6 +544,7 @@ class StatusTest(HookCase):
             {"rig.domain.recall", "rig.mem.recall"},
         )
         link = {"rig.domain.link", "rig.mem.link"}
+        index = {"rig.domain.index"}
         run = {f"rig.domain.{name}" for name in ("app", "lane", "run", "slots")}
         self.note("one")
         env = {**os.environ, "HOME": str(self.home), "PYTHONPATH": str(ROOT / "src")}
@@ -561,7 +562,7 @@ class StatusTest(HookCase):
                     text=True,
                 )
                 loaded = set(r.stderr.split())
-                self.assertEqual(loaded & (guard | recall | link | run), needed)
+                self.assertEqual(loaded & (guard | recall | link | index | run), needed)
 
     def test_status_of_a_new_home(self):
         (self.home / "memory/private/folders.txt").unlink()
