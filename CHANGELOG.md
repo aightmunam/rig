@@ -26,7 +26,7 @@ See [docs/mem.md](https://github.com/aightmunam/rig/blob/v0.5.0/docs/mem.md).
 ### Changed
 
 - `rig up` checks the `ready` probes more often in the first seconds, so an app that starts fast is ready sooner.
-- `rig up` now watches a worker for 0.5 seconds after its `ready` probes pass, and fails when the worker exits in that time. 0.4.0 checked the worker one time, up to 1 second after its ready text. So a worker that exits later than 0.5 seconds after its ready text could fail `rig up` in 0.4.0, and now passes. `rig doctor` still finds that it stopped.
+- `rig up` now watches a worker for 0.5 seconds after its `ready` probes pass, and fails when the worker exits in that time. 0.4.0 checked the worker one time, up to 1 second after its ready text. So a worker that exits more than 0.5 seconds after its ready text could fail `rig up` in 0.4.0, and can now pass. `rig doctor` still finds that it stopped.
 
 ### Fixed
 
