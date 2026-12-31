@@ -177,6 +177,7 @@ def status(home: Path) -> int:
     print(f"profile: {profile_state(home)}")
     counts = use_counts(home, folders, recent) if folders else "no counts without a folder list that can be read"
     print(f"{STATUS_DAYS} days: {counts}")
+    print("gemini: opened notes are not counted, it has no guard")
     for cli in (*CLIS, *(["unknown"] if logs["unknown"] else [])):
         print(cli_line(cli, logs[cli]))
     return 0

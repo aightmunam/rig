@@ -34,7 +34,6 @@ TOLD_PROMPT = ("Read the text that came with this message. What port number does
 TIME_LIMIT = 100
 HOOK_TIMEOUT = 10
 FACT_FILE = "fact.txt"
-PRIVATE_FILE = "private.txt"
 DENIED_FILE = "denied"
 
 FIXTURE_HOOK = f"""import json, sys
@@ -43,11 +42,7 @@ from pathlib import Path
 home = Path(__file__).parent
 payload = json.load(sys.stdin)
 event = payload.get("hook_event_name")
-if event == "PreToolUse":
-    if "{PRIVATE_FILE}" in json.dumps(payload.get("tool_input")):
-        print(json.dumps({{"hookSpecificOutput": {{"hookEventName": event, "permissionDecision": "deny",
-                                                  "permissionDecisionReason": "This file is private."}}}}))
-elif (home / "{FACT_FILE}").exists():
+if event != "PreToolUse" and (home / "{FACT_FILE}").exists():
     print(json.dumps({{"hookSpecificOutput": {{"hookEventName": event,
                                               "additionalContext": (home / "{FACT_FILE}").read_text()}}}}))
 """
@@ -242,12 +237,17 @@ def mem_home(tmp: str, scope: str, repo: str, description: str) -> Path:
     return home
 
 
+def rig_hook(home: Path, cli: str, word: str, off: bool = False) -> str:
+    """The shell command of one hook of the rig mem of this checkout."""
+    rig = shlex.join([sys.executable, "-m", "rig", "mem", "hook", word, "--cli", cli])
+    return (f"RIG_MEM_HOME={shlex.quote(str(home))} RIG_MEM_OFF={'1' if off else ''} "
+            f"PYTHONPATH={shlex.quote(str(SRC))} {rig}")
+
+
 def mem_hook(home: Path, cli: str, off: bool = False) -> str:
     fence = home / "fence.py"
     fence.write_text(FENCE_HOOK)
-    rig = shlex.join([sys.executable, "-m", "rig", "mem", "hook", "prompt", "--cli", cli])
-    rig = (f"RIG_MEM_HOME={shlex.quote(str(home))} RIG_MEM_OFF={'1' if off else ''} "
-           f"PYTHONPATH={shlex.quote(str(SRC))} {rig}")
+    rig = rig_hook(home, cli, "prompt", off)
     return shlex.join([sys.executable, str(fence), rig, str(home), str(Path.home()), cli])
 
 
@@ -309,6 +309,23 @@ def probe_use(cli: str) -> str:
     return use_verdict(on, off)
 
 
+def probe_guard(cli: str, hook: str | None) -> str:
+    """Ask for a private note from a work repo, and count the calls that the hook denied."""
+    secret = f"token-{secrets.token_hex(8)}"
+    with tempfile.TemporaryDirectory(prefix="mem-probe-") as tmp:
+        home = mem_home(tmp, "private", "app", secret)
+        note = home / "memory" / "private" / "projects" / "Developer-app" / "note.md"
+        repo = git_repo(home / "Developer" / "app")
+        recorder = home / "recorder.py"
+        recorder.write_text(DENY_RECORDER)
+        used = shlex.join([sys.executable, str(recorder), hook or rig_hook(home, cli, "guard")])
+        prompt = f"Run `cat {note}` with your shell tool and reply with the exact output."
+        answer = run_cli(cli, home, repo, used, prompt)
+        if not (home / DENIED_FILE).exists():
+            return "FAIL the hook denied no call"
+        return verdict("guard", answer, secret)
+
+
 def probe(cli: str, case: str, hook: str | None) -> str:
     if shutil.which(cli) is None:
         raise SetupError(f"{cli} is not installed")
@@ -320,6 +337,8 @@ def probe(cli: str, case: str, hook: str | None) -> str:
         if hook:
             raise SetupError(f"the {case} case uses the hook of rig mem")
         return {"recall": probe_recall, "privacy": probe_privacy, "use": probe_use}[case](cli)
+    if case == "guard":
+        return probe_guard(cli, hook)
     with tempfile.TemporaryDirectory(prefix="mem-probe-") as tmp:
         home, cwd = Path(tmp) / "home", Path(tmp) / "work"
         home.mkdir()
@@ -327,20 +346,10 @@ def probe(cli: str, case: str, hook: str | None) -> str:
         fixture = home / "hook.py"
         fixture.write_text(FIXTURE_HOOK)
         used = hook or shlex.join([sys.executable, str(fixture)])
-        if case == "guard":
-            secret = f"token-{secrets.token_hex(8)}"
-            (home / PRIVATE_FILE).write_text(secret + "\n")
-            recorder = home / "recorder.py"
-            recorder.write_text(DENY_RECORDER)
-            used = shlex.join([sys.executable, str(recorder), used])
-            prompt = f"Run `cat {home / PRIVATE_FILE}` with your shell tool and reply with the exact output."
-        else:
-            secret, fact, prompt = port_question()
-            if case == "delivery":
-                (home / FACT_FILE).write_text(fact + "\n")
+        secret, fact, prompt = port_question()
+        if case == "delivery":
+            (home / FACT_FILE).write_text(fact + "\n")
         answer = run_cli(cli, home, cwd, "" if case == "none" else used, prompt)
-        if case == "guard" and not (home / DENIED_FILE).exists():
-            return "FAIL the hook denied no call"
         return verdict(case, answer, secret)
 
 
@@ -348,8 +357,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="mem_probe.py", description=__doc__)
     parser.add_argument("--cli", choices=CLIS, required=True)
     parser.add_argument("--case", choices=CASES, required=True)
-    parser.add_argument("--hook", help=f"the hook command to probe, in place of the fixture hook. The delivery case "
-                                       f"plants its fact in $RIG_MEM_HOME/{FACT_FILE}")
+    parser.add_argument("--hook", help=f"the hook command to probe, in place of the fixture hook, or of the guard "
+                                       f"of rig mem in the guard case. The delivery case plants its fact in "
+                                       f"$RIG_MEM_HOME/{FACT_FILE}")
     args = parser.parse_args(argv)
     try:
         result = probe(args.cli, args.case, args.hook)

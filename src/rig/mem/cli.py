@@ -188,7 +188,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("note", help="the path of the note")
     p.add_argument("side", choices=("shared", "private"))
     p.set_defaults(run=scope)
-    commands.add_parser("hook", help="Answer a hook of an agent CLI: start, prompt or compact, with JSON on stdin.")
+    commands.add_parser("hook", help="Answer a hook of an agent CLI: start, prompt, compact or guard, with JSON on stdin.")
     p = commands.add_parser("status", help="Show what the hooks did.")
     p.set_defaults(run=status)
     return parser

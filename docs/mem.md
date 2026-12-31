@@ -1,7 +1,7 @@
 # rig mem
 
 `rig mem` searches and checks the notes of your agents and the pages of `~/thoughts`.
-Its hooks give an agent your profile and the notes that fit a prompt.
+Its hooks give an agent your profile and the notes that fit a prompt, and deny a tool call that names a private path in a work folder.
 The folder that you run it from decides which notes it shows.
 
 ## Commands
@@ -13,6 +13,7 @@ The folder that you run it from decides which notes it shows.
 | `rig mem scope <note> shared\|private` | Moves a note between `~/memory/shared/projects/<project>/` and `~/memory/private/projects/<project>/`. It removes the line of the note from each `MEMORY.md` of the project that the note leaves. |
 | `rig mem status` | Shows the state of the folder list and of the profile, and what the hooks did. It names no path and no note. |
 | `rig mem hook start\|prompt\|compact --cli claude\|codex\|gemini` | Answers one hook of an agent CLI. See [Hooks](#hooks). |
+| `rig mem hook guard --cli claude\|codex` | Answers the hook that runs before a tool call. See [The guard](#the-guard). |
 
 Exit codes:
 
@@ -103,13 +104,16 @@ The hook reads `cwd`, `session_id` and `hook_event_name` from it.
 | `start` | Prints [the profile](#the-profile) when `source` is `startup`, `clear` or `compact`. With `compact`, the session can get each note again. It removes the data of sessions that are more than 30 days old. |
 | `prompt` | Reads `prompt` and prints at most 3 notes that fit it. |
 | `compact` | Prints nothing. The session can get each note again. |
+| `guard` | Runs before a tool call, for Claude and Codex. It [denies a private path](#the-guard) and logs each opened note. |
 
 A hook prints nothing or one JSON object, `{"hookSpecificOutput": {"hookEventName": ..., "additionalContext": ...}}`.
+A denial of `guard` has `"permissionDecision": "deny"` and `permissionDecisionReason` in place of `additionalContext`. `guard` never prints `allow`.
 It exits with `0` also after a failure, and it stops after 1 second.
-A folder list that cannot be read makes each hook print nothing.
+A folder list that cannot be read makes each hook print nothing, so `guard` then allows each call.
 
 Set `RIG_MEM_OFF=1` to turn off the profile and the recall of notes. With no value or an empty value they are on.
 The hooks still remove old session data, and a session can still get each note again after a compaction.
+`guard` stays on: it still denies and still logs each opened note.
 Set `RIG_MEM_HOME` to a folder to use it in place of your home folder.
 
 Small models such as Haiku can ignore the notes, also when a note bears on the task.
@@ -122,6 +126,26 @@ Small models such as Haiku can ignore the notes, also when a note bears on the t
 - A session gets each note one time.
 - The text has at most 1,800 characters, and each description at most 300.
 - Only the first 4,000 characters of the prompt count. Text in `<system-reminder>` or `<hook_context>` does not count, and a `<task-notification>` message gets no notes.
+
+## The guard
+
+`guard` denies a tool call when the session is in a folder that sees shared notes only, and the call names one of these paths:
+
+- A `private` path of the folder list, or a path below it.
+- A path below `~/memory`, except `~/memory/shared` and `~/memory/profile.md`. `~/memory` itself and the folder list are denied.
+- The Claude note folder of a project below a `private` path, when it is a real folder and not a link.
+
+It reads the fields `command`, `file_path`, `path`, `notebook_path` and `pattern` of the call, and the file lines of a Codex patch.
+It follows `..` and links, also for a file that does not exist.
+It does not read the text that a call writes into a file.
+A shell command that only talks about a private path, for example in a commit message, is also denied.
+
+The guard stops accidents and is not a sandbox.
+A `cd` in one step, a script that opens a file, or a wide search such as `rg x ~` can still reach private files.
+
+In each folder, `guard` logs a call that names a note that exists, below `~/memory/shared`, `~/memory/private` or in a Claude note folder.
+A call of `Write`, `Edit`, `NotebookEdit`, `apply_patch` or `Glob` does not open a note, and a denied call opens none.
+Gemini has no guard, so its opened notes are not counted.
 
 ## The profile
 
@@ -140,6 +164,7 @@ Before you ask the user for a fact, run rig mem search <words>.
 folder list: ok
 profile: present (131 characters)
 30 days: 2 of 5 notes shown, 1 opened, 1 search, 3 never shown
+gemini: opened notes are not counted, it has no guard
 claude: last recall 2026-05-01 09:30, 2 notes; last error none
 codex: last recall never; last error none
 gemini: last recall never; last error none
@@ -157,7 +182,7 @@ The hooks write to `~/.local/state/rig/mem/`:
 | Field | Contents |
 |---|---|
 | `time` | Seconds since 1970. |
-| `event` | `start`, `prompt`, `compact`, `search`, `opened` or `unknown`. |
+| `event` | `start`, `prompt`, `compact`, `search`, `opened` or `unknown`. The error of a `guard` call has `guard`. |
 | `session` | The session id, at most 80 characters. |
 | `folder` | `private`, `scratch` or `work`. |
 | `notes` | The paths of the notes. The path of a private note is the word `private`. |

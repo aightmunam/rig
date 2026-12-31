@@ -11,6 +11,7 @@ from pathlib import Path
 
 from rig.mem.access import ACCESS, folder_of, mem_home, read_folders
 from rig.mem.cli import shown as short_path
+from rig.mem.guard import guard
 from rig.mem.notes import claude_name, load_notes, read_text
 from rig.mem.recall import recall, recall_text
 from rig.mem.state import (CLIS, PROFILE_CHARS, forget, log_event, mark_shown, note_key, profile_path,
@@ -93,7 +94,19 @@ def compact(call: Call) -> str:
     return ""
 
 
-HANDLERS = {"start": start, "prompt": prompt, "compact": compact}
+def check_call(call: Call) -> dict:
+    reason, opened = guard(call.payload, call.home, call.folders)
+    if opened:
+        call.log.update(event="opened", notes=opened)
+    return {"permissionDecision": "deny", "permissionDecisionReason": reason} if reason else {}
+
+
+def adds_context(handler):
+    return lambda call: {"additionalContext": text} if (text := handler(call)) else {}
+
+
+HANDLERS = {"start": adds_context(start), "prompt": adds_context(prompt), "compact": adds_context(compact),
+            "guard": check_call}
 
 
 def run_hook(word: str, cli: str, stdin: str, later: list) -> str:
@@ -111,10 +124,11 @@ def run_hook(word: str, cli: str, stdin: str, later: list) -> str:
     folders = read_folders(home)
     kind = folder_of(cwd, home, folders)
     log = {"event": word, "session": session[:80], "folder": kind.value}
-    text = HANDLERS[word](Call(home, folders, kind, cwd, session, payload, log, later))
+    answer = HANDLERS[word](Call(home, folders, kind, cwd, session, payload, log, later))
     log["ms"] = round((time.monotonic() - began) * 1000)
-    later.append(lambda: log_event(home, cli, log))
-    return json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}) if text else ""
+    if log["event"] != "guard":
+        later.append(lambda: log_event(home, cli, log))
+    return json.dumps({"hookSpecificOutput": {"hookEventName": event, **answer}}) if answer else ""
 
 
 def time_out(signum, frame):
