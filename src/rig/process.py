@@ -246,9 +246,11 @@ def is_recorded(record: PidRecord) -> bool:
     """
     if record.started is None:
         return True
-    started = " ".join(record.started.split())
     # rig 0.4 recorded the start time in the local timezone.
-    return started in (process_started(record.pid), process_started(record.pid, timezone=None))
+    return record.started in (
+        process_started(record.pid),
+        process_started(record.pid, timezone=None),
+    )
 
 
 def run_step(step: Step, argv: list[str], cwd: str, env: dict[str, str], log: Path) -> int:

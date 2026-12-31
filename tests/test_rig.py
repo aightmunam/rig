@@ -315,8 +315,10 @@ class RigTest(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
-            ).stdout.strip()
-            self.assertTrue(process.is_recorded(process.PidRecord(app.pid, "app", local)))
+            ).stdout
+            self.assertTrue(
+                process.is_recorded(process.PidRecord(app.pid, "app", " ".join(local.split())))
+            )
 
     def test_worker_exit_after_ready_fails_up(self):
         tree = self.worker_checkout(
