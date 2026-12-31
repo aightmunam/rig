@@ -91,11 +91,12 @@ def check_binary() -> None:
 def ours(groups: list[Any], key: str) -> Iterator[tuple[int, int]]:
     """Yield (group index, hook index) of each hook that has the key."""
     for g, group in enumerate(groups):
-        hooks = group.get("hooks") if isinstance(group, dict) else None
-        for h, hook in enumerate(hooks if isinstance(hooks, list) else ()):
-            command = hook.get("command") if isinstance(hook, dict) else None
-            if isinstance(command, str) and key in command:
-                yield g, h
+        match group:
+            case {"hooks": list(hooks)}:
+                for h, hook in enumerate(hooks):
+                    match hook:
+                        case {"command": str(command)} if key in command:
+                            yield g, h
 
 
 def merge(config: dict[str, Any], entries: list[Wanted]) -> dict[str, Any]:
