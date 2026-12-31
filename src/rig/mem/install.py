@@ -118,6 +118,21 @@ def merge(config: dict[str, Any], entries: list[Wanted]) -> dict[str, Any]:
     return new
 
 
+def take_hook(groups: list[Any], g: int, h: int) -> None:
+    """Take out one hook, so that no other group or hook gets a new position."""
+    held = groups[g]["hooks"]
+    if h < len(held) - 1:
+        held[h] = dict(NO_OP)
+        return
+    del held[h]
+    if held:
+        return
+    if g == len(groups) - 1:
+        del groups[g]
+    else:
+        groups[g].pop("matcher", None)
+
+
 def remove(config: dict[str, Any], entries: list[Wanted], created: set[str]) -> dict[str, Any]:
     """The config without the entries. The position of each other group and hook stays.
 
@@ -128,15 +143,7 @@ def remove(config: dict[str, Any], entries: list[Wanted], created: set[str]) -> 
     for entry in entries:
         groups = hooks.get(entry.event, [])
         for g, h in reversed(list(ours(groups, entry.key))):
-            held = groups[g]["hooks"]
-            if h < len(held) - 1:
-                held[h] = dict(NO_OP)
-                continue
-            del held[h]
-            if not held and g == len(groups) - 1:
-                del groups[g]
-            elif not held:
-                groups[g].pop("matcher", None)
+            take_hook(groups, g, h)
         if entry.event in created and not hooks.get(entry.event, True):
             del hooks[entry.event]
     if "hooks" in created and not new.get("hooks", True):
