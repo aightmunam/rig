@@ -374,7 +374,7 @@ def record_failure(lane: Lane, e: RigError | OSError) -> None:
 
 
 def start(cfg: Config, lane: Lane, state: RunState, plan: LaunchPlan, run: str) -> Result:
-    start_compose(plan, state)
+    start_compose(cfg, plan, state)
     run_dir = Path(plan.subs["run"])
     run_dir.mkdir(parents=True, exist_ok=True)
     link_latest(Path(state.evidence), run)
@@ -393,7 +393,7 @@ def fields_text(data: Mapping[str, object], keys: Iterable[str]) -> str:
     return " ".join(f"{k}={data[k]}" for k in keys if data[k] is not None)
 
 
-def start_compose(plan: LaunchPlan, state: RunState) -> None:
+def start_compose(cfg: Config, plan: LaunchPlan, state: RunState) -> None:
     if not plan.compose_up:
         return
     rig_up = for_lane("rig up", state.lane)
@@ -404,7 +404,8 @@ def start_compose(plan: LaunchPlan, state: RunState) -> None:
     r = run_bounded(
         plan.compose_up,
         "compose up",
-        COMPOSE_TIMEOUT,
+        # Docker itself stops the wait after ready_timeout.
+        COMPOSE_TIMEOUT + cfg.ready_timeout,
         f"check docker and the compose services, then {rig_up}",
         env=compose_env(state.ports),
     )

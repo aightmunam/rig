@@ -1991,12 +1991,12 @@ app = { name = "fake", cmd = ["{venv}/bin/python", "{skill}/broker.py"] }
         )
 
     def test_up_bounds_a_hanging_compose_up(self):
-        tree = self.run_checkout()
+        tree = self.run_checkout(replace={"timeout = 10": "timeout = 3"})
         start = time.monotonic()
         r = self.run_with_compose_timeout(tree, self.hanging_docker("up"), "up")
         elapsed = time.monotonic() - start
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("compose up timed out after 1 s", r.stderr)
+        self.assertIn("compose up timed out after 4 s", r.stderr)
         self.assertLess(elapsed, HANG_LIMIT, r.stderr)
 
     def test_cleanup_bounds_a_hanging_compose_down(self):
