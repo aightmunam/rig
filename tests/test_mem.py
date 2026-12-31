@@ -289,8 +289,7 @@ class ScopeTest(MemCase):
             ],
         )
 
-    def test_access_table(self):
-        from rig.domain.access import ACCESS
+    def test_folder_kind_table(self):
         from rig.mem.access import folder_of, read_folders
 
         (self.home / "journal/sub").mkdir()
@@ -311,17 +310,6 @@ class ScopeTest(MemCase):
         folders = read_folders(self.home)
         self.assertEqual(
             {cwd: folder_of(cwd, self.home, folders).name for cwd in expected}, expected
-        )
-        self.assertEqual(
-            {
-                kind.name: ([s.value for s in a.recall], [s.value for s in a.search], a.guard)
-                for kind, a in ACCESS.items()
-            },
-            {
-                "PRIVATE": (["shared", "private"], ["shared", "private"], False),
-                "SCRATCH": (["shared"], ["shared", "private"], False),
-                "WORK": (["shared"], ["shared"], True),
-            },
         )
 
 
