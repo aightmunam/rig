@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from rig.domain.access import ACCESS
 from rig.domain.notes import claude_name
 from rig.mem.access import folder_of, mem_home, read_folders
-from rig.mem.notes import load_notes, read_text
+from rig.mem.notes import load_notes, prompt_roots, read_text
 from rig.mem.notes import shown as short_path
 from rig.mem.state import (
     CLIS,
@@ -167,6 +167,14 @@ HANDLERS = {
 }
 
 
+def access_changed(home: Path, folders: Folders, roots: dict[Path | str, str] | None) -> bool:
+    if roots is None:
+        return False
+    return read_folders(home) != folders or any(
+        os.path.realpath(root) != real for root, real in roots.items()
+    )
+
+
 def run_hook(word: str, cli: str, stdin: str, later: list[Callable[[], None]]) -> str:
     """The output of a hook. What must happen after the output is printed goes into later."""
     import json
@@ -184,9 +192,15 @@ def run_hook(word: str, cli: str, stdin: str, later: list[Callable[[], None]]) -
         payload["hook_event_name"],
     )
     folders = read_folders(home)
-    kind = folder_of(cwd, home, folders)
-    log: dict[str, Any] = {"event": word, "session": session[:80], "folder": kind.value}
-    answer = HANDLERS[word](Call(home, folders, kind, cwd, session, payload, log, later))
+    roots: dict[Path | str, str] | None = {} if word == "prompt" else None
+    pending: list[Callable[[], None]] = []
+    with prompt_roots.set(roots):
+        kind = folder_of(cwd, home, folders)
+        log: dict[str, Any] = {"event": word, "session": session[:80], "folder": kind.value}
+        answer = HANDLERS[word](Call(home, folders, kind, cwd, session, payload, log, pending))
+    if access_changed(home, folders, roots):
+        return ""
+    later.extend(pending)
     log["ms"] = round((time.monotonic() - began) * 1000)
     if log["event"] != "guard":
         later.append(lambda: log_event(home, cli, log))
