@@ -2,6 +2,64 @@
 
 Each entry says what a user of rig sees. rig uses `MAJOR.MINOR.PATCH` versions.
 
+## 0.6.0 - 2027-01-02
+
+The prompt hook of `rig mem` shows notes again when you have many of them, and `rig cleanup` and `rig up` leave alone what rig did not start.
+
+### Changed
+
+- `rig check` and `rig up` reject more mistakes in `rig.toml`. See Compatibility for the list.
+- `rig up` stops when the compose project has containers that rig did not start, and prints the `down` command. It also stops when Docker cannot inspect the project or cannot remove the containers of an earlier run.
+- `rig cleanup` without a run state leaves a compose project alone when rig has no record that this lane started it.
+- `rig cleanup` does not stop a process group whose first process exited. It cleans the rest, then fails and prints the processes and the `kill` command.
+- `rig cleanup` does not stop a recorded process when rig could not read its start time.
+- `rig call` and the `url` probes refuse a redirect to a host that is not `127.0.0.1` or `localhost`.
+- `rig db` runs in `db.cwd`, which 0.5.0 ignored. The default is `{skill}`.
+- `rig wait-settle` fails when `settle_queues` is empty, and when `--timeout` is `0`.
+- A submodule and a worktree of a bare clone use the name of their own git dir as the repo name.
+- `--lane` accepts the names `latest` and `lanes`.
+
+### Fixed
+
+- The prompt hook of `rig mem` no longer hits its time limit on many notes. On 263 notes, the median time went from about 380 ms to 107 ms.
+- `rig cleanup` stops the app also after a change of the time zone, and when the app left its port or `state.json` is not readable.
+- rig ignores the repo that a git hook sets in the environment. In 0.5.0, `rig thoughts sync` in a git hook could push the notes to the repo of that hook.
+- `rig thoughts sync` never overwrites a `.conflict` copy. It aborts the merge when it cannot write the copy.
+- `rig thoughts sync` keeps the ssh command that you set for git, and keeps both links when two sides change a symlink.
+- `rig thoughts init` keeps a note that is saved while it runs, and finds the main checkout of a submodule.
+- A probe that gets no answer now fails, also with an empty `contains`. When two probes share a name, rig reports the one that fails.
+- A failed `cmd` probe shows the error output of its command.
+- `rig up` gives `docker compose up` the time that `ready.timeout` allows.
+- `{mode}` and `{evidence}` have the value of the run in `base_url`, in the `deps` steps, and in `rig db`, `rig routes` and `rig run --dry-run`.
+- `rig queues` and `rig wait-settle` pass the `VERIFY_<KEY>_PORT` variables to compose.
+- `rig call --json` keeps each value of a repeated header.
+- `rig check` accepts a URL with no host, such as `sqlite:///x.db`, and a value that holds `{skill}` inside a longer string.
+- Output that is not UTF-8 no longer breaks `rig db`, `rig publish`, `rig queues`, a `cmd` probe or `deps.check`.
+- The `fix:` line of an error names the lane, so the command does not act on another lane.
+- rig exits quietly when the reader of its output stops early, as `head` does.
+
+### Compatibility
+
+0.6.0 rejects these values, which 0.5.0 accepted. Run `rig check` in each repo after the update:
+
+- A port outside `1` to `65535` with `max_runs = 1`. With more lanes, 0.5.0 rejected it too.
+- A `ready.timeout` below `0`, or a `settle_timeout` below `1`.
+- An empty command: `cmd` of a step, `cmd` or `host_cmd` of a probe, or `call.header_cmd`.
+- A setup step whose `name` holds a `/`.
+- An `openapi` path that does not start with `/`, when `base_url` has no path.
+- A placeholder in `compose.file`. 0.5.0 accepted it in `rig check` and did not expand it in `rig up`.
+- A `cmd` probe when `compose.project` is empty.
+- A Postgres URL that names a driver, such as `postgresql+asyncpg://`, and has a second host or a `host=` that is not local.
+
+Two more configs can need a change:
+
+- For a submodule or a worktree of a bare clone, rename the folder in `~/.agents/verify` to the new repo name. `rig check` prints the path that it expects.
+- When your `db` step sets a `cwd`, check that the folder exists, because `rig db` now uses it.
+
+0.6.0 reads the run state of 0.5.0, and can check and clean up a run that 0.5.0 started. 0.5.0 cannot always stop a run that 0.6.0 started, so run `rig cleanup` before you go back. Containers of a 0.5.0 run that has no state left are not removed: stop them with the command that `rig up` prints.
+
+See [docs/config.md](https://github.com/aightmunam/rig/blob/v0.6.0/docs/config.md) and [docs/lanes.md](https://github.com/aightmunam/rig/blob/v0.6.0/docs/lanes.md).
+
 ## 0.5.0 - 2026-12-31
 
 `rig mem` searches and checks the notes of your agents and your `~/thoughts` pages, and hooks them into your agent CLIs.
