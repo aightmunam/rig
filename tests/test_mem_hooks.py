@@ -78,6 +78,33 @@ class HookCase(MemCase):
 
 
 class RecallTest(HookCase):
+    def test_prompt_cost_of_the_folder_list_does_not_grow_with_the_notes(self):
+        from rig.mem.hooks import run_hook
+
+        for i in range(20):
+            self.note(f"reload{i}")
+        self.folder_list("private ~/journal\n")
+        root, resolved, realpath = str(self.home / "journal"), [], os.path.realpath
+
+        def count(path, **kwargs):
+            resolved.append(str(path))
+            return realpath(path, **kwargs)
+
+        data = json.dumps(
+            {
+                "cwd": str(self.cwd),
+                "session_id": "s",
+                "hook_event_name": "UserPromptSubmit",
+                "prompt": ASK,
+            }
+        )
+        with (
+            mock.patch.dict(os.environ, RIG_MEM_HOME=str(self.home)),
+            mock.patch("os.path.realpath", count),
+        ):
+            self.assertIn(RELOAD, run_hook("prompt", "claude", data, []))
+        self.assertEqual(resolved.count(root), 2)
+
     def test_prompt_drops_results_when_a_private_root_changes(self):
         from rig.mem.hooks import run_hook
         from rig.mem.recall import recall
